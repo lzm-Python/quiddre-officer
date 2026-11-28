@@ -1,0 +1,9 @@
+build/
+toolchain/
+*.exe
+*.o
+*.obj
+*.res
+*.ilk
+*.pdb
+dist/
