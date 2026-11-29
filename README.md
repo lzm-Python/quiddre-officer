@@ -4,9 +4,9 @@
 
 ## 当前状态
 
-- 0.1.0 骨架：Win32 + GDI 窗口、A4 画布、DPI 自适应、内置图标
-- 单文件 exe 约 174 KB，仅依赖系统 DLL
-- 尚未接入排版内核与文件格式
+- 0.2.0：Win32 + RichEdit 编辑器。A4 画布上可直接输入中文正文，支持字号（小五/小四/四号/三号/小二）、行距（单倍/1.5/双倍）、首行缩进、左/中/右对齐、加粗与下划线；可存为 .rtf 并重新打开，可导出 UTF-8 .txt；状态栏实时显示字数。
+- 单文件 exe 约 184 KB，仅依赖系统 DLL（RichEdit 由系统 Msftedit.dll 提供）。
+- 尚未实现 docx / xlsx / pptx / PDF 读写。
 
 ## 编译
 
@@ -24,8 +24,6 @@ CMake 用户：
 cmake -B build -G "MinGW Makefiles"
 cmake --build build
 ```
-
-图标 `build/icon.ico` 不入库，缺失时编译会自动跳过资源。
 
 ## 目标能力
 

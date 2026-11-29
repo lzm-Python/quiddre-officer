@@ -34,10 +34,10 @@ if exist "%~dp0build\icon.ico" (
   echo [!] 未找到 build\icon.ico，本次不带图标资源
 )
 
-gcc -O2 -municode -mwindows -Wall -Wextra ^
+gcc -O2 -municode -mwindows -Wall -Wextra -DUNICODE -D_UNICODE ^
     src\main.c %RES% ^
     -o QuiddreOfficer.exe ^
-    -lgdi32 -luser32 -lshell32
+    -lgdi32 -luser32 -lcomdlg32 -lshell32
 if errorlevel 1 (
   echo [x] 链接失败
   exit /b 1
