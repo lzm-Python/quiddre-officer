@@ -43,3 +43,9 @@ cmake --build build
 4. 幻灯片渲染
 5. PDF 渲染与转换
 6. 体积压缩（目标安装包 12–15 MB）
+
+## 许可
+
+本项目采用 MIT 许可，全文见 [LICENSE](LICENSE)。可自由使用、修改、商用与闭源分发，只需保留版权与许可声明；作者不对使用后果承担责任。
+
+当前版本除系统自带的 Msftedit.dll 与 Win32 API 外不链接第三方库；路线里的 minizip（zlib 许可）与 libxml2（MIT 许可）在引入时会另行注明。
