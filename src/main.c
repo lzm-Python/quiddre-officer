@@ -835,6 +835,10 @@ static void PaintMain(void)
     DrawLabel(dc, g_fontUI, RGB(96, 96, 96), buf, 16, rc.bottom - STATUS_H,
               rc.right - 32, STATUS_H, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
+    DrawLabel(dc, g_fontSmall, RGB(160, 160, 160), L"© 2026 Quiddre (LZM). All Rights Reserved.",
+              rc.right / 2 - 160, rc.bottom - STATUS_H, rc.right / 2 + 160, STATUS_H,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
     if (g_file[0])
         DrawLabel(dc, g_fontSmall, RGB(130, 130, 130), g_file, 0, rc.bottom - STATUS_H,
                   rc.right - 16, STATUS_H, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
