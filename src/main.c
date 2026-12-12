@@ -503,12 +503,8 @@ static void DoSave(void)
     SetWindowTextW(g_main, path);
 }
 
-static void DoOpen(void)
+static BOOL LoadAny(const wchar_t *path)
 {
-    wchar_t path[MAX_PATH] = L"";
-    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
-    if (!PickPath(FALSE, filter, L"qrof", path)) return;
-
     BOOL ok = FALSE;
     if (EndsWithI(path, L".rtf"))
     {
@@ -530,14 +526,22 @@ static void DoOpen(void)
         ok = LoadQrof(path);
     }
 
-    if (!ok)
+    if (ok)
     {
-        MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
-        return;
+        lstrcpynW(g_file, path, MAX_PATH);
+        SetWindowTextW(g_main, path);
     }
+    return ok;
+}
 
-    lstrcpynW(g_file, path, MAX_PATH);
-    SetWindowTextW(g_main, path);
+static void DoOpen(void)
+{
+    wchar_t path[MAX_PATH] = L"";
+    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
+    if (!PickPath(FALSE, filter, L"qrof", path)) return;
+
+    if (!LoadAny(path))
+        MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
 }
 
 static void DoExportQrof(void)
@@ -992,7 +996,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
-    (void)prev; (void)cmdline;
+    (void)prev;
 
     typedef BOOL (WINAPI *SetCtxFn)(HANDLE);
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
@@ -1012,6 +1016,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     wc.lpszClassName = L"QuiddreOfficerMain";
     wc.hIcon = LoadIconW(inst, L"APPICON");
     if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wc.hIconSm = (HICON)LoadImageW(inst, L"APPICON", IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     RegisterClassExW(&wc);
 
     g_main = CreateWindowExW(0, wc.lpszClassName, APP_NAME L" - 未命名",
@@ -1022,6 +1027,29 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     ShowWindow(g_main, show);
     UpdateWindow(g_main);
     SetFocus(g_editor);
+
+    /* 双击文件时由命令行带路径进来 */
+    if (cmdline && *cmdline)
+    {
+        wchar_t path[MAX_PATH];
+        int i = 0, j = 0;
+        while (cmdline[i] == L' ' || cmdline[i] == L'\t') i++;
+        if (cmdline[i] == L'"')
+        {
+            i++;
+            while (cmdline[i] && cmdline[i] != L'"' && j < MAX_PATH - 1) path[j++] = cmdline[i++];
+        }
+        else
+        {
+            while (cmdline[i] && cmdline[i] != L' ' && j < MAX_PATH - 1) path[j++] = cmdline[i++];
+        }
+        path[j] = 0;
+        if (j > 0)
+        {
+            if (LoadAny(path)) SetFocus(g_editor);
+            else MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
+        }
+    }
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
