@@ -1,6 +1,7 @@
 /*
- * Quiddre Officer 0.2.0
- * Win32 + RichEdit：A4 画布、正文输入、字号/行距/缩进/对齐、RTF 存取、TXT 导出。
+ * Quiddre Officer 0.3.0
+ * Win32 + RichEdit。外壳改为功能区（Ribbon）式：文件 / 开始 / 视图 三个标签，分组带标题。
+ * 结构参照 WPS 2016：薄启动壳 + 功能分组，格式引擎后续按模块独立接入。
  */
 
 #define WINVER 0x0601
@@ -15,45 +16,66 @@
 #include <stdlib.h>
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.2.0"
+#define APP_VER    L"0.3.0"
 
 #define PAGE_W    794          /* A4 @96dpi */
 #define PAGE_H    1123
 #define MARGIN    96           /* 2.54cm @96dpi */
 
-#define TOP_H     44
+#define TAB_H     34
+#define RIBBON_H  86
+#define TOP_H     (TAB_H + RIBBON_H)
 #define STATUS_H  28
 
-#define ID_OPEN    1001
-#define ID_SAVE    1002
-#define ID_TXT     1003
-#define ID_BOLD    1004
-#define ID_UNDER   1005
-#define ID_SIZE    1006
-#define ID_LINE    1007
-#define ID_INDENT  1008
-#define ID_LEFT    1009
-#define ID_CENTER  1010
-#define ID_RIGHT   1011
-#define ID_TIMER   1012
+#define TAB_FILE  0
+#define TAB_HOME  1
+#define TAB_VIEW  2
 
-typedef struct { int x, y, w, h; const wchar_t *label; int id; } Btn;
+#define ID_NEW      1013
+#define ID_OPEN     1001
+#define ID_SAVE     1002
+#define ID_TXT      1003
+#define ID_BOLD     1004
+#define ID_UNDER    1005
+#define ID_SIZE     1006
+#define ID_LINE     1007
+#define ID_INDENT   1008
+#define ID_LEFT     1009
+#define ID_CENTER   1010
+#define ID_RIGHT    1011
+#define ID_TIMER    1012
+#define ID_ZOOM_IN  1014
+#define ID_ZOOM_OUT 1015
+#define ID_ZOOM_100 1016
 
-static HWND    g_editor  = NULL;
-static HWND    g_main    = NULL;
-static HFONT   g_fontUI  = NULL;
+typedef struct { int x, y, w, h; const wchar_t *label; int id; int tab; } RibbonItem;
+typedef struct { int x0, x1; const wchar_t *title; int tab; } RibbonGroup;
+
+static HWND    g_editor = NULL;
+static HWND    g_main   = NULL;
+static HFONT   g_fontUI = NULL;
+static HFONT   g_fontSmall = NULL;
 static double  g_zoom    = 1.0;
-static Btn     g_btns[12];
-static int     g_btnCount = 0;
-static int     g_hover    = -1;
+static double  g_userZoom = 1.0;
+
+static RibbonItem  g_items[24];
+static int         g_itemCount = 0;
+static RibbonGroup g_groups[8];
+static int         g_groupCount = 0;
+static int         g_activeTab = TAB_HOME;
+static int         g_hoverTab  = -1;
+static int         g_hoverItem = -1;
+static RECT        g_tabRects[3];
+
 static wchar_t g_file[MAX_PATH] = L"";
-static int     g_fontIdx  = 1;      /* 0小五 1小四 2四号 3三号 4小二 */
-static int     g_lineIdx  = 0;      /* 0单倍 1 1.5 2双倍 */
-static int     g_indent   = 0;
+static int     g_fontIdx = 1;      /* 0小五 1小四 2四号 3三号 4小二 */
+static int     g_lineIdx = 0;      /* 0单倍 1 1.5 2双倍 */
+static int     g_indent  = 0;
 
 static const int FONT_PT[5] = { 9, 12, 14, 16, 18 };
 static const wchar_t *FONT_NAME[5] = { L"小五", L"小四", L"四号", L"三号", L"小二" };
 static const wchar_t *LINE_NAME[3] = { L"单倍", L"1.5 倍", L"双倍" };
+static const wchar_t *TAB_NAME[3]  = { L"文件", L"开始", L"视图" };
 
 /* ---------- 流回调 ---------- */
 
@@ -231,6 +253,15 @@ static void DoExportTxt(void)
     free(buf);
 }
 
+static void DoNew(void)
+{
+    SetWindowTextW(g_editor, L"");
+    g_file[0] = 0;
+    SetWindowTextW(g_main, APP_NAME L" - 未命名");
+    ApplyCharFormat();
+    ApplyParaFormat();
+}
+
 /* ---------- 布局 ---------- */
 
 static void GetPageRect(RECT *page)
@@ -240,37 +271,83 @@ static void GetPageRect(RECT *page)
     int areaW = rc.right;
     int areaH = rc.bottom - TOP_H - STATUS_H;
 
-    double z = fmin((double)(areaW - 80) / PAGE_W, (double)(areaH - 50) / PAGE_H);
-    if (z > 1.0) z = 1.0;
-    if (z < 0.2) z = 0.2;
+    double fit = fmin((double)(areaW - 80) / PAGE_W, (double)(areaH - 50) / PAGE_H);
+    double z = fit * g_userZoom;
+    if (z > 2.0) z = 2.0;
+    if (z < 0.25) z = 0.25;
     g_zoom = z;
 
     int pw = (int)(PAGE_W * z);
     int ph = (int)(PAGE_H * z);
-    page->left = (areaW - pw) / 2;
-    page->top = TOP_H + (areaH - ph) / 2;
-    if (page->top < TOP_H + 12) page->top = TOP_H + 12;
+    page->left = (pw > areaW - 24) ? 12 : (areaW - pw) / 2;
+    page->top  = (ph > areaH - 24) ? TOP_H + 12 : TOP_H + (areaH - ph) / 2;
     page->right = page->left + pw;
     page->bottom = page->top + ph;
 }
 
-static void LayoutButtons(void)
+static void AddItem(int *x, int tab, int w, const wchar_t *label, int id)
 {
-    const wchar_t *labels[11] = { L"打开", L"保存", L"导出 TXT", L"B", L"U",
-                                  L"字号", L"行距", L"缩进", L"左", L"中", L"右" };
-    const int ids[11] = { ID_OPEN, ID_SAVE, ID_TXT, ID_BOLD, ID_UNDER,
-                          ID_SIZE, ID_LINE, ID_INDENT, ID_LEFT, ID_CENTER, ID_RIGHT };
-    const int w[11]   = { 58, 58, 76, 34, 34, 86, 84, 66, 36, 36, 36 };
+    RibbonItem *it = &g_items[g_itemCount++];
+    it->x = *x; it->y = TAB_H + 10; it->w = w; it->h = 30;
+    it->label = label; it->id = id; it->tab = tab;
+    *x += w + 6;
+}
 
+static void AddGroup(int x0, int x1, const wchar_t *title, int tab)
+{
+    RibbonGroup *g = &g_groups[g_groupCount++];
+    g->x0 = x0; g->x1 = x1; g->title = title; g->tab = tab;
+}
+
+static void LayoutRibbon(void)
+{
     int x = 12;
-    g_btnCount = 0;
-    for (int i = 0; i < 11; i++)
+    int start;
+
+    g_itemCount = 0;
+    g_groupCount = 0;
+
+    /* 文件 */
+    start = x;
+    AddItem(&x, TAB_FILE, 68, L"新建",   ID_NEW);
+    AddItem(&x, TAB_FILE, 68, L"打开",   ID_OPEN);
+    AddItem(&x, TAB_FILE, 68, L"保存",   ID_SAVE);
+    AddItem(&x, TAB_FILE, 84, L"导出 TXT", ID_TXT);
+    AddGroup(start, x - 6, L"文件", TAB_FILE);
+
+    /* 开始 */
+    x = 12;
+    start = x;
+    AddItem(&x, TAB_HOME, 92, L"字号", ID_SIZE);
+    AddItem(&x, TAB_HOME, 34, L"B",    ID_BOLD);
+    AddItem(&x, TAB_HOME, 34, L"U",    ID_UNDER);
+    AddGroup(start, x - 6, L"字体", TAB_HOME);
+
+    start = x + 6;
+    AddItem(&x, TAB_HOME, 34, L"左",   ID_LEFT);
+    AddItem(&x, TAB_HOME, 34, L"中",   ID_CENTER);
+    AddItem(&x, TAB_HOME, 34, L"右",   ID_RIGHT);
+    AddItem(&x, TAB_HOME, 88, L"行距", ID_LINE);
+    AddItem(&x, TAB_HOME, 66, L"缩进", ID_INDENT);
+    AddGroup(start, x - 6, L"段落", TAB_HOME);
+
+    /* 视图 */
+    x = 12;
+    start = x;
+    AddItem(&x, TAB_VIEW, 66, L"放大",   ID_ZOOM_IN);
+    AddItem(&x, TAB_VIEW, 66, L"缩小",   ID_ZOOM_OUT);
+    AddItem(&x, TAB_VIEW, 66, L"100%",   ID_ZOOM_100);
+    AddGroup(start, x - 6, L"显示比例", TAB_VIEW);
+
+    /* 标签 */
+    int tx = 12;
+    for (int i = 0; i < 3; i++)
     {
-        g_btns[i].x = x; g_btns[i].y = 8; g_btns[i].w = w[i]; g_btns[i].h = 28;
-        g_btns[i].label = labels[i]; g_btns[i].id = ids[i];
-        x += w[i] + 6;
-        g_btnCount++;
-        if (i == 2 || i == 4 || i == 7) x += 8;
+        g_tabRects[i].left = tx;
+        g_tabRects[i].top = 0;
+        g_tabRects[i].right = tx + 64;
+        g_tabRects[i].bottom = TAB_H;
+        tx += 64;
     }
 }
 
@@ -305,6 +382,64 @@ static void DrawLabel(HDC dc, HFONT font, COLORREF color, const wchar_t *text,
     SelectObject(dc, old);
 }
 
+static void PaintRibbon(HDC dc, int width)
+{
+    FillBox(dc, 0, 0, width, TAB_H, RGB(246, 246, 246));
+    FillBox(dc, 0, TAB_H, width, RIBBON_H, RGB(255, 255, 255));
+    FillBox(dc, 0, TOP_H - 1, width, 1, RGB(214, 214, 214));
+
+    /* 标签 */
+    for (int i = 0; i < 3; i++)
+    {
+        BOOL active = (i == g_activeTab);
+        COLORREF fg = active ? RGB(31, 79, 168) : (i == g_hoverTab ? RGB(31, 79, 168) : RGB(64, 64, 64));
+        if (active) FillBox(dc, g_tabRects[i].left, 1, 64, TAB_H - 1, RGB(255, 255, 255));
+        DrawLabel(dc, g_fontUI, fg, TAB_NAME[i], g_tabRects[i].left, 0, 64, TAB_H - 2,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (active) FillBox(dc, g_tabRects[i].left, TAB_H - 2, 64, 2, RGB(31, 79, 168));
+    }
+
+    /* 分组 */
+    wchar_t buf[64];
+    for (int gi = 0; gi < g_groupCount; gi++)
+    {
+        RibbonGroup *g = &g_groups[gi];
+        if (g->tab != g_activeTab) continue;
+
+        FillBox(dc, g->x1 + 3, TAB_H + 8, 1, RIBBON_H - 26, RGB(226, 226, 226));
+        DrawLabel(dc, g_fontSmall, RGB(150, 150, 150), g->title,
+                  g->x0, TOP_H - 22, g->x1 - g->x0, 16, DT_CENTER | DT_SINGLELINE);
+    }
+
+    /* 按钮 */
+    for (int i = 0; i < g_itemCount; i++)
+    {
+        RibbonItem *it = &g_items[i];
+        if (it->tab != g_activeTab) continue;
+
+        const wchar_t *text = it->label;
+        if (it->id == ID_SIZE)      { wsprintfW(buf, L"字号 %s", FONT_NAME[g_fontIdx]); text = buf; }
+        else if (it->id == ID_LINE) { wsprintfW(buf, L"行距 %s", LINE_NAME[g_lineIdx]); text = buf; }
+        else if (it->id == ID_INDENT) { wsprintfW(buf, g_indent ? L"缩进 开" : L"缩进 关"); text = buf; }
+
+        BOOL hot = (i == g_hoverItem);
+        BOOL toggledOn = (it->id == ID_INDENT && g_indent);
+        if (toggledOn)      FillBox(dc, it->x, it->y, it->w, it->h, RGB(31, 79, 168));
+        else if (hot)       FillBox(dc, it->x, it->y, it->w, it->h, RGB(232, 240, 251));
+        else                FillBox(dc, it->x, it->y, it->w, it->h, RGB(250, 250, 250));
+
+        DrawLabel(dc, g_fontUI, toggledOn ? RGB(255, 255, 255) : RGB(58, 58, 58),
+                  text, it->x, it->y, it->w, it->h,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    /* 右上角标识 */
+    wchar_t right[64];
+    wsprintfW(right, L"Quiddre Officer  %s", APP_VER);
+    DrawLabel(dc, g_fontSmall, RGB(160, 160, 160), right, width - 260, 0, 248, TAB_H,
+              DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+}
+
 static void PaintMain(void)
 {
     PAINTSTRUCT ps;
@@ -312,55 +447,36 @@ static void PaintMain(void)
     RECT rc;
     GetClientRect(g_main, &rc);
 
-    FillBox(dc, 0, 0, rc.right, rc.bottom, RGB(238, 239, 242));
-    FillBox(dc, 0, 0, rc.right, TOP_H, RGB(28, 29, 34));
-    FillBox(dc, 0, TOP_H - 2, rc.right, 2, RGB(31, 79, 168));
-
-    wchar_t buf[64];
-    for (int i = 0; i < g_btnCount; i++)
-    {
-        Btn *b = &g_btns[i];
-        COLORREF bg;
-        const wchar_t *text = b->label;
-
-        if (b->id == ID_SIZE)      { wsprintfW(buf, L"字号 %s", FONT_NAME[g_fontIdx]); text = buf; }
-        else if (b->id == ID_LINE){ wsprintfW(buf, L"行距 %s", LINE_NAME[g_lineIdx]); text = buf; }
-        else if (b->id == ID_INDENT) { wsprintfW(buf, g_indent ? L"缩进 开" : L"缩进 关"); text = buf; }
-
-        if (b->id == ID_INDENT && g_indent) bg = RGB(31, 79, 168);
-        else if (i == g_hover)             bg = RGB(58, 60, 68);
-        else                               bg = RGB(42, 44, 51);
-
-        FillBox(dc, b->x, b->y, b->w, b->h, bg);
-        DrawLabel(dc, g_fontUI, RGB(228, 231, 238), text, b->x, b->y, b->w, b->h,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
+    FillBox(dc, 0, 0, rc.right, rc.bottom, RGB(237, 238, 241));
 
     RECT page;
     GetPageRect(&page);
-
-    FillBox(dc, page.left + 3, page.top + 4, page.right - page.left, page.bottom - page.top, RGB(198, 201, 208));
+    FillBox(dc, page.left + 3, page.top + 4, page.right - page.left, page.bottom - page.top, RGB(199, 202, 209));
     FillBox(dc, page.left, page.top, page.right - page.left, page.bottom - page.top, RGB(255, 255, 255));
 
     int m = (int)(MARGIN * g_zoom);
-    HPEN pen = CreatePen(PS_DOT, 1, RGB(232, 233, 237));
+    HPEN pen = CreatePen(PS_DOT, 1, RGB(233, 234, 238));
     HGDIOBJ oldPen = SelectObject(dc, pen);
-    MoveToEx(dc, page.left + m, page.top, NULL);        LineTo(dc, page.left + m, page.bottom);
-    MoveToEx(dc, page.right - m, page.top, NULL);       LineTo(dc, page.right - m, page.bottom);
-    MoveToEx(dc, page.left, page.top + m, NULL);        LineTo(dc, page.right, page.top + m);
-    MoveToEx(dc, page.left, page.bottom - m, NULL);     LineTo(dc, page.right, page.bottom - m);
+    MoveToEx(dc, page.left + m, page.top, NULL);    LineTo(dc, page.left + m, page.bottom);
+    MoveToEx(dc, page.right - m, page.top, NULL);   LineTo(dc, page.right - m, page.bottom);
+    MoveToEx(dc, page.left, page.top + m, NULL);    LineTo(dc, page.right, page.top + m);
+    MoveToEx(dc, page.left, page.bottom - m, NULL); LineTo(dc, page.right, page.bottom - m);
     SelectObject(dc, oldPen);
     DeleteObject(pen);
 
-    FillBox(dc, 0, rc.bottom - STATUS_H, rc.right, STATUS_H, RGB(240, 241, 244));
+    PaintRibbon(dc, rc.right);
 
+    FillBox(dc, 0, rc.bottom - STATUS_H, rc.right, STATUS_H, RGB(247, 247, 247));
+    FillBox(dc, 0, rc.bottom - STATUS_H, rc.right, 1, RGB(219, 219, 219));
+
+    wchar_t buf[128];
     int chars = g_editor ? GetWindowTextLengthW(g_editor) : 0;
-    wsprintfW(buf, L"A4 · 缩放 %d%% · %d 字", (int)(g_zoom * 100), chars);
-    DrawLabel(dc, g_fontUI, RGB(92, 98, 112), buf, 16, rc.bottom - STATUS_H,
+    wsprintfW(buf, L"第 1 页 · 1 节 · 缩放 %d%% · %d 字", (int)(g_zoom * 100), chars);
+    DrawLabel(dc, g_fontUI, RGB(96, 96, 96), buf, 16, rc.bottom - STATUS_H,
               rc.right - 32, STATUS_H, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     if (g_file[0])
-        DrawLabel(dc, g_fontUI, RGB(92, 98, 112), g_file, 0, rc.bottom - STATUS_H,
+        DrawLabel(dc, g_fontSmall, RGB(130, 130, 130), g_file, 0, rc.bottom - STATUS_H,
                   rc.right - 16, STATUS_H, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     EndPaint(g_main, &ps);
@@ -368,15 +484,23 @@ static void PaintMain(void)
 
 /* ---------- 交互 ---------- */
 
-static void HitButton(int x, int y)
+static void ApplyZoom(void)
 {
-    for (int i = 0; i < g_btnCount; i++)
-    {
-        Btn *b = &g_btns[i];
-        if (x < b->x || x >= b->x + b->w || y < b->y || y >= b->y + b->h) continue;
+    LayoutEditor();
+    InvalidateRect(g_main, NULL, TRUE);
+}
 
-        switch (b->id)
+static void HitItem(int x, int y)
+{
+    for (int i = 0; i < g_itemCount; i++)
+    {
+        RibbonItem *it = &g_items[i];
+        if (it->tab != g_activeTab) continue;
+        if (x < it->x || x >= it->x + it->w || y < it->y || y >= it->y + it->h) continue;
+
+        switch (it->id)
         {
+        case ID_NEW:    DoNew(); break;
         case ID_OPEN:   DoOpen(); break;
         case ID_SAVE:   DoSave(); break;
         case ID_TXT:    DoExportTxt(); break;
@@ -388,6 +512,9 @@ static void HitButton(int x, int y)
         case ID_LEFT:   SetAlign(PFA_LEFT); break;
         case ID_CENTER: SetAlign(PFA_CENTER); break;
         case ID_RIGHT:  SetAlign(PFA_RIGHT); break;
+        case ID_ZOOM_IN:  g_userZoom *= 1.15; if (g_userZoom > 2.0) g_userZoom = 2.0; ApplyZoom(); break;
+        case ID_ZOOM_OUT: g_userZoom /= 1.15; if (g_userZoom < 0.4) g_userZoom = 0.4; ApplyZoom(); break;
+        case ID_ZOOM_100: g_userZoom = 1.0; ApplyZoom(); break;
         default: break;
         }
 
@@ -395,6 +522,14 @@ static void HitButton(int x, int y)
         SetFocus(g_editor);
         return;
     }
+}
+
+static int HitTab(int x, int y)
+{
+    if (y < 0 || y >= TAB_H) return -1;
+    for (int i = 0; i < 3; i++)
+        if (x >= g_tabRects[i].left && x < g_tabRects[i].right) return i;
+    return -1;
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -409,6 +544,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_fontUI = CreateFontW(-MulDiv(9, dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0,
                                DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"微软雅黑");
+        g_fontSmall = CreateFontW(-MulDiv(8, dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0,
+                                  DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"微软雅黑");
 
         LoadLibraryW(L"Msftedit.dll");
         g_editor = CreateWindowExW(0, MSFTEDIT_CLASS, L"",
@@ -423,12 +561,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         ApplyCharFormat();
         ApplyParaFormat();
-        LayoutButtons();
+        LayoutRibbon();
         SetTimer(hwnd, ID_TIMER, 700, NULL);
         return 0;
     }
     case WM_SIZE:
-        LayoutButtons();
+        LayoutRibbon();
         LayoutEditor();
         InvalidateRect(hwnd, NULL, TRUE);
         return 0;
@@ -448,21 +586,41 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE:
     {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        int hit = -1;
-        for (int i = 0; i < g_btnCount; i++)
-            if (x >= g_btns[i].x && x < g_btns[i].x + g_btns[i].w &&
-                y >= g_btns[i].y && y < g_btns[i].y + g_btns[i].h) { hit = i; break; }
-        if (hit != g_hover)
+        int ht = HitTab(x, y);
+        int hi = -1;
+        if (ht < 0)
         {
-            g_hover = hit;
-            RECT bar = { 0, 0, 2000, TOP_H };
+            for (int i = 0; i < g_itemCount; i++)
+            {
+                RibbonItem *it = &g_items[i];
+                if (it->tab != g_activeTab) continue;
+                if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) { hi = i; break; }
+            }
+        }
+        if (ht != g_hoverTab || hi != g_hoverItem)
+        {
+            g_hoverTab = ht;
+            g_hoverItem = hi;
+            RECT bar = { 0, 0, 3000, TOP_H };
             InvalidateRect(hwnd, &bar, FALSE);
         }
         return 0;
     }
     case WM_LBUTTONDOWN:
-        HitButton(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+    {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        int ht = HitTab(x, y);
+        if (ht >= 0)
+        {
+            g_activeTab = ht;
+            g_hoverItem = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+            SetFocus(g_editor);
+            return 0;
+        }
+        HitItem(x, y);
         return 0;
+    }
     case WM_SETFOCUS:
         SetFocus(g_editor);
         return 0;
@@ -500,14 +658,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     g_main = CreateWindowExW(0, wc.lpszClassName, APP_NAME L" - 未命名",
                              WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                             1200, 900, NULL, NULL, inst, NULL);
+                             1280, 940, NULL, NULL, inst, NULL);
     if (!g_main) return 0;
 
     ShowWindow(g_main, show);
     UpdateWindow(g_main);
     SetFocus(g_editor);
-
-    SetWindowTextW(g_main, APP_NAME L" - 未命名");
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
