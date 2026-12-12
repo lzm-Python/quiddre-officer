@@ -4,6 +4,7 @@
 
 ## 当前状态
 
+- 0.5.0：`.qrof` 真正挂进系统。exe 内置第二个图标资源（索引 1，纸页压叠 Q），注册表 `DefaultIcon` 指向 `QuiddreOfficer.exe,1`；双击 `.qrof` 由命令行把路径带进来，直接打开。exe 带上版本信息（FileVersion 0.5.0）。新增 `register.bat` / `unregister.bat`，写 `HKCU\Software\Classes`，不需要管理员。
 - 0.4.0：自研文档格式 **QROF**。默认保存 `.qrof`，明确的可读纯文本结构（`P` 段落 / `R` 字符格式 / `T` 文字），存段落对齐、行距、首行缩进与每个字符块的字号、加粗、下划线。打开按扩展名分流：`.qrof` 走自研解析器，`.rtf` 走系统组件，其它格式直接提示不支持。
 - 导出三条：QROF（副本）、RTF（给 Word/WPS）、TXT（纯文字）。
 - 外壳为功能区（Ribbon）式，三个标签：文件（新建/打开/保存，导出 QROF/RTF/TXT）、开始（字号/B/U、对齐、行距、缩进）、视图（放大/缩小/100%）。
@@ -18,6 +19,16 @@
 4. 程序图标与文件图标分开：程序图标是米白底上的实心 Q（无纸页），文件图标带纸页。
 5. 16px 的取舍：纸页会退成浅色块，Q 仍要清楚；不依赖纸面上的文字线在小尺寸可读。
 6. 每套 ico 含 16/20/24/32/40/48/64/128/256 九档，系统按 DPI 选。
+
+## 安装与文件关联
+
+绿色版，不解压安装、不写 Program Files。把 `QuiddreOfficer.exe` 放到任意目录，双击 `register.bat` 即完成 `.qrof` 关联：
+
+- `HKCU\Software\Classes\.qrof` → `Quiddre.QrofDoc`
+- `Quiddre.QrofDoc\DefaultIcon` → `QuiddreOfficer.exe,1`（第 2 个图标资源）
+- `Quiddre.QrofDoc\shell\open\command` → `"QuiddreOfficer.exe" "%1"`
+
+`unregister.bat` 只删这两处注册表项，不动已存在的 `.qrof` 文件。移动 exe 后需重新跑一次 `register.bat`，因为注册表里记的是绝对路径。
 
 ## 编译
 
