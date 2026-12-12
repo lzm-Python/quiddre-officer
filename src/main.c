@@ -1,7 +1,7 @@
 /*
- * Quiddre Officer 0.3.0
- * Win32 + RichEdit。外壳改为功能区（Ribbon）式：文件 / 开始 / 视图 三个标签，分组带标题。
- * 结构参照 WPS 2016：薄启动壳 + 功能分组，格式引擎后续按模块独立接入。
+ * Quiddre Officer 0.4.0
+ * 自研文档格式 QROF：按段落 + 字符 run 存，纯文本可读。
+ * 兼容出口保留 RTF / TXT，打开时按扩展名分流。
  */
 
 #define WINVER 0x0601
@@ -14,9 +14,11 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.3.0"
+#define APP_VER    L"0.4.0"
 
 #define PAGE_W    794          /* A4 @96dpi */
 #define PAGE_H    1123
@@ -47,6 +49,8 @@
 #define ID_ZOOM_IN  1014
 #define ID_ZOOM_OUT 1015
 #define ID_ZOOM_100 1016
+#define ID_EXP_QROF 1017
+#define ID_EXP_RTF  1018
 
 typedef struct { int x, y, w, h; const wchar_t *label; int id; int tab; } RibbonItem;
 typedef struct { int x0, x1; const wchar_t *title; int tab; } RibbonGroup;
@@ -153,40 +157,347 @@ static void ToggleEffect(DWORD mask, DWORD effect)
 
 /* ---------- 文件 ---------- */
 
-static BOOL PickFile(BOOL save, wchar_t *out)
+static BOOL PickPath(BOOL save, const wchar_t *filter, const wchar_t *defExt, wchar_t *out)
 {
     OPENFILENAMEW ofn;
     ZeroMemory(&ofn, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_main;
-    ofn.lpstrFilter = save ? L"RTF 文档 (*.rtf)\0*.rtf\0" : L"RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = filter;
     ofn.lpstrFile = out;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"rtf";
+    ofn.lpstrDefExt = defExt;
     ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     return save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
 }
+
+static BOOL EndsWithI(const wchar_t *s, const wchar_t *suffix)
+{
+    int ls = lstrlenW(s), lf = lstrlenW(suffix);
+    if (lf > ls) return FALSE;
+    return lstrcmpiW(s + ls - lf, suffix) == 0;
+}
+
+/* ---------- QROF 写入 ---------- */
+
+static wchar_t *g_qbuf = NULL;
+static int      g_qlen = 0;
+static int      g_qcap = 0;
+
+static void QBReset(void) { g_qlen = 0; }
+
+static void QBEnsure(int add)
+{
+    if (g_qlen + add + 1 > g_qcap)
+    {
+        g_qcap = (g_qlen + add) * 2 + 1024;
+        g_qbuf = (wchar_t *)realloc(g_qbuf, (size_t)g_qcap * sizeof(wchar_t));
+    }
+}
+
+static void QBPut(const wchar_t *s)
+{
+    int n = lstrlenW(s);
+    QBEnsure(n);
+    memcpy(g_qbuf + g_qlen, s, (size_t)n * sizeof(wchar_t));
+    g_qlen += n;
+}
+
+static void QBPutC(wchar_t c)
+{
+    QBEnsure(1);
+    g_qbuf[g_qlen++] = c;
+}
+
+static void QBPutI(int v)
+{
+    wchar_t t[16];
+    wsprintfW(t, L"%d", v);
+    QBPut(t);
+}
+
+static void GetCharFmtAt(int pos, int *bold, int *under, int *pt)
+{
+    CHARRANGE cr;
+    cr.cpMin = pos;
+    cr.cpMax = pos + 1;
+    SendMessageW(g_editor, EM_EXSETSEL, 0, (LPARAM)&cr);
+
+    CHARFORMAT2W cf;
+    ZeroMemory(&cf, sizeof(cf));
+    cf.cbSize = sizeof(cf);
+    SendMessageW(g_editor, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+
+    *bold  = (cf.dwEffects & CFE_BOLD) ? 1 : 0;
+    *under = (cf.dwEffects & CFE_UNDERLINE) ? 1 : 0;
+    *pt    = cf.yHeight / 20;
+    if (*pt <= 0) *pt = FONT_PT[g_fontIdx];
+}
+
+static BOOL WriteUtf8W(const wchar_t *path, const wchar_t *buf, int len)
+{
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, buf, len, NULL, 0, NULL, NULL);
+    char *u8 = (char *)malloc(bytes > 0 ? bytes : 1);
+    BOOL ok = FALSE;
+    if (u8 && bytes > 0)
+    {
+        WideCharToMultiByte(CP_UTF8, 0, buf, len, u8, bytes, NULL, NULL);
+        DWORD w = 0;
+        ok = WriteFile(h, u8, (DWORD)bytes, &w, NULL) != 0;
+    }
+    free(u8);
+    CloseHandle(h);
+    return ok;
+}
+
+static BOOL SaveQrof(const wchar_t *path)
+{
+    int n = GetWindowTextLengthW(g_editor);
+    if (n < 0) n = 0;
+    wchar_t *txt = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t));
+    if (!txt) return FALSE;
+    GetWindowTextW(g_editor, txt, n + 1);
+
+    QBReset();
+    QBPut(L"QROF 1\nfont=宋体\n\n");
+
+    int lines = (int)SendMessageW(g_editor, EM_GETLINECOUNT, 0, 0);
+    for (int i = 0; i < lines; i++)
+    {
+        int cs = (int)SendMessageW(g_editor, EM_LINEINDEX, i, 0);
+        int ce = (i + 1 < lines) ? (int)SendMessageW(g_editor, EM_LINEINDEX, i + 1, 0) : n;
+        if (cs < 0 || ce <= cs) continue;
+
+        CHARRANGE cr;
+        cr.cpMin = cs; cr.cpMax = cs;
+        SendMessageW(g_editor, EM_EXSETSEL, 0, (LPARAM)&cr);
+
+        PARAFORMAT2 pf;
+        ZeroMemory(&pf, sizeof(pf));
+        pf.cbSize = sizeof(pf);
+        SendMessageW(g_editor, EM_GETPARAFORMAT, 0, (LPARAM)&pf);
+
+        QBPut(L"P align=");  QBPutI(pf.wAlignment);
+        QBPut(L" line=");    QBPutI(pf.bLineSpacingRule);
+        QBPut(L" indent=");  QBPutI(pf.dxOffset > 0 ? 1 : 0);
+        QBPutC(L'\n');
+
+        int p = cs;
+        while (p < ce && (txt[p] == L'\r' || txt[p] == L'\n')) p++;
+        while (p < ce && txt[p] != L'\r' && txt[p] != L'\n')
+        {
+            int b, u, sz;
+            GetCharFmtAt(p, &b, &u, &sz);
+            QBPut(L"R b="); QBPutI(b);
+            QBPut(L" u=");  QBPutI(u);
+            QBPut(L" size="); QBPutI(sz);
+            QBPutC(L'\n');
+            QBPut(L"T ");
+
+            while (p < ce && txt[p] != L'\r' && txt[p] != L'\n')
+            {
+                if (p > cs)
+                {
+                    int b2, u2, s2;
+                    GetCharFmtAt(p, &b2, &u2, &s2);
+                    if (b2 != b || u2 != u || s2 != sz) break;
+                }
+                wchar_t c = txt[p];
+                if (c == L'\\') QBPut(L"\\\\");
+                else QBPutC(c);
+                p++;
+            }
+            QBPutC(L'\n');
+        }
+    }
+
+    BOOL ok = WriteUtf8W(path, g_qbuf, g_qlen);
+    free(txt);
+    return ok;
+}
+
+/* ---------- QROF 读取 ---------- */
+
+#define QMAXPAR 4000
+#define QMAXRUN 12000
+
+typedef struct { int align, line, indent, cpStart, cpEnd; } QPar;
+typedef struct { int b, u, size, cpStart, cpEnd; } QRun;
+
+static int QKeyInt(const wchar_t *line, const wchar_t *key)
+{
+    const wchar_t *p = wcsstr(line, key);
+    if (!p) return 0;
+    return _wtoi(p + lstrlenW(key));
+}
+
+static BOOL LoadQrof(const wchar_t *path)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+
+    DWORD size = GetFileSize(h, NULL);
+    char *raw = (char *)malloc((size_t)size + 1);
+    if (!raw) { CloseHandle(h); return FALSE; }
+
+    DWORD rd = 0;
+    ReadFile(h, raw, size, &rd, NULL);
+    raw[rd] = 0;
+    CloseHandle(h);
+
+    int wn = MultiByteToWideChar(CP_UTF8, 0, raw, (int)rd, NULL, 0);
+    wchar_t *w = (wchar_t *)malloc(((size_t)wn + 2) * sizeof(wchar_t));
+    BOOL ok = FALSE;
+    if (w && wn > 0)
+    {
+        MultiByteToWideChar(CP_UTF8, 0, raw, (int)rd, w, wn);
+        w[wn] = 0;
+
+        if (wcsncmp(w, L"QROF", 4) == 0)
+        {
+            wchar_t *doc = (wchar_t *)malloc(((size_t)wn * 2 + 32) * sizeof(wchar_t));
+            if (doc)
+            {
+                QPar *pars = (QPar *)malloc(sizeof(QPar) * QMAXPAR);
+                QRun *runs = (QRun *)malloc(sizeof(QRun) * QMAXRUN);
+                if (pars && runs)
+                {
+                    int dn = 0, np = 0, nr = 0, curRun = -1, curPar = -1;
+                    wchar_t *p = w;
+
+                    while (*p)
+                    {
+                        wchar_t *e = p;
+                        while (*e && *e != L'\n') e++;
+                        int len = (int)(e - p);
+                        while (len > 0 && p[len - 1] == L'\r') len--;
+
+                        if (len > 0)
+                        {
+                            if (p[0] == L'P' && (len == 1 || p[1] == L' '))
+                            {
+                                if (np > 0) doc[dn++] = L'\r';
+                                if (np < QMAXPAR)
+                                {
+                                    QPar *q = &pars[np++];
+                                    q->align  = QKeyInt(p, L"align=");
+                                    q->line   = QKeyInt(p, L"line=");
+                                    q->indent = QKeyInt(p, L"indent=");
+                                    q->cpStart = dn;
+                                    q->cpEnd   = dn;
+                                    curPar = np - 1;
+                                    curRun = -1;
+                                }
+                            }
+                            else if (p[0] == L'R' && (len == 1 || p[1] == L' '))
+                            {
+                                if (nr < QMAXRUN)
+                                {
+                                    QRun *r = &runs[nr++];
+                                    r->b    = QKeyInt(p, L"b=");
+                                    r->u    = QKeyInt(p, L"u=");
+                                    r->size = QKeyInt(p, L"size=");
+                                    r->cpStart = dn;
+                                    r->cpEnd   = dn;
+                                    curRun = nr - 1;
+                                }
+                            }
+                            else if (p[0] == L'T' && (len == 1 || p[1] == L' '))
+                            {
+                                int k = (len >= 2) ? 2 : len;
+                                while (k < len)
+                                {
+                                    wchar_t c = p[k];
+                                    if (c == L'\\' && k + 1 < len)
+                                    {
+                                        wchar_t n2 = p[k + 1];
+                                        doc[dn++] = (n2 == L'n') ? L' ' : n2;
+                                        k += 2;
+                                    }
+                                    else { doc[dn++] = c; k++; }
+                                }
+                                if (curRun >= 0) runs[curRun].cpEnd = dn;
+                            }
+                        }
+                        p = e;
+                        if (*p == L'\n') p++;
+                    }
+
+                    for (int i = 0; i < np; i++)
+                        pars[i].cpEnd = (i + 1 < np) ? pars[i + 1].cpStart : dn;
+
+                    doc[dn] = 0;
+                    (void)curPar;
+                    SetWindowTextW(g_editor, doc);
+
+                    for (int i = 0; i < nr; i++)
+                    {
+                        if (runs[i].cpEnd <= runs[i].cpStart) continue;
+                        CHARRANGE cr;
+                        cr.cpMin = runs[i].cpStart;
+                        cr.cpMax = runs[i].cpEnd;
+                        SendMessageW(g_editor, EM_EXSETSEL, 0, (LPARAM)&cr);
+
+                        CHARFORMAT2W cf;
+                        ZeroMemory(&cf, sizeof(cf));
+                        cf.cbSize = sizeof(cf);
+                        cf.dwMask = CFM_FACE | CFM_SIZE | CFM_CHARSET | CFM_BOLD | CFM_UNDERLINE;
+                        cf.yHeight = runs[i].size * 20;
+                        if (cf.yHeight <= 0) cf.yHeight = 240;
+                        cf.bCharSet = GB2312_CHARSET;
+                        lstrcpynW(cf.szFaceName, L"宋体", LF_FACESIZE);
+                        cf.dwEffects = (runs[i].b ? CFE_BOLD : 0) | (runs[i].u ? CFE_UNDERLINE : 0);
+                        SendMessageW(g_editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+                    }
+
+                    for (int i = 0; i < np; i++)
+                    {
+                        if (pars[i].cpStart >= dn) continue;
+                        CHARRANGE cr;
+                        cr.cpMin = pars[i].cpStart;
+                        cr.cpMax = pars[i].cpStart + 1;
+                        if (cr.cpMax > dn) cr.cpMax = dn;
+                        SendMessageW(g_editor, EM_EXSETSEL, 0, (LPARAM)&cr);
+
+                        PARAFORMAT2 pf;
+                        ZeroMemory(&pf, sizeof(pf));
+                        pf.cbSize = sizeof(pf);
+                        pf.dwMask = PFM_ALIGNMENT | PFM_LINESPACING | PFM_OFFSET | PFM_STARTINDENT;
+                        pf.wAlignment = (WORD)pars[i].align;
+                        pf.bLineSpacingRule = (BYTE)pars[i].line;
+                        pf.dxStartIndent = 0;
+                        pf.dxOffset = pars[i].indent ? 480 : 0;
+                        SendMessageW(g_editor, EM_SETPARAFORMAT, 0, (LPARAM)&pf);
+                    }
+                    ok = TRUE;
+                }
+                free(pars);
+                free(runs);
+                free(doc);
+            }
+        }
+        free(w);
+    }
+    free(raw);
+    return ok;
+}
+
+/* ---------- 保存 / 打开 / 导出 ---------- */
 
 static void DoSave(void)
 {
     wchar_t path[MAX_PATH];
     lstrcpynW(path, g_file, MAX_PATH);
-    if (!PickFile(TRUE, path)) return;
+    if (!PickPath(TRUE, L"Quiddre 文档 (*.qrof)\0*.qrof\0", L"qrof", path)) return;
 
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE)
+    if (!SaveQrof(path))
     {
         MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
         return;
     }
-
-    StreamCtx ctx = { h };
-    EDITSTREAM es;
-    ZeroMemory(&es, sizeof(es));
-    es.dwCookie = (DWORD_PTR)&ctx;
-    es.pfnCallback = OutStream;
-    SendMessageW(g_editor, EM_STREAMOUT, SF_RTF, (LPARAM)&es);
-    CloseHandle(h);
 
     lstrcpynW(g_file, path, MAX_PATH);
     SetWindowTextW(g_main, path);
@@ -195,25 +506,65 @@ static void DoSave(void)
 static void DoOpen(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    if (!PickFile(FALSE, path)) return;
+    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
+    if (!PickPath(FALSE, filter, L"qrof", path)) return;
 
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE)
+    BOOL ok = FALSE;
+    if (EndsWithI(path, L".rtf"))
     {
-        MessageBoxW(g_main, L"无法打开文件。", APP_NAME, MB_ICONERROR);
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            StreamCtx ctx = { h };
+            EDITSTREAM es;
+            ZeroMemory(&es, sizeof(es));
+            es.dwCookie = (DWORD_PTR)&ctx;
+            es.pfnCallback = InStream;
+            SendMessageW(g_editor, EM_STREAMIN, SF_RTF, (LPARAM)&es);
+            CloseHandle(h);
+            ok = TRUE;
+        }
+    }
+    else
+    {
+        ok = LoadQrof(path);
+    }
+
+    if (!ok)
+    {
+        MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
         return;
     }
 
+    lstrcpynW(g_file, path, MAX_PATH);
+    SetWindowTextW(g_main, path);
+}
+
+static void DoExportQrof(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.qrof";
+    if (!PickPath(TRUE, L"Quiddre 文档 (*.qrof)\0*.qrof\0", L"qrof", path)) return;
+    if (!SaveQrof(path)) MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
+}
+
+static void DoExportRtf(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.rtf";
+    if (!PickPath(TRUE, L"RTF 文档 (*.rtf)\0*.rtf\0", L"rtf", path)) return;
+
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
+        return;
+    }
     StreamCtx ctx = { h };
     EDITSTREAM es;
     ZeroMemory(&es, sizeof(es));
     es.dwCookie = (DWORD_PTR)&ctx;
-    es.pfnCallback = InStream;
-    SendMessageW(g_editor, EM_STREAMIN, SF_RTF, (LPARAM)&es);
+    es.pfnCallback = OutStream;
+    SendMessageW(g_editor, EM_STREAMOUT, SF_RTF, (LPARAM)&es);
     CloseHandle(h);
-
-    lstrcpynW(g_file, path, MAX_PATH);
-    SetWindowTextW(g_main, path);
 }
 
 static void DoExportTxt(void)
@@ -309,11 +660,16 @@ static void LayoutRibbon(void)
 
     /* 文件 */
     start = x;
-    AddItem(&x, TAB_FILE, 68, L"新建",   ID_NEW);
-    AddItem(&x, TAB_FILE, 68, L"打开",   ID_OPEN);
-    AddItem(&x, TAB_FILE, 68, L"保存",   ID_SAVE);
-    AddItem(&x, TAB_FILE, 84, L"导出 TXT", ID_TXT);
+    AddItem(&x, TAB_FILE, 68, L"新建", ID_NEW);
+    AddItem(&x, TAB_FILE, 68, L"打开", ID_OPEN);
+    AddItem(&x, TAB_FILE, 68, L"保存", ID_SAVE);
     AddGroup(start, x - 6, L"文件", TAB_FILE);
+
+    start = x + 6;
+    AddItem(&x, TAB_FILE, 92, L"导出 QROF", ID_EXP_QROF);
+    AddItem(&x, TAB_FILE, 84, L"导出 RTF",  ID_EXP_RTF);
+    AddItem(&x, TAB_FILE, 84, L"导出 TXT",  ID_TXT);
+    AddGroup(start, x - 6, L"导出", TAB_FILE);
 
     /* 开始 */
     x = 12;
@@ -504,6 +860,8 @@ static void HitItem(int x, int y)
         case ID_OPEN:   DoOpen(); break;
         case ID_SAVE:   DoSave(); break;
         case ID_TXT:    DoExportTxt(); break;
+        case ID_EXP_QROF: DoExportQrof(); break;
+        case ID_EXP_RTF:  DoExportRtf(); break;
         case ID_BOLD:   ToggleEffect(CFM_BOLD, CFE_BOLD); break;
         case ID_UNDER:  ToggleEffect(CFM_UNDERLINE, CFE_UNDERLINE); break;
         case ID_SIZE:   g_fontIdx = (g_fontIdx + 1) % 5; ApplyCharFormat(); ApplyParaFormat(); break;
