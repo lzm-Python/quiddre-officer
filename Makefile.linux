@@ -1,0 +1,52 @@
+# Linux 版构建（Windows 版走 build.bat，互不影响）
+#   make -f Makefile.linux            绿色版二进制 build/linux/quiddre-officer
+#   make -f Makefile.linux render     命令行渲染器 build/linux/qrender
+#   make -f Makefile.linux all
+
+CC      ?= gcc
+PKGS    := pangocairo cairo
+CFLAGS  ?= -O2 -Wall -Wextra -Wno-unused-parameter
+CFLAGS  += -DUNICODE -D_UNICODE -Isrc/platform/linux/shim -Isrc/platform/linux -Isrc $(shell pkg-config --cflags $(PKGS))
+LDFLAGS += $(shell pkg-config --libs $(PKGS)) -lm -lpthread
+
+OUT     := build/linux
+OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o
+GUI_OBJ := $(OUT)/main_linux.o
+
+all: green render
+
+$(OUT):
+	mkdir -p $(OUT)
+
+$(OUT)/qdoc.o: src/qdoc.c src/qdoc.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/layout.o: src/layout.c src/layout.h src/qdoc.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/shim.o: src/platform/linux/shim/shim.c src/platform/linux/shim/windows.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/render.o: src/platform/linux/render.c src/platform/linux/render.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/main_linux.o: src/platform/linux/main_linux.c src/platform/linux/render.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/qrender: $(OUT)/qrender.o $(OBJ) | $(OUT)
+	$(CC) $^ -o $@ $(LDFLAGS)
+
+$(OUT)/quiddre-officer: $(GUI_OBJ) $(OBJ) | $(OUT)
+	$(CC) $^ -o $@ $(LDFLAGS) -lX11
+
+$(OUT)/qrender.o: src/platform/linux/qrender.c | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+render: $(OUT)/qrender
+
+green: $(OUT)/quiddre-officer
+
+clean:
+	rm -f $(OUT)/*.o $(OUT)/qrender $(OUT)/quiddre-officer
+
+.PHONY: all render green clean

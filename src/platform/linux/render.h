@@ -1,0 +1,29 @@
+/*
+ * render.h - 页面绘制（cairo + Pango）
+ *   与 Windows 版 DrawPageTo 一一对应：同样的页边距参考线、页眉页脚位置、
+ *   表格两阶段绘制、逐字定位，位置数字来自 layout.c，绘制只负责上色。
+ */
+#ifndef QRENDER_H
+#define QRENDER_H
+
+#include <cairo/cairo.h>
+#include "qdoc.h"
+#include "layout.h"
+
+#define QPAGE_GAP 20
+
+/* 缩放 s 下整个文档的像素高度 */
+double RenderDocHeight(const QLayout *L, double s);
+
+/* 画一页：文档坐标 × s，左上角落在 (ox, oy) */
+void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
+                double ox, double oy, double s);
+
+/* 画一个视口（含背景、页面阴影），scrollY 为文档像素偏移 */
+void RenderView(cairo_t *cr, const QDoc *d, const QLayout *L,
+                double s, double scrollY, int viewW, int viewH);
+
+/* 单字宽（与排版同源，供光标/选区精确定位） */
+int RenderCharW(int pt, int bold, wchar_t c);
+
+#endif

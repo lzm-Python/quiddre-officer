@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quiddre Officer
+Name[zh_CN]=Quiddre Officer 办公
+GenericName=文档编辑器
+Comment=国产轻量办公：QROF 文档，表格、图片、页眉页脚
+Exec=@BIN@ %f
+Icon=@ICON@
+Terminal=false
+MimeType=application/x-qrof;
+Categories=Office;WordProcessor;

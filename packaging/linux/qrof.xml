@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-qrof">
+    <comment>Quiddre Officer 文档</comment>
+    <comment xml:lang="zh_CN">Quiddre Officer 文档</comment>
+    <glob pattern="*.qrof"/>
+    <icon name="quiddre-officer"/>
+  </mime-type>
+</mime-info>

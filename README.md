@@ -114,6 +114,39 @@ gcc -O2 -municode -mwindows -Wall -DUNICODE -D_UNICODE ^
     -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32
 ```
 
+## Linux 版（0.8.0-linux）
+
+同一份 `qdoc.c`、`layout.c` 一个字不改，靠一层平台垫层编过 Linux：
+
+```
+src/platform/linux/shim/windows.h   # 伪装成 <windows.h>：类型、常量、文件 IO、GDI 假面
+src/platform/linux/shim/shim.c      # POSIX 文件、手写 UTF-8、Pango 字体度量
+src/platform/linux/render.{h,c}     # cairo 页面绘制（页眉页脚、表格框线、内联图）
+src/platform/linux/main_linux.c     # X11 + cairo 外壳（自绘工具条、模态输入框、XIM 中文）
+src/platform/linux/qrender.c        # 命令行渲染器：qrof → 每页 PNG
+```
+
+构建（Linux 本机）：
+
+```
+make -f Makefile.linux all      # 产出 build/linux/quiddre-officer 与 build/linux/qrender
+bash packaging/linux/package.sh 0.8.0
+```
+
+产出两份包：
+
+- 绿色版 `QuiddreOfficer-0.8.0-linux-x86_64.tar.gz`（121 KB，解压即跑，`install.sh` 可进菜单并关联 .qrof）
+- 安装包 `quiddre-officer_0.8.0_amd64.deb`（94 KB，`sudo dpkg -i` 即可）
+
+裸二进制 104 KB；界面自绘，不依赖 GTK/Qt，只用 cairo + pango + X11。
+
+Windows 版与 Linux 版口径差异：QROF 只存磅值/对齐/行距/列宽比例，不存像素坐标；
+字体度量一个走 GDI 宋体、一个走 Pango（Noto Serif CJK），行高略有不同，
+同一份文件页数可能差一页，但结构完全一致、两边都能读写。
+
+Linux 版已知没做：合并单元格与拖列宽、JPEG 图片、剪贴板复制粘贴、
+DOCX/PPTX/PDF 的导入导出（这些 Windows 侧也还在路上）。
+
 ## 目标能力
 
 | 格式 | 读 | 写 | 说明 |
@@ -137,6 +170,8 @@ gcc -O2 -municode -mwindows -Wall -DUNICODE -D_UNICODE ^
 6. 幻灯片渲染
 7. PDF 判读与转换
 8. 体积压缩（目标安装包 12–15 MB）
+9. ~~Linux 版：平台垫层 + cairo 外壳 + 绿色版/.deb~~（0.8.0-linux 完成）
+10. 剪贴板与 JPEG 解码补齐（0.9）
 
 ## 版权
 

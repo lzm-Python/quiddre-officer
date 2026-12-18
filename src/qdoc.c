@@ -1083,6 +1083,16 @@ static int ParseInt(const wchar_t *s, const wchar_t *key, int def)
     return (int)wcstol(p, NULL, 10);
 }
 
+/* 在"本行"范围内找子串：QROF 解析时 p 指向整文件的中间，
+   wcsstr 会一路搜到文件尾，把后面行的字段误当成本行的（0.8.0 的隐藏 bug） */
+static int LineHas(const wchar_t *p, int n, const wchar_t *key)
+{
+    int k = (int)wcslen(key);
+    for (int i = 0; i + k <= n; i++)
+        if (wcsncmp(p + i, key, k) == 0) return 1;
+    return 0;
+}
+
 int QrofLoad(QDoc *d, const wchar_t *path)
 {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -1147,7 +1157,7 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 if (pa->align > 2) pa->align = 2;
                 pa->line = ParseInt(p, L"line=", 0);
                 pa->indent = ParseInt(p, L"indent=", 0);
-                if (wcsstr(p, L" tbl="))
+                if (LineHas(p, n, L" tbl="))
                 {
                     pa->inTable = 1;
                     pa->tbl = ParseInt(p, L"tbl=", 0);
@@ -1180,7 +1190,7 @@ int QrofLoad(QDoc *d, const wchar_t *path)
             }
             else if (p[0] == L'R' && p[1] == L' ')
             {
-                if (wcsstr(p, L"img=1"))
+                if (LineHas(p, n, L"img=1"))
                 {
                     curImg = 1;
                     imgW = ParseInt(p, L"w=", 0);
@@ -1237,7 +1247,8 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 tb->cols = cols;
                 tb->rows = 0;
 
-                wchar_t *cw = wcsstr(p, L"cw=");
+                wchar_t *cw = NULL;
+                for (int ci = 0; ci + 3 <= n; ci++) if (wcsncmp(p + ci, L"cw=", 3) == 0) { cw = p + ci; break; }
                 int each = CONTENT_W / cols, used = 0;
                 for (int c = 0; c < cols; c++)
                 {
