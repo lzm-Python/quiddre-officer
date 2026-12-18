@@ -15,6 +15,15 @@
 #define CONTENT_H (PAGE_H - 2 * MARGIN)
 
 #define QIMG_CH   ((wchar_t)0xFFFC)   /* 内联图在正文里占一个字符位 */
+#define QCELL_CH  ((wchar_t)0x0007)   /* 表格单元格分隔符：零宽、不可删 */
+#define QTBL_MAXCOL 16
+
+/* 表格：一行 = 一个段落；行内用 QCELL_CH 分隔单元格 */
+typedef struct {
+    int rows;                  /* 逻辑行数（与段落数保持一致） */
+    int cols;
+    int colw[QTBL_MAXCOL];     /* 各列宽 px，合计 = CONTENT_W */
+} QTable;
 
 typedef struct {
     wchar_t *text;
@@ -38,6 +47,9 @@ typedef struct {
     int   align;        /* 0 左 1 中 2 右 */
     int   line;         /* 0 单倍 1 1.5 2 双倍 */
     int   indent;       /* 首行缩进两字 */
+    int   inTable;      /* 1 = 本段是表格的一行 */
+    int   tbl;          /* 表号 */
+    int   row;          /* 表内第几行 */
 } QPara;
 
 typedef struct {
@@ -51,6 +63,9 @@ typedef struct {
     int    curUnder;
     wchar_t header[256];/* 页眉，{P} 当前页 {N} 总页数 */
     wchar_t footer[256];/* 页脚 */
+    QTable *tbls;
+    int     ntbl;
+    int     captbl;
 } QDoc;
 
 /* ---- 生命周期 ---- */
@@ -62,6 +77,7 @@ void  QDocCopy(QDoc *dst, const QDoc *src);
 
 /* ---- 位置换算 ---- */
 int  QDocTotal(const QDoc *d);
+int  QDocTextLen(const QDoc *d);   /* 真实字数：不含单元格分隔符与图片占位 */
 void QDocLocate(const QDoc *d, int pos, int *par, int *off);
 int  QDocOffset(const QDoc *d, int par, int off);
 int  QDocParaLen(const QDoc *d, int par);
@@ -80,6 +96,15 @@ int  QDocCharFmtAt(const QDoc *d, int pos, int *size, int *bold, int *under);
 /* ---- 图片 ---- */
 int  QDocImgProbe(const wchar_t *path, int *w, int *h);            /* 读文件头取宽高 */
 int  QDocInsertImage(QDoc *d, const wchar_t *path, int w, int h);  /* 在光标处插入内联图 */
+
+/* ---- 表格 ---- */
+int  QDocInsertTable(QDoc *d, int rows, int cols);   /* 在光标段落之后插入表格，返回表号，-1 失败 */
+int  QDocTableAddRow(QDoc *d, int par);              /* 在第 par 行后加一行，返回新行段落号 */
+int  QDocTableOf(const QDoc *d, int par);            /* 段落所属表号，-1 = 不是表格行 */
+int  QDocCellCount(const QPara *p);                  /* 本行单元格数 */
+void QDocCellAt(const QPara *p, int off, int *cell); /* 偏移落在第几格 */
+void QDocCellSpan(const QPara *p, int cell, int *s, int *e);
+int  QDocTableEnd(const QDoc *d, int par);           /* 该表最后一行的段落号 */
 
 /* ---- 存储 ---- */
 int  QrofSave(const QDoc *d, const wchar_t *path);
