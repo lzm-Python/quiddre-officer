@@ -6,11 +6,18 @@
 
 ## 当前状态
 
+**0.7.0 — 内核长出图片与页眉页脚**
+
+排版内核之上补齐三件事：内联图片、页眉页脚、页内字段。
+
+- 图片：Ribbon「插入 → 图片」选 PNG / JPEG / BMP / GIF，等比缩到版心宽度与半页高端以内（小图不放大，保持 1:1）；图片在正文里占一个字符位（`U+FFFC`），光标、选区、偏移模型完全不用改，图就是「一个很宽的字符」。
+- 解码：走 WIC（Windows Imaging Component），`32bppPBGRA` + `AlphaBlend` 绘制，带透明通道的 PNG 不出黑底。
+- 页眉页脚：「插入 → 页眉 / 页脚」自绘输入框，每页重绘一次，页眉下有细分隔线；支持 `{P}`（当前页）与 `{N}`（总页数）字段，翻页自动变。
+- 存储：QROF 升到 **QROF 2**，图片以 base64 分 78 列一行内嵌在文档里（`D` 行 / `E` 结束），仍是单文件可搬；页眉页脚存成 `HDR` / `FTR` 行。0.7 仍能读 0.6 的 QROF 1 文件。
+
 **0.6.0 — 自研排版内核第一层**
 
 正文不再交给 RichEdit，改为自己排版、自己绘制：页面由程序用 GDI 画出来，行盒断行、段落流、A4 分页都在自己的代码里算。
-
-已经跑通的能力：
 
 - 页面：A4（794 × 1123 @96dpi），上下左右页边距 2.54 cm，多页纵向排布、页间留白与页面阴影，缩放 20%–100%（默认按窗口宽度铺满，最多 100%）。
 - 断行：中文按字断行、西文按词断行、标点避头（行末不落句读），超出内容宽度自动换行。
@@ -19,7 +26,7 @@
 - 编辑：光标（按方向键、Home/End、鼠标点选与拖选）、选区内改格式、撤销/重做（快照栈 64 级）、剪切/复制/粘贴、IME 中文输入（组字串走 `WM_IME_COMPOSITION`）。
 - 保存：`.qrof`（自研格式）、导出 RTF、导出 TXT。
 
-已知未做：表格、图片、页眉页脚、多栏、脚注、分节符。这些是 0.7 的目标，不是缺漏。
+已知未做：表格、多栏、脚注、分节符。表格是 0.8 的目标，不是缺漏。
 
 **0.5.0** `.qrof` 挂进系统：exe 内置第二个图标资源（索引 1，纸页压叠 Q），`DefaultIcon` 指向 `QuiddreOfficer.exe,1`；双击 `.qrof` 由命令行把路径带进来直接打开；exe 带版本信息；新增 `register.bat` / `unregister.bat` 写 `HKCU\Software\Classes`，不需要管理员。
 
@@ -29,7 +36,7 @@
 
 ```
 src/
-  qdoc.h/.c     文档模型：段落数组 + run 数组（每 run 一段连续同格式文字），QROF 读写，TXT 导出
+  qdoc.h/.c     文档模型：段落数组 + run 数组（文字 run / 图片 run），页眉页脚，QROF 2 读写，TXT 导出
   layout.h/.c   排版：行盒断行、段落流、页高溢出分页，光标命中与行位置反查
   main.c        外壳：Ribbon、自绘页面、光标与选区、IME、撤销栈、剪贴板、滚动、绘制
 ```
@@ -43,14 +50,20 @@ src/
 纯文本、UTF-8、行式：
 
 ```
-QROF 1
+QROF 2
 font=宋体
+
+HDR Quiddre Officer 0.7.0 · 第 {P} 页
+FTR 第 {P} 页 / 共 {N} 页
 P align=1 line=1 indent=0
 R b=1 u=0 size=18
 T Quiddre Officer
+R img=1 w=602 h=253
+D iVBORw0KGgoAAAANSUhEUgAA...
+E
 ```
 
-`\\` 转义反斜杠。人能用记事本看，机器能稳定往返。
+`\\` 转义反斜杠。图片本体是 base64，每行 78 列、行首 `D `，`E` 收尾；`w`/`h` 是显示尺寸（像素），原图尺寸由解码器自己给。人能用记事本看，机器能稳定往返。
 
 ## 图标体系（自有规则）
 
@@ -79,21 +92,22 @@ T Quiddre Officer
 build.bat
 ```
 
-输出 `QuiddreOfficer.exe`（约 320 KB）。
+输出 `QuiddreOfficer.exe`（约 356 KB）。
 
 手动编译：
 
 ```
 gcc -O2 -municode -mwindows -Wall -DUNICODE -D_UNICODE ^
     src\main.c src\qdoc.c src\layout.c build\app.res ^
-    -o QuiddreOfficer.exe -lgdi32 -luser32 -lcomdlg32 -lshell32 -limm32
+    -o QuiddreOfficer.exe -lgdi32 -luser32 -lcomdlg32 -lshell32 -limm32 ^
+    -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32
 ```
 
 ## 目标能力
 
 | 格式 | 读 | 写 | 说明 |
 |---|---|---|---|
-| .qrof | ✓ | ✓ | 自有格式，已经能稳定往返 |
+| .qrof | ✓ | ✓ | 自有格式；QROF 2 支持内联图片与页眉页脚 |
 | .rtf | ✓ | ✓ | 借系统 RichEdit 转换，只做桥 |
 | .txt | 导出 | ✓ | 纯文字 |
 | .docx | 计划 | 计划 | 结构级转换，不承诺逐像素一致 |
@@ -104,12 +118,13 @@ gcc -O2 -municode -mwindows -Wall -DUNICODE -D_UNICODE ^
 
 ## 路线
 
-1. ~~排版内核：行盒、段落流、分页~~（0.6.0 第一层完成）
-2. 表格引擎 + 图片 + 页眉页脚（0.7）
-3. docx 解包：minizip + libxml2
-4. 幻灯片渲染
-5. PDF 判读与转换
-6. 体积压缩（目标安装包 12–15 MB）
+1. ~~排版内核：行盒、段落流、分页~~（0.6.0 完成）
+2. ~~内联图片 + 页眉页脚 + QROF 2~~（0.7.0 完成）
+3. 表格引擎（0.8）：块级行列结构 + 单元格内光标
+4. docx 解包：minizip + libxml2
+5. 幻灯片渲染
+6. PDF 判读与转换
+7. 体积压缩（目标安装包 12–15 MB）
 
 ## 版权
 
