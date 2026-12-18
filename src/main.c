@@ -574,8 +574,16 @@ static BOOL EndsWithI(const wchar_t *s, const wchar_t *suffix)
 
 static void SetTitle(void)
 {
-    if (g_file[0]) SetWindowTextW(g_main, g_file);
-    else           SetWindowTextW(g_main, APP_NAME L" - 未命名");
+    if (!g_file[0]) { SetWindowTextW(g_main, APP_NAME L" - 未命名"); return; }
+
+    /* 标题只放文件名，完整路径留在状态栏 */
+    const wchar_t *base = g_file;
+    for (const wchar_t *p = g_file; *p; p++)
+        if (*p == L'\\' || *p == L'/') base = p + 1;
+
+    wchar_t buf[300];
+    wsprintfW(buf, L"%s - %s", base, APP_NAME);
+    SetWindowTextW(g_main, buf);
 }
 
 static void DoNew(void)
