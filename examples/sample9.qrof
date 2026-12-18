@@ -1,0 +1,67 @@
+QROF 4
+font=宋体
+page w=794 h=1123 ml=72 mt=80 mr=72 mb=80
+
+HDR Quiddre Officer 0.9.0 验收 · 第 {P} 页 / 共 {N} 页
+FTR © 2026 Quiddre (LZM). All Rights Reserved.
+P align=2 line=0 indent=0
+R size=18 bold=1 under=0
+T 0.9.0 Windows 验收样张
+E
+P align=1 line=0 indent=0 sb=6 sa=10
+R size=12 bold=0 under=0
+T 这一页用来看：页面度量（A4 / 四边距 72·80·72·80）、段前段后、项目符号与编号、表格合并、表头跨页重复、单元格独立边框。
+E
+P align=1 line=0 indent=0 list=1 sb=4 sa=2
+R size=12 bold=0 under=0
+T 第一条：项目符号靠排版层悬挂缩进，换行跟正文对齐
+E
+P align=1 line=0 indent=0 list=1 sb=2 sa=2
+R size=12 bold=0 under=0
+T 第二条：再点一次「列表」就取消
+E
+P align=1 line=0 indent=0 list=2 sb=2 sa=2
+R size=12 bold=0 under=0
+T 编号一：编号值由排版层按段序自动给
+E
+P align=1 line=0 indent=0 list=2 sb=2 sa=8
+R size=12 bold=0 under=0
+T 编号二：长段落换行之后仍然对齐到正文起点，不会顶到编号下面去
+E
+TB cols=3 cw=200,180,170 hdr=1
+P align=1 line=0 indent=0 tbl=0 row=0 cells=3/1/15,1/1/15,1/1/15
+R size=12 bold=1 under=0
+T 整行合并的表头
+E
+P align=1 line=0 indent=0 tbl=0 row=1 cells=1/1/15,1/1/15,1/1/15
+R size=12 bold=0 under=0
+T 甲
+E
+P align=1 line=0 indent=0 tbl=0 row=1 cells=1/1/15,1/1/15,1/1/15
+R size=12 bold=0 under=0
+T 乙
+E
+P align=1 line=0 indent=0 tbl=0 row=1 cells=1/1/15,1/1/15,1/1/15
+R size=12 bold=0 under=0
+T 丙
+E
+P align=1 line=0 indent=0 tbl=0 row=2 cells=1/1/15,2/1/15,0/1/15
+R size=12 bold=0 under=0
+T 横向跨两格
+E
+P align=1 line=0 indent=0 tbl=0 row=2 cells=0/1/15,0/1/15,1/1/0
+R size=12 bold=0 under=0
+T 这格四边都不画
+E
+P align=1 line=0 indent=0 sb=12 sa=4
+R size=12 bold=0 under=0
+T 表后正文：表格与表格之间必须有普通段落，这是内核的硬约束。
+E
+P align=1 line=0 indent=0 sb=4 sa=4
+R size=12 bold=0 under=0
+T 下面是一大段，用来看跨页与表头重复：排版层把行盒填满版心高度才翻页，行不会被劈开，行高取本行最高的那一格再留上下白。项目符号的悬挂缩进是三十像素，编号值按段落顺序递增，取消列表之后重新开编号是从一开始。
+E
+P align=1 line=0 indent=0 sb=4 sa=4
+R size=12 bold=0 under=0
+T 第二段继续占位，把这一页填到第二页去，好让表头重复有机会出现。第二段继续占位，把这一页填到第二页去，好让表头重复有机会出现。第二段继续占位，把这一页填到第二页去，好让表头重复有机会出现。
+E

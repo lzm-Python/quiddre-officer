@@ -198,3 +198,34 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved.
+
+## Windows 版（0.9.0）
+
+与 Linux 同一份 `qdoc.c` / `layout.c` / `docx.c`，外壳是原生 Win32 + GDI：
+页面按文档度量建离屏位图、再整体缩放贴到窗口，正文绘制函数 `DrawPageContent()`
+屏幕与打印机共用一份，所以导出与打印跟屏幕看到的是同一套坐标。
+
+```
+build-all.bat                      # 编主程序 + 安装器 + 打两份包
+dist\windows\
+  QuiddreOfficer-0.9.0-Setup.exe              710 KB   安装器（自解压，不需要管理员）
+  QuiddreOfficer-0.9.0-windows-portable.zip   273 KB   绿色版（解压即跑，register.bat 关联 .qrof）
+```
+
+安装器没引 Inno / NSIS：主程序以「载荷 + 16 字节尾记录（uint64 长度 + `QOINST01`）」
+追加在安装器自己后面，运行时读自己的尾巴还原；装到
+`%LOCALAPPDATA%\Programs\QuiddreOfficer`，建桌面与开始菜单快捷方式、
+写 `HKCU\Software\Classes\.qrof` 关联、登记卸载项。支持 `/silent`、`/uninstall`。
+
+**PDF 口径差异（说清楚）**：Windows 版导出 PDF 走系统的「Microsoft Print to PDF」
+虚拟打印机，用 `MM_ANISOTROPIC` 把页面坐标映射到打印机、直接用 GDI 画正文，
+所以出来是矢量字、可选中可搜索，与 Linux 的 cairo 后端等价；代价是依赖系统自带
+那个虚拟打印机（Win10 起都有），机器上没有就明确报错，不偷偷退化成位图。
+
+Windows 侧另外给了一个无界面自检入口：
+
+```
+QuiddreOfficer.exe --pdf 进.qrof 出.pdf
+```
+
+用来在没有窗口的环境下验导出（打 Release 前跑一遍）。

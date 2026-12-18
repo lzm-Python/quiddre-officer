@@ -1,8 +1,9 @@
 /*
- * Quiddre Officer 0.7.0
- * 自研排版内核第二层：在行盒/段落流/分页之上接入内联图片与页眉页脚。
- * 编辑、光标、选区、IME 全部自绘，不再依赖 RichEdit 做正文。
- * RichEdit 只留作 RTF 导入导出的桥。
+ * Quiddre Officer 0.9.0（Windows 外壳）
+ * 自研排版内核第三层：页面度量可调、表格合并/边框/表头跨页、列表与段距、
+ * 列宽拖拽、剪贴板、查找替换、JPEG/BMP、打印与导出 PDF、DOCX 只读导入。
+ * 编辑、光标、选区、IME 全部自绘，正文一律走 DrawPageContent()，
+ * 屏幕 / 打印机 / PDF 共用同一套页面坐标。
  */
 
 #define WINVER 0x0601
@@ -23,10 +24,10 @@
 #include "layout.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.8.0"
+#define APP_VER    L"0.9.0"
 
 #define TAB_H     34
-#define RIBBON_H  86
+#define RIBBON_H  118
 #define TOP_H     (TAB_H + RIBBON_H)
 #define STATUS_H  28
 #define PAGE_GAP  20
@@ -60,6 +61,21 @@
 #define ID_HDR      1021
 #define ID_FTR      1022
 #define ID_TBL      1023
+#define ID_PAGE     1024
+#define ID_PDF      1025
+#define ID_PRINT    1026
+#define ID_LIST     1027
+#define ID_NUM      1028
+#define ID_SPACE    1029
+#define ID_FIND     1030
+#define ID_REPL     1031
+#define ID_COPY     1032
+#define ID_CUT      1033
+#define ID_PASTE    1034
+#define ID_MRGR     1035
+#define ID_MRGD     1036
+#define ID_BORD     1037
+#define ID_TBHR     1038
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -80,8 +96,13 @@ static double g_scale  = 1.0;
 static int    g_scroll  = 0;
 static int    g_caretOn = 1;
 
+/* 拖列宽：tab 号 + 边界左边那一列 + 起始鼠标位置与两列原宽 */
+static int    g_dragTbl = -1, g_dragCol = -1, g_dragX0 = 0;
+static int    g_dragW0 = 0, g_dragTot = 0;
+
 static HDC     g_pageDC = NULL;
 static HBITMAP g_pageBmp = NULL;
+static int     g_pageW = 0, g_pageH = 0;   /* 离屏位图当前的页面尺寸 */
 
 static wchar_t g_comp[256];
 static int     g_compLen = 0;
@@ -89,7 +110,7 @@ static int     g_compLen = 0;
 static QDoc *g_undo[64];
 static int   g_nundo = 0;
 
-static RibbonItem  g_items[24];
+static RibbonItem  g_items[48];
 static int         g_itemCount = 0;
 static RibbonGroup g_groups[8];
 static int         g_groupCount = 0;
@@ -139,6 +160,7 @@ static DWORD CALLBACK InStream(DWORD_PTR cookie, LPBYTE buf, LONG cb, LONG *pcb)
 /* ---------- 撤销 ---------- */
 
 static void ImgCacheClear(void);   /* 定义在后面 */
+static void ClearUndo(void);       /* 定义在后面 */
 static void DrawTables(HDC d, int pi, int phase);   /* 定义在后面 */
 
 static void UndoPush(void)
@@ -174,11 +196,17 @@ static int ViewH(void)
     return h > 0 ? h : 1;
 }
 
+/* 页面度量一律问文档：改纸型/边距后所有几何都跟着走 */
+static int DocPW(void) { return g_doc.pw > 0 ? g_doc.pw : PAGE_W; }
+static int DocPH(void) { return g_doc.ph > 0 ? g_doc.ph : PAGE_H; }
+static int DocCW(void) { return DocPW() - g_doc.ml - g_doc.mr; }
+static int DocCHt(void) { return DocPH() - g_doc.mt - g_doc.mb; }
+
 static void UpdateScrollbar(void)
 {
     RECT rc;
     GetClientRect(g_main, &rc);
-    int ph = (int)(PAGE_H * g_scale) + PAGE_GAP;
+    int ph = (int)(DocPH() * g_scale) + PAGE_GAP;
     int total = g_lay.n * ph + 40;
     int vh = ViewH();
 
@@ -200,8 +228,8 @@ static void PageRect(int i, RECT *r)
 {
     RECT rc;
     GetClientRect(g_main, &rc);
-    int pw = (int)(PAGE_W * g_scale);
-    int ph = (int)(PAGE_H * g_scale);
+    int pw = (int)(DocPW() * g_scale);
+    int ph = (int)(DocPH() * g_scale);
     int left = (rc.right - pw) / 2;
     if (left < 0) left = 0;
     int top = TOP_H + 16 + i * (ph + PAGE_GAP) - g_scroll;
@@ -216,7 +244,7 @@ static void Relayout(void)
 {
     RECT rc;
     GetClientRect(g_main, &rc);
-    double fit = (double)(rc.right - 56) / PAGE_W;
+    double fit = (double)(rc.right - 56) / DocPW();
     if (fit > 1.0) fit = 1.0;      /* 默认最多 100%，两侧留灰底 */
     if (fit < 0.2) fit = 0.2;
     g_scale = fit * g_zoomUI;
@@ -230,7 +258,7 @@ static void ScrollToCaret(void)
     int page, x, y, h;
     if (!LayoutCaretRect(&g_lay, &g_doc, g_doc.pos, &page, &x, &y, &h)) return;
 
-    int ph = (int)(PAGE_H * g_scale) + PAGE_GAP;
+    int ph = (int)(DocPH() * g_scale) + PAGE_GAP;
     int top = TOP_H + 16 + page * ph + (int)(y * g_scale);   /* 与 PageRect 同一坐标系 */
     int bottom = top + (int)(h * g_scale) + 8;
     int vh = ViewH();
@@ -397,31 +425,30 @@ static void FmtField(const wchar_t *src, wchar_t *out, int cap, int page, int to
 
 /* ---------- 页面绘制 ---------- */
 
-static void DrawPageTo(HDC dest, int pi, RECT pr)
+/* 正文绘制：坐标就是页面坐标（0..PW / 0..PH），屏幕、打印、导出 PDF 共用这一份 */
+static void DrawPageContent(HDC d, int pi, int screen)
 {
-    if (!g_pageDC)
-    {
-        g_pageDC = CreateCompatibleDC(dest);
-        g_pageBmp = CreateCompatibleBitmap(dest, PAGE_W, PAGE_H);
-        SelectObject(g_pageDC, g_pageBmp);
-    }
-    HDC d = g_pageDC;
-    FillBox(d, 0, 0, PAGE_W, PAGE_H, RGB(255, 255, 255));
+    int PW = DocPW(), PH = DocPH();
+    int ML = g_doc.ml, MT = g_doc.mt, CW = DocCW();
 
-    /* 页边距参考线 */
-    HPEN pen = CreatePen(PS_DOT, 1, RGB(232, 233, 236));
-    HGDIOBJ op = SelectObject(d, pen);
-    MoveToEx(d, MARGIN, 0, NULL);             LineTo(d, MARGIN, PAGE_H);
-    MoveToEx(d, PAGE_W - MARGIN, 0, NULL);    LineTo(d, PAGE_W - MARGIN, PAGE_H);
-    MoveToEx(d, 0, MARGIN, NULL);             LineTo(d, PAGE_W, MARGIN);
-    MoveToEx(d, 0, PAGE_H - MARGIN, NULL);    LineTo(d, PAGE_W, PAGE_H - MARGIN);
-    SelectObject(d, op);
-    DeleteObject(pen);
+    FillBox(d, 0, 0, PW, PH, RGB(255, 255, 255));
+
+    /* 页边距参考线（屏幕上给个准头，打印与导出时不出） */
+    if (screen)
+    {
+        HPEN pen = CreatePen(PS_DOT, 1, RGB(232, 233, 236));
+        HGDIOBJ op = SelectObject(d, pen);
+        MoveToEx(d, ML, 0, NULL);              LineTo(d, ML, PH);
+        MoveToEx(d, PW - g_doc.mr, 0, NULL);   LineTo(d, PW - g_doc.mr, PH);
+        MoveToEx(d, 0, MT, NULL);              LineTo(d, PW, MT);
+        MoveToEx(d, 0, PH - g_doc.mb, NULL);   LineTo(d, PW, PH - g_doc.mb);
+        SelectObject(d, op);
+        DeleteObject(pen);
+    }
 
     const QPage *pg = &g_lay.pages[pi];
     int selA = g_doc.pos < g_doc.anchor ? g_doc.pos : g_doc.anchor;
     int selB = g_doc.pos < g_doc.anchor ? g_doc.anchor : g_doc.pos;
-
     SetBkMode(d, TRANSPARENT);
     DrawTables(d, pi, 0);
 
@@ -433,13 +460,32 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
         int lineStart = QDocOffset(&g_doc, ln->par, ln->s);
         int lineEnd = QDocOffset(&g_doc, ln->par, ln->e);
 
-        if (selB > selA && lineEnd > selA && lineStart < selB)
+        if (screen && selB > selA && lineEnd > selA && lineStart < selB)
         {
             int a = selA > lineStart ? selA - lineStart : 0;
             int b = selB < lineEnd ? selB - lineStart : ln->e - ln->s;
             int x0 = ln->x0 + LayoutRangeW(p, ln->s, ln->s + a);
             int x1 = ln->x0 + LayoutRangeW(p, ln->s, ln->s + b);
             FillBox(d, x0, ln->y, x1 - x0 > 0 ? x1 - x0 : 1, ln->h, RGB(206, 223, 248));
+        }
+
+        /* 项目符号 / 编号：画在段落左边，悬挂缩进由排版层给出 */
+        if (ln->mk)
+        {
+            int ms = ln->ms > 0 ? ln->ms : 12;
+            wchar_t mk[24];
+            if (ln->mk == 1) { mk[0] = 0x2022; mk[1] = 0; }
+            else wsprintfW(mk, L"%d.", ln->mn > 0 ? ln->mn : 1);
+
+            int mw = 0;
+            for (int k = 0; mk[k]; k++) mw += LayoutCharW(ms, 0, mk[k]);
+
+            int fh = 0, fasc = 0;
+            HFONT mf = LayoutFont(ms, 0, &fh, &fasc);
+            HGDIOBJ om = SelectObject(d, mf);
+            SetTextColor(d, RGB(23, 23, 23));
+            TextOutW(d, ln->x0 - 8 - mw, ln->y + ln->base - fasc, mk, lstrlenW(mk));
+            SelectObject(d, om);
         }
 
         int acc = 0;
@@ -523,29 +569,49 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
         {
             wchar_t hb[300];
             FmtField(g_doc.header, hb, 300, pi + 1, g_lay.n);
-            RECT hr = { MARGIN, MARGIN / 2 - hh / 2, PAGE_W - MARGIN, MARGIN / 2 + hh };
+            int hy = MT / 2 - hh / 2;
+            RECT hr = { ML, hy, PW - g_doc.mr, hy + hh };
             DrawTextW(d, hb, -1, &hr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-            FillBox(d, MARGIN, MARGIN / 2 + hh + 4, CONTENT_W, 1, RGB(200, 201, 205));
+            FillBox(d, ML, hy + hh + 4, CW, 1, RGB(200, 201, 205));
         }
         if (g_doc.footer[0])
         {
             wchar_t fb[300];
             FmtField(g_doc.footer, fb, 300, pi + 1, g_lay.n);
-            int fy = PAGE_H - MARGIN / 2 - hh + 4;
-            FillBox(d, MARGIN, fy - 6, CONTENT_W, 1, RGB(200, 201, 205));
-            RECT fr = { MARGIN, fy, PAGE_W - MARGIN, fy + hh + 4 };
+            int fy = PH - g_doc.mb / 2 - hh + 4;
+            FillBox(d, ML, fy - 6, CW, 1, RGB(200, 201, 205));
+            RECT fr = { ML, fy, PW - g_doc.mr, fy + hh + 4 };
             DrawTextW(d, fb, -1, &fr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
         SelectObject(d, of);
     }
+}
+
+/* 屏幕绘制：先按页面原尺寸画进离屏位图，再整体缩放贴到窗口 */
+static void DrawPageTo(HDC dest, int pi, RECT pr)
+{
+    int PW = DocPW(), PH = DocPH();
+
+    if (!g_pageDC || g_pageW != PW || g_pageH != PH)
+    {
+        if (g_pageBmp) DeleteObject(g_pageBmp);
+        if (g_pageDC) DeleteDC(g_pageDC);
+        g_pageDC = CreateCompatibleDC(dest);
+        g_pageBmp = CreateCompatibleBitmap(dest, PW, PH);
+        SelectObject(g_pageDC, g_pageBmp);
+        g_pageW = PW;
+        g_pageH = PH;
+    }
+
+    DrawPageContent(g_pageDC, pi, 1);
 
     SetStretchBltMode(dest, HALFTONE);
     SetBrushOrgEx(dest, 0, 0, NULL);
     StretchBlt(dest, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top,
-               d, 0, 0, PAGE_W, PAGE_H, SRCCOPY);
+               g_pageDC, 0, 0, PW, PH, SRCCOPY);
 }
 
-/* 表格：phase 0 画表头底色（在文字之下），phase 1 画框线（在文字之上） */
+/* 表格：phase 0 画底色（表头格浅灰），phase 1 画每格自己的四边框线 */
 static void DrawTables(HDC d, int pi, int phase)
 {
     for (int i = 0; i < g_lay.nfrag; i++)
@@ -555,22 +621,26 @@ static void DrawTables(HDC d, int pi, int phase)
 
         if (phase == 0)
         {
-            if (f->first) FillBox(d, f->x, f->y, f->w, f->h, RGB(246, 247, 250));
+            for (int b = 0; b < f->nbox; b++)
+            {
+                const QCellBox *bx = &f->box[b];
+                if (!bx->fill) continue;
+                FillBox(d, bx->x, bx->y, bx->w, bx->h, RGB(246, 247, 250));
+            }
             continue;
         }
 
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(150, 153, 160));
         HGDIOBJ op = SelectObject(d, pen);
-        for (int c = 0; c <= f->cols; c++)
+        for (int b = 0; b < f->nbox; b++)
         {
-            int x = (c < QTBL_MAXCOL + 1) ? f->colx[c] : f->x;
-            MoveToEx(d, x, f->y, NULL);
-            LineTo(d, x, f->y + f->h);
+            const QCellBox *bx = &f->box[b];
+            int x0 = bx->x, y0 = bx->y, x1 = bx->x + bx->w, y1 = bx->y + bx->h;
+            if (bx->bd & 1) { MoveToEx(d, x0, y0, NULL);     LineTo(d, x1, y0); }
+            if (bx->bd & 8) { MoveToEx(d, x0, y0, NULL);     LineTo(d, x0, y1); }
+            if (bx->bd & 2) { MoveToEx(d, x1 - 1, y0, NULL); LineTo(d, x1 - 1, y1); }
+            if (bx->bd & 4) { MoveToEx(d, x0, y1 - 1, NULL); LineTo(d, x1, y1 - 1); }
         }
-        MoveToEx(d, f->x, f->y, NULL);
-        LineTo(d, f->x + f->w, f->y);
-        MoveToEx(d, f->x, f->y + f->h - 1, NULL);
-        LineTo(d, f->x + f->w, f->y + f->h - 1);
         SelectObject(d, op);
         DeleteObject(pen);
     }
@@ -612,7 +682,16 @@ static void DrawCaret(HDC dc)
 static void AddItem(int *x, int tab, int w, const wchar_t *label, int id)
 {
     RibbonItem *it = &g_items[g_itemCount++];
-    it->x = *x; it->y = TAB_H + 10; it->w = w; it->h = 30;
+    it->x = *x; it->y = TAB_H + 8; it->w = w; it->h = 30;
+    it->label = label; it->id = id; it->tab = tab;
+    *x += w + 6;
+}
+
+/* 第二行：功能区多了一行，y 直接给 */
+static void AddItem2(int *x, int tab, int w, const wchar_t *label, int id, int y)
+{
+    RibbonItem *it = &g_items[g_itemCount++];
+    it->x = *x; it->y = y; it->w = w; it->h = 30;
     it->label = label; it->id = id; it->tab = tab;
     *x += w + 6;
 }
@@ -625,6 +704,8 @@ static void AddGroup(int x0, int x1, const wchar_t *title, int tab)
 
 static void LayoutRibbon(void)
 {
+    int y0 = TAB_H + 8;
+    int y1 = TAB_H + 46;
     int x = 12;
     int start;
 
@@ -637,11 +718,18 @@ static void LayoutRibbon(void)
     AddItem(&x, TAB_FILE, 68, L"保存", ID_SAVE);
     AddGroup(start, x - 6, L"文件", TAB_FILE);
 
-    start = x + 6;
+    x += 6;
+    start = x;
     AddItem(&x, TAB_FILE, 92, L"导出 QROF", ID_EXP_QROF);
     AddItem(&x, TAB_FILE, 84, L"导出 RTF",  ID_EXP_RTF);
     AddItem(&x, TAB_FILE, 84, L"导出 TXT",  ID_TXT);
     AddGroup(start, x - 6, L"导出", TAB_FILE);
+
+    x += 6;
+    start = x;
+    AddItem(&x, TAB_FILE, 84, L"导出 PDF", ID_PDF);
+    AddItem(&x, TAB_FILE, 64, L"打印",     ID_PRINT);
+    AddGroup(start, x - 6, L"输出", TAB_FILE);
 
     x = 12;
     start = x;
@@ -650,7 +738,8 @@ static void LayoutRibbon(void)
     AddItem(&x, TAB_HOME, 34, L"U",    ID_UNDER);
     AddGroup(start, x - 6, L"字体", TAB_HOME);
 
-    start = x + 6;
+    x += 6;
+    start = x;
     AddItem(&x, TAB_HOME, 34, L"左",   ID_LEFT);
     AddItem(&x, TAB_HOME, 34, L"中",   ID_CENTER);
     AddItem(&x, TAB_HOME, 34, L"右",   ID_RIGHT);
@@ -660,14 +749,43 @@ static void LayoutRibbon(void)
 
     x = 12;
     start = x;
+    AddItem2(&x, TAB_HOME, 66, L"列表", ID_LIST, y1);
+    AddItem2(&x, TAB_HOME, 66, L"编号", ID_NUM,  y1);
+    AddItem2(&x, TAB_HOME, 66, L"段距", ID_SPACE, y1);
+    AddGroup(start, x - 6, L"列表与段距", TAB_HOME);
+
+    x += 6;
+    start = x;
+    AddItem2(&x, TAB_HOME, 66, L"查找", ID_FIND, y1);
+    AddItem2(&x, TAB_HOME, 66, L"替换", ID_REPL, y1);
+    AddGroup(start, x - 6, L"查找替换", TAB_HOME);
+
+    x += 6;
+    start = x;
+    AddItem2(&x, TAB_HOME, 66, L"复制", ID_COPY,  y1);
+    AddItem2(&x, TAB_HOME, 66, L"剪切", ID_CUT,   y1);
+    AddItem2(&x, TAB_HOME, 66, L"粘贴", ID_PASTE, y1);
+    AddGroup(start, x - 6, L"剪贴板", TAB_HOME);
+
+    x = 12;
+    start = x;
     AddItem(&x, TAB_INS, 74, L"表格",   ID_TBL);
     AddItem(&x, TAB_INS, 74, L"图片",   ID_IMG);
     AddGroup(start, x - 6, L"插图", TAB_INS);
 
-    start = x + 6;
+    x += 6;
+    start = x;
     AddItem(&x, TAB_INS, 74, L"页眉",   ID_HDR);
     AddItem(&x, TAB_INS, 74, L"页脚",   ID_FTR);
     AddGroup(start, x - 6, L"页眉页脚", TAB_INS);
+
+    x = 12;
+    start = x;
+    AddItem2(&x, TAB_INS, 82, L"合并右", ID_MRGR, y1);
+    AddItem2(&x, TAB_INS, 82, L"合并下", ID_MRGD, y1);
+    AddItem2(&x, TAB_INS, 66, L"边框",   ID_BORD, y1);
+    AddItem2(&x, TAB_INS, 66, L"表头",   ID_TBHR, y1);
+    AddGroup(start, x - 6, L"表格工具", TAB_INS);
 
     x = 12;
     start = x;
@@ -676,10 +794,17 @@ static void LayoutRibbon(void)
     AddItem(&x, TAB_VIEW, 66, L"100%",   ID_ZOOM_100);
     AddGroup(start, x - 6, L"显示比例", TAB_VIEW);
 
-    start = x + 6;
+    x += 6;
+    start = x;
+    AddItem(&x, TAB_VIEW, 74, L"页面",   ID_PAGE);
+    AddGroup(start, x - 6, L"纸张与边距", TAB_VIEW);
+
+    x += 6;
+    start = x;
     AddItem(&x, TAB_VIEW, 60, L"关于",   ID_ABOUT);
     AddGroup(start, x - 6, L"帮助", TAB_VIEW);
 
+    (void)y0;
     int tx = 12;
     for (int i = 0; i < TAB_COUNT; i++)
     {
@@ -784,7 +909,7 @@ static void PaintMain(void)
     /* 页码跟滚动走：显示当前视图顶端所在页 */
     int page = 1;
     {
-        int ph = (int)(PAGE_H * g_scale) + PAGE_GAP;
+        int ph = (int)(DocPH() * g_scale) + PAGE_GAP;
         if (ph > 0) page = (g_scroll + ph / 2) / ph + 1;   /* 取视图里占多数的那一页 */
         if (page > g_lay.n) page = g_lay.n;
         if (page < 1) page = 1;
@@ -865,10 +990,12 @@ static BOOL LoadAny(const wchar_t *path);
 static void DoOpen(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
+    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Word 文档只读 (*.docx)\0*.docx\0"
+                            L"RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
+        MessageBoxW(g_main, L"这个文件打不开。QROF / DOCX / RTF 可以，老 .doc 和 PPT 还不支持。",
+                    APP_NAME, MB_ICONWARNING);
 }
 
 static void DoSave(void)
@@ -1088,12 +1215,14 @@ static void DoExportRtf(void)
 static BOOL LoadAny(const wchar_t *path)
 {
     BOOL ok;
-    UndoPush();
-    if (EndsWithI(path, L".rtf")) ok = ImportRtf(path);
-    else                          ok = QrofLoad(&g_doc, path);
+    /* 打开新文件不压撤销栈：否则一按 Ctrl+Z 就把文档撤成空白 */
+    if (EndsWithI(path, L".rtf"))        ok = ImportRtf(path);
+    else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = QDocxLoad(&g_doc, path) ? TRUE : FALSE; }
+    else                                 ok = QrofLoad(&g_doc, path);
 
     if (ok)
     {
+        ClearUndo();
         ImgCacheClear();
         lstrcpynW(g_file, path, MAX_PATH);
         SetTitle();
@@ -1307,9 +1436,9 @@ static void MoveVertical(int dir, BOOL extend)
     {
         if (page == 0) return;
         tpage = page - 1;
-        ty = CONTENT_H - 2;
+        ty = DocCHt() - 2;
     }
-    else if (ty >= CONTENT_H)
+    else if (ty >= DocCHt())
     {
         if (page + 1 >= g_lay.n) return;
         tpage = page + 1;
@@ -1606,8 +1735,8 @@ static void DoInsertImage(void)
     }
 
     double s = 1.0;
-    if (w > CONTENT_W) s = (double)CONTENT_W / w;
-    if (h * s > CONTENT_H / 2) s = (double)(CONTENT_H / 2) / h;
+    if (w > DocCW()) s = (double)DocCW() / w;
+    if (h * s > DocCHt() / 2) s = (double)(DocCHt() / 2) / h;
     int nw = (int)(w * s), nh = (int)(h * s);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
@@ -1675,6 +1804,386 @@ static void DoInsertTable(void)
 }
 
 
+/* ---------- 0.9.0 新增：页面、列表、段距、查找替换、表格工具、输出 ---------- */
+
+static void ClearUndo(void)
+{
+    while (g_nundo > 0) { QDoc *d = g_undo[--g_nundo]; QDocFree(d); free(d); }
+}
+
+static void DoPageSetup(void)
+{
+    wchar_t buf[128];
+    wsprintfW(buf, L"%s %d %d %d %d",
+              (g_doc.pw == 816) ? L"Letter" : L"A4",
+              g_doc.mt, g_doc.mr, g_doc.mb, g_doc.ml);
+
+    if (!PromptText(L"页面设置", L"纸型 上 右 下 左（纸型写 A4 或 Letter，边距单位 1/96 英寸）",
+                    buf, buf, 128)) return;
+
+    wchar_t paper[32] = L"";
+    int a = 96, b = 96, c = 96, d = 96;
+    int n = swscanf(buf, L"%31s %d %d %d %d", paper, &a, &b, &c, &d);
+    if (n < 5)
+    {
+        MessageBoxW(g_main, L"格式是：A4 96 96 96 96（上 右 下 左）。", APP_NAME, MB_ICONWARNING);
+        return;
+    }
+
+    int isLetter = (lstrcmpiW(paper, L"Letter") == 0 || lstrcmpiW(paper, L"letter") == 0);
+    UndoPush();
+    QDocPageSetup(&g_doc, isLetter ? 1 : 0, d, a, b, c);
+    Relayout();
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+/* 项目符号 / 编号：光标所在段落，按同一种就取消 */
+static void ApplyList(int kind)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return;
+
+    int cur = g_doc.paras[par].list;
+    UndoPush();
+    QDocSetList(&g_doc, g_doc.pos, g_doc.pos, cur == kind ? 0 : kind);
+    AfterEdit();
+}
+
+static void DoSpacing(void)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return;
+
+    wchar_t buf[64];
+    wsprintfW(buf, L"%d %d", g_doc.paras[par].sb, g_doc.paras[par].sa);
+    if (!PromptText(L"段前段后", L"段前 段后（磅，0–72），例如 6 12", buf, buf, 64)) return;
+
+    int sb = 0, sa = 0;
+    if (swscanf(buf, L"%d %d", &sb, &sa) < 2)
+    {
+        MessageBoxW(g_main, L"要两个数字：段前 段后，例如 6 12。", APP_NAME, MB_ICONWARNING);
+        return;
+    }
+    UndoPush();
+    QDocSetSpacing(&g_doc, g_doc.pos, g_doc.pos, sb, sa);
+    AfterEdit();
+}
+
+/* 查找：g_findStr 为空时问一次，之后「查找」就是找下一处 */
+static wchar_t g_findStr[128] = L"";
+static int     g_findLen = 0;
+
+/* 从扁平偏移 from 开始找，命中区间写回 h0/h1 */
+static BOOL FindFrom(int from, int *h0, int *h1)
+{
+    if (g_findLen <= 0) return FALSE;
+
+    int par, off;
+    QDocLocate(&g_doc, from, &par, &off);
+
+    for (int p = par; p < g_doc.npar; p++)
+    {
+        const QPara *pp = &g_doc.paras[p];
+        if (pp->len <= 0) continue;
+
+        wchar_t *t = (wchar_t *)malloc((size_t)(pp->len + 1) * sizeof(wchar_t));
+        if (!t) return FALSE;
+        int o = 0;
+        for (int r = 0; r < pp->nrun; r++)
+            for (int k = 0; k < pp->runs[r].len; k++)
+            {
+                wchar_t c = pp->runs[r].text[k];
+                if (c == QCELL_CH) c = L' ';      /* 表格分隔符按空格比 */
+                t[o++] = c;
+            }
+        t[o] = 0;
+
+        int st = (p == par) ? off : 0;
+        BOOL hit = FALSE;
+        for (int k = st; k + g_findLen <= o; k++)
+        {
+            if (wcsncmp(t + k, g_findStr, (size_t)g_findLen) == 0)
+            {
+                *h0 = QDocOffset(&g_doc, p, k);
+                *h1 = *h0 + g_findLen;
+                hit = TRUE;
+                break;
+            }
+        }
+        free(t);
+        if (hit) return TRUE;
+    }
+    return FALSE;
+}
+
+static void DoFind(void)
+{
+    if (g_findLen == 0)
+    {
+        wchar_t buf[128] = L"";
+        if (!PromptText(L"查找", L"要找的文字", buf, buf, 128)) return;
+        lstrcpynW(g_findStr, buf, 128);
+        g_findLen = lstrlenW(g_findStr);
+        if (g_findLen == 0) return;
+    }
+
+    int h0 = 0, h1 = 0;
+    int from = (g_doc.pos == g_doc.anchor) ? g_doc.pos : (g_doc.pos < g_doc.anchor ? g_doc.pos : g_doc.anchor);
+    if (!FindFrom(from, &h0, &h1) && !FindFrom(0, &h0, &h1))
+    {
+        MessageBoxW(g_main, L"没找到这三个字。换个词，或点「替换」重新输入。",
+                    APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
+
+    g_doc.anchor = h0;
+    g_doc.pos = h1;
+    ScrollToCaret();
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void DoReplace(void)
+{
+    wchar_t f[128], r[128];
+    lstrcpynW(f, g_findStr, 128);
+    r[0] = 0;
+
+    if (!PromptText(L"替换 1/2", L"要找的文字", f, f, 128)) return;
+    if (!PromptText(L"替换 2/2", L"换成什么（留空 = 删掉）", r, r, 128)) return;
+
+    lstrcpynW(g_findStr, f, 128);
+    g_findLen = lstrlenW(g_findStr);
+    if (g_findLen == 0) return;
+
+    int h0 = 0, h1 = 0;
+    if (!FindFrom(g_doc.pos, &h0, &h1) && !FindFrom(0, &h0, &h1))
+    {
+        MessageBoxW(g_main, L"没找到，没替换。", APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
+
+    int rl = lstrlenW(r);
+    UndoPush();
+    g_doc.pos = h0;
+    g_doc.anchor = h1;
+    QDocDeleteSel(&g_doc);
+    g_doc.pos = g_doc.anchor = h0;
+    if (rl > 0) QDocInsert(&g_doc, r, rl, g_doc.curSize, g_doc.curBold, g_doc.curUnder);
+    QDocSyncCaretFmt(&g_doc);
+    AfterEdit();
+}
+
+/* 光标所在表格格：返回段落号，cell 写回格号；不在表里返回 -1 */
+static int CurCell(int *cell)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return -1;
+    if (!g_doc.paras[par].inTable) return -1;
+    QDocCellAt(&g_doc.paras[par], off, cell);
+    return par;
+}
+
+static void DoMerge(int right)
+{
+    int cell = 0;
+    int par = CurCell(&cell);
+    if (par < 0)
+    {
+        MessageBoxW(g_main, L"先把光标放进表格的一格里。", APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
+
+    const QPara *p = &g_doc.paras[par];
+    int cs = p->cspan[cell] ? p->cspan[cell] : 1;
+    int cr = p->crspan[cell] ? p->crspan[cell] : 1;
+    if (right) cs++; else cr++;
+
+    UndoPush();
+    if (QDocTableMerge(&g_doc, par, cell, cs, cr) < 0)
+        MessageBoxW(g_main, L"这两格并不了（到边界了，或中间被别的合并格占着）。",
+                    APP_NAME, MB_ICONWARNING);
+    AfterEdit();
+}
+
+static void DoBorder(void)
+{
+    int cell = 0;
+    int par = CurCell(&cell);
+    if (par < 0)
+    {
+        MessageBoxW(g_main, L"先把光标放进表格的一格里。", APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
+
+    int on = ((g_doc.paras[par].cborder[cell] & 15) == 15) ? 0 : 1;
+    UndoPush();
+    QDocTableBorder(&g_doc, par, cell, 15, on);
+    AfterEdit();
+}
+
+static void DoTableHeader(void)
+{
+    int cell = 0;
+    int par = CurCell(&cell);
+    if (par < 0)
+    {
+        MessageBoxW(g_main, L"先把光标放进表格的一格里。", APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
+
+    int ti = QDocTableOf(&g_doc, par);
+    if (ti < 0) return;
+    int on = g_doc.tbls[ti].hdr ? 0 : 1;
+
+    UndoPush();
+    QDocTableHeader(&g_doc, par, on);
+    AfterEdit();
+}
+
+/* 打印与导出 PDF：同一份正文按页面坐标映射到打印机 DC，出来是矢量字 */
+static BOOL PrintPages(HDC dc)
+{
+    int PW = DocPW(), PH = DocPH();
+
+    DOCINFOW di;
+    ZeroMemory(&di, sizeof(di));
+    di.cbSize = sizeof(di);
+    di.lpszDocName = L"Quiddre Officer 文档";
+
+    if (StartDocW(dc, &di) <= 0) return FALSE;
+
+    for (int i = 0; i < g_lay.n; i++)
+    {
+        if (StartPage(dc) <= 0) break;
+
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetWindowExtEx(dc, PW, PH, NULL);
+        SetViewportExtEx(dc, GetDeviceCaps(dc, HORZRES), GetDeviceCaps(dc, VERTRES), NULL);
+        SetViewportOrgEx(dc, 0, 0, NULL);
+
+        DrawPageContent(dc, i, 0);
+        EndPage(dc);
+    }
+
+    EndDoc(dc);
+    return TRUE;
+}
+
+/* 走系统的「Microsoft Print to PDF」虚拟打印机：文字是矢量、可选可搜 */
+static BOOL ExportPdfFile(const wchar_t *path)
+{
+    HDC dc = CreateDCW(L"WINSPOOL", L"Microsoft Print to PDF", NULL, NULL);
+    if (!dc) return FALSE;
+
+    DOCINFOW di;
+    ZeroMemory(&di, sizeof(di));
+    di.cbSize = sizeof(di);
+    di.lpszDocName = L"Quiddre Officer 文档";
+    di.lpszOutput = path;
+
+    int ok = 0;
+    if (StartDocW(dc, &di) > 0)
+    {
+        int PW = DocPW(), PH = DocPH();
+        for (int i = 0; i < g_lay.n; i++)
+        {
+            if (StartPage(dc) <= 0) break;
+            SetMapMode(dc, MM_ANISOTROPIC);
+            SetWindowExtEx(dc, PW, PH, NULL);
+            SetViewportExtEx(dc, GetDeviceCaps(dc, HORZRES), GetDeviceCaps(dc, VERTRES), NULL);
+            SetViewportOrgEx(dc, 0, 0, NULL);
+            DrawPageContent(dc, i, 0);
+            EndPage(dc);
+        }
+        ok = (EndDoc(dc) > 0);
+    }
+    DeleteDC(dc);
+    return ok ? TRUE : FALSE;
+}
+
+static void DoExportPdf(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.pdf";
+    if (!PickPath(TRUE, L"PDF 文件 (*.pdf)\0*.pdf\0", L"pdf", path)) return;
+
+    if (!ExportPdfFile(path))
+        MessageBoxW(g_main, L"PDF 没写出来。可能是这台机器上没有「Microsoft Print to PDF」"
+                            L"虚拟打印机，或者目标目录没有写权限。", APP_NAME, MB_ICONERROR);
+}
+
+static void DoPrint(void)
+{
+    PRINTDLGW pd;
+    ZeroMemory(&pd, sizeof(pd));
+    pd.lStructSize = sizeof(pd);
+    pd.hwndOwner = g_main;
+    pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS;
+
+    if (!PrintDlgW(&pd)) return;
+    if (!pd.hDC) return;
+
+    if (!PrintPages(pd.hDC))
+        MessageBoxW(g_main, L"打印没发出去，检查打印机是不是离线。", APP_NAME, MB_ICONERROR);
+
+    DeleteDC(pd.hDC);
+}
+
+/* 鼠标落在某格右竖线上：判定是哪张表的哪条列边界（左边那列） */
+static BOOL ColEdgeAt(int page, int lx, int ly, int *tbl, int *col)
+{
+    for (int i = 0; i < g_lay.nfrag; i++)
+    {
+        const QTableFrag *f = &g_lay.frags[i];
+        if (f->page != page) continue;
+
+        int ti = QDocTableOf(&g_doc, f->par);
+        if (ti < 0) continue;
+        const QTable *t = &g_doc.tbls[ti];
+        const QPara *pp = &g_doc.paras[f->par];
+
+        int c = 0;
+        for (int b = 0; b < f->nbox && b < QTBL_MAXCOL; b++)
+        {
+            int cs = pp->cspan[b] ? pp->cspan[b] : 1;
+            int rcol = c + cs - 1;
+            const QCellBox *bx = &f->box[b];
+
+            if (ly >= bx->y && ly < bx->y + bx->h &&
+                lx >= bx->x + bx->w - 4 && lx <= bx->x + bx->w + 4 &&
+                rcol + 1 < t->cols)
+            {
+                *tbl = ti;
+                *col = rcol;
+                return TRUE;
+            }
+            c += cs;
+        }
+    }
+    return FALSE;
+}
+
+/* 拖动：只挪相邻两列，总宽不变（跟 Word 一个规矩） */
+static void DragColTo(int lx)
+{
+    if (g_dragTbl < 0 || g_dragCol < 0) return;
+    QTable *t = &g_doc.tbls[g_dragTbl];
+    if (g_dragCol + 1 >= t->cols) return;
+
+    int dx = lx - g_dragX0;
+    int w0 = g_dragW0 + dx;
+    if (w0 < 30) w0 = 30;
+    if (w0 > g_dragTot - 30) w0 = g_dragTot - 30;
+
+    t->colw[g_dragCol] = w0;
+    t->colw[g_dragCol + 1] = g_dragTot - w0;
+
+    Relayout();
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
 static void DoItem(int id)
 {
     {
@@ -1728,6 +2237,21 @@ static void DoItem(int id)
         case ID_TBL:      DoInsertTable(); break;
         case ID_HDR:      DoHeader(); break;
         case ID_FTR:      DoFooter(); break;
+        case ID_PAGE:     DoPageSetup(); break;
+        case ID_PDF:      DoExportPdf(); break;
+        case ID_PRINT:    DoPrint(); break;
+        case ID_LIST:     ApplyList(1); break;
+        case ID_NUM:      ApplyList(2); break;
+        case ID_SPACE:    DoSpacing(); break;
+        case ID_FIND:     DoFind(); break;
+        case ID_REPL:     DoReplace(); break;
+        case ID_COPY:     CopySel(FALSE); break;
+        case ID_CUT:      CopySel(TRUE); break;
+        case ID_PASTE:    Paste(); break;
+        case ID_MRGR:     DoMerge(1); break;
+        case ID_MRGD:     DoMerge(0); break;
+        case ID_BORD:     DoBorder(); break;
+        case ID_TBHR:     DoTableHeader(); break;
         case ID_ABOUT:
         {
             wchar_t about[640];
@@ -1868,6 +2392,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE:
     {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if ((wp & MK_LBUTTON) && g_dragTbl >= 0)
+        {
+            int page, lx, ly;
+            if (HitPage(x, y, &page, &lx, &ly)) DragColTo(lx);
+            return 0;
+        }
         if (wp & MK_LBUTTON)
         {
             int page, lx, ly;
@@ -1916,6 +2446,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int page, lx, ly;
         if (HitPage(x, y, &page, &lx, &ly))
         {
+            /* 先看是不是点在列边界上：是就起拖，不要动光标 */
+            int tb = -1, cl = -1;
+            if (ColEdgeAt(page, lx, ly, &tb, &cl))
+            {
+                QTable *t = &g_doc.tbls[tb];
+                g_dragTbl = tb;
+                g_dragCol = cl;
+                g_dragX0 = lx;
+                g_dragW0 = t->colw[cl];
+                g_dragTot = t->colw[cl] + t->colw[cl + 1];
+                UndoPush();
+                SetCapture(hwnd);
+                return 0;
+            }
+
             int pos = LayoutHitTest(&g_lay, &g_doc, page, lx, ly);
             g_doc.pos = pos;
             g_doc.anchor = pos;
@@ -1927,6 +2472,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_LBUTTONUP:
+        if (g_dragTbl >= 0) g_dragTbl = g_dragCol = -1;
         if (GetCapture() == hwnd) ReleaseCapture();
         return 0;
 
@@ -1974,6 +2520,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case 'C': if (ctrl) { CopySel(FALSE); return 0; } break;
         case 'X': if (ctrl) { CopySel(TRUE); return 0; } break;
         case 'V': if (ctrl) { Paste(); return 0; } break;
+        case 'F': if (ctrl) { DoFind(); return 0; } break;
+        case 'H': if (ctrl) { DoReplace(); return 0; } break;
+        case 'P': if (ctrl) { DoPrint(); return 0; } break;
         case 'Z': if (ctrl) { UndoPop(); AfterEdit(); return 0; } break;
         case VK_F12:
             DumpLayout();
@@ -2060,6 +2609,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                      &IID_IWICImagingFactory, (void **)&g_wic);
+
+    /* 无界面自检：QuiddreOfficer.exe --pdf 进.qrof 出.pdf（打包前验导出用） */
+    if (cmdline && wcsncmp(cmdline, L"--pdf", 5) == 0)
+    {
+        wchar_t in[MAX_PATH] = L"", out[MAX_PATH] = L"";
+        wchar_t *p = cmdline + 5;
+        while (*p == L' ') p++;
+        int n = 0;
+        while (*p && *p != L' ' && n < MAX_PATH - 1) in[n++] = *p++;
+        while (*p == L' ') p++;
+        n = 0;
+        while (*p && *p != L' ' && n < MAX_PATH - 1) out[n++] = *p++;
+
+        QDocInit(&g_doc);
+        if (!QrofLoad(&g_doc, in)) return 2;
+        LayoutBuild(&g_lay, &g_doc);
+        int ok = ExportPdfFile(out) ? 0 : 3;
+        return ok;
+    }
 
     typedef BOOL (WINAPI *SetCtxFn)(HANDLE);
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
