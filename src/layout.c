@@ -78,7 +78,11 @@ static int RangeW(const QPara *p, int from, int to)
         int a = from > s ? from : s;
         int b = to < e ? to : e;
         if (r->kind == 1) { total += r->imgW * (b - a); continue; }
-        for (int k = a; k < b; k++) total += CharW(r->size, r->bold, r->text[k - s]);
+        for (int k = a; k < b; k++)
+        {
+            if (r->text[k - s] == QCELL_CH) continue;   /* 单元格分隔符零宽 */
+            total += CharW(r->size, r->bold, r->text[k - s]);
+        }
     }
     return total;
 }
@@ -128,7 +132,79 @@ void LayoutFree(QLayout *L)
 {
     for (int i = 0; i < L->n; i++) free(L->pages[i].lines);
     free(L->pages);
+    free(L->frags);
     memset(L, 0, sizeof(*L));
+}
+
+static QTableFrag *NewFrag(QLayout *L)
+{
+    if (L->nfrag + 1 > L->capfrag)
+    {
+        L->capfrag = L->capfrag * 2 + 16;
+        L->frags = (QTableFrag *)realloc(L->frags, (size_t)L->capfrag * sizeof(QTableFrag));
+    }
+    QTableFrag *f = &L->frags[L->nfrag++];
+    memset(f, 0, sizeof(*f));
+    return f;
+}
+
+/* 贪心断行：把 [from,n) 排成若干行，行宽上限 avail；返回行数
+   out[i].s/.e 是数组下标（不是段落偏移） */
+static int GreedyLines(const wchar_t *ch, const int *cw, const int *ch2, const int *ca,
+                       int from, int n, int avail, QLine *out, int outcap)
+{
+    int count = 0, i = from, startOff = from, curW = 0, maxH = 0, maxAsc = 0;
+
+    while (i < n)
+    {
+        int j = i + 1;
+        if (IsAlnum(ch[i]))
+            while (j < n && IsAlnum(ch[j])) j++;
+
+        int uw = 0, uh = 0, ua = 0;
+        for (int k = i; k < j; k++)
+        {
+            uw += cw[k];
+            if (ch2[k] > uh) { uh = ch2[k]; ua = ca[k]; }
+        }
+
+        if (curW > 0 && curW + uw > avail)
+        {
+            if (j - i == 1 && IsNoStart(ch[i]) && curW + uw <= avail + cw[i] * 2)
+            {
+                curW += uw;
+                if (uh > maxH) { maxH = uh; maxAsc = ua; }
+                i = j;
+                continue;
+            }
+            if (count < outcap)
+            {
+                out[count].s = startOff;
+                out[count].e = i;
+                out[count].w = curW;
+                out[count].h = maxH ? maxH : 16;
+                out[count].base = maxAsc;
+                count++;
+            }
+            startOff = i;
+            curW = 0; maxH = 0; maxAsc = 0;
+        }
+
+        curW += uw;
+        if (uh > maxH) { maxH = uh; maxAsc = ua; }
+        i = j;
+    }
+
+    if (count < outcap)
+    {
+        out[count].s = startOff;
+        out[count].e = n;
+        out[count].w = curW;
+        out[count].h = maxH ? maxH : 16;
+        out[count].base = maxAsc;
+        count++;
+    }
+    return count;
 }
 
 static void PushLine(QLayout *L, QPage **pg, int *y, QLine ln)
@@ -193,6 +269,12 @@ static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
                     cw[n] = rn->imgW;
                     ch2[n] = rn->imgH;
                     ca[n] = rn->imgH;
+                }
+                else if (rn->text[k] == QCELL_CH)
+                {
+                    cw[n] = 0;
+                    ch2[n] = hh;
+                    ca[n] = aa;
                 }
                 else
                 {
@@ -259,6 +341,137 @@ static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
     free(ch); free(cw); free(ch2); free(ca);
 }
 
+/* 表格：一行一个段落，行内用 QCELL_CH 分格；行高 = 最高单元格内容高 + 上下留白，
+   整行不跨页（放不下就整行挪到下一页） */
+#define CELL_PAD  8
+#define CELL_VPAD 5
+
+static int LayoutTable(QLayout *L, QPage **pg, int *y, const QDoc *d, int pi)
+{
+    const QPara *p0 = &d->paras[pi];
+    int t = p0->tbl;
+    if (t < 0 || t >= d->ntbl) return pi + 1;
+
+    const QTable *tb = &d->tbls[t];
+    int cols = tb->cols;
+    if (cols < 1) cols = 1;
+    if (cols > QTBL_MAXCOL) cols = QTBL_MAXCOL;
+    int endp = QDocTableEnd(d, pi);
+
+    for (int r = pi; r <= endp; r++)
+    {
+        const QPara *p = &d->paras[r];
+        int len = p->len;
+
+        wchar_t *ch = NULL;
+        int *cw = NULL, *ch2 = NULL, *ca = NULL;
+        if (len > 0)
+        {
+            ch  = (wchar_t *)malloc((size_t)len * sizeof(wchar_t));
+            cw  = (int *)malloc((size_t)len * sizeof(int));
+            ch2 = (int *)malloc((size_t)len * sizeof(int));
+            ca  = (int *)malloc((size_t)len * sizeof(int));
+            int n = 0;
+            for (int ri = 0; ri < p->nrun; ri++)
+            {
+                const QRun *rn = &p->runs[ri];
+                int hh = 0, aa = 0;
+                FontGet(rn->size, rn->bold, &hh, &aa);
+                for (int k = 0; k < rn->len; k++)
+                {
+                    ch[n] = rn->text[k];
+                    if (rn->kind == 1) { cw[n] = rn->imgW; ch2[n] = rn->imgH; ca[n] = rn->imgH; }
+                    else if (rn->text[k] == QCELL_CH) { cw[n] = 0; ch2[n] = hh; ca[n] = aa; }
+                    else { cw[n] = CharW(rn->size, rn->bold, rn->text[k]); ch2[n] = hh; ca[n] = aa; }
+                    n++;
+                }
+            }
+        }
+
+        QLine *cl[QTBL_MAXCOL];
+        int cn[QTBL_MAXCOL];
+        int rowH = 0;
+
+        for (int c = 0; c < cols; c++)
+        {
+            int s = 0, e = 0;
+            QDocCellSpan(p, c, &s, &e);
+            if (e > len) e = len;
+            if (s > e) s = e;
+            int avail = tb->colw[c] - 2 * CELL_PAD;
+            if (avail < 24) avail = 24;
+
+            int cap = (e - s) + 2;
+            cl[c] = (QLine *)malloc((size_t)cap * sizeof(QLine));
+            cn[c] = (len > 0) ? GreedyLines(ch, cw, ch2, ca, s, e, avail, cl[c], cap)
+                              : GreedyLines(L"", NULL, NULL, NULL, 0, 0, avail, cl[c], cap);
+
+            int hh = 0;
+            for (int k = 0; k < cn[c]; k++)
+                hh += LineSpacing(cl[c][k].h > 0 ? cl[c][k].h : 16, p->line);
+            if (hh > rowH) rowH = hh;
+        }
+        rowH += 2 * CELL_VPAD;
+
+        if (*y + rowH > PAGE_H - MARGIN && *y > MARGIN)
+        {
+            *pg = NewPage(L);
+            *y = MARGIN;
+        }
+
+        int rowY = *y;
+        QTableFrag *fr = NewFrag(L);
+        fr->page = L->n - 1;
+        fr->par = r;
+        fr->x = MARGIN;
+        fr->y = rowY;
+        fr->w = CONTENT_W;
+        fr->h = rowH;
+        fr->cols = cols;
+        fr->first = (p->row == 0) ? 1 : 0;
+        int cxp = MARGIN;
+        for (int c = 0; c <= cols; c++)
+        {
+            fr->colx[c] = cxp;
+            if (c < cols) cxp += tb->colw[c];
+        }
+
+        for (int c = 0; c < cols; c++)
+        {
+            int cellW = tb->colw[c] - 2 * CELL_PAD;
+            int ly = rowY + CELL_VPAD;
+            for (int k = 0; k < cn[c]; k++)
+            {
+                QLine ln;
+                memset(&ln, 0, sizeof(ln));
+                ln.par = r;
+                ln.s = cl[c][k].s;
+                ln.e = cl[c][k].e;
+                ln.w = cl[c][k].w;
+                ln.h = LineSpacing(cl[c][k].h > 0 ? cl[c][k].h : 16, p->line);
+                ln.base = cl[c][k].base;
+
+                int x0 = MARGIN + (fr->colx[c] - MARGIN) + CELL_PAD;
+                if (p->align == 1) x0 += (cellW - ln.w) / 2;
+                else if (p->align == 2) x0 += (cellW - ln.w);
+                if (x0 < MARGIN) x0 = MARGIN;
+                ln.x0 = x0;
+                ln.y = ly;
+                ly += ln.h;
+
+                QLine *dst = NewLine(*pg);
+                *dst = ln;
+            }
+            free(cl[c]);
+        }
+
+        *y = rowY + rowH;
+        free(ch); free(cw); free(ch2); free(ca);
+    }
+
+    return endp + 1;
+}
+
 void LayoutBuild(QLayout *L, const QDoc *d)
 {
     LayoutFree(L);
@@ -267,7 +480,17 @@ void LayoutBuild(QLayout *L, const QDoc *d)
     QPage *pg = NewPage(L);
     int y = MARGIN;
     for (int i = 0; i < d->npar; i++)
+    {
+        const QPara *p = &d->paras[i];
+        if (p->inTable && QDocTableOf(d, i) >= 0 &&
+            (i == 0 || !d->paras[i - 1].inTable || d->paras[i - 1].tbl != p->tbl))
+        {
+            i = LayoutTable(L, &pg, &y, d, i) - 1;
+            continue;
+        }
+        if (p->inTable) continue;        /* 表格中段：已由 LayoutTable 处理 */
         BreakPara(L, &pg, &y, d, i);
+    }
 }
 
 HFONT LayoutFont(int pt, int bold, int *h, int *asc)
