@@ -7,3 +7,4 @@ toolchain/
 *.ilk
 *.pdb
 dist/
+layout-dump.txt
