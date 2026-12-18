@@ -23,6 +23,15 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
 void RenderView(cairo_t *cr, const QDoc *d, const QLayout *L,
                 double s, double scrollY, int viewW, int viewH);
 
+/* 是否绘制页边距参考线（导出 PDF 前关掉） */
+void RenderSetGuides(int on);
+
+/* 清字形缓存（换渲染目标前后必须调） */
+void RenderFlushFontCache(void);
+
+/* 导出 PDF（cairo PDF 后端，矢量、文字可选）；成功返回 1 */
+int RenderExportPdf(const QDoc *d, const QLayout *L, const char *path);
+
 /* 单字宽（与排版同源，供光标/选区精确定位） */
 int RenderCharW(int pt, int bold, wchar_t c);
 

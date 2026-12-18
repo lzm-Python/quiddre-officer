@@ -7,11 +7,17 @@
 #include <wchar.h>
 
 #include <pango/pangocairo.h>
+#include <cairo/cairo-pdf.h>
 
 #include "render.h"
 
 /* 垫层里的编码转换与字体描述（见 shim.c） */
 PangoFontDescription *qplat_font_desc(int pt, int bold);
+
+static int g_guides = 1;
+
+/* 是否画页边距参考线（导出 PDF 时关） */
+void RenderSetGuides(int on) { g_guides = on ? 1 : 0; }
 
 /* ---------- 小工具 ---------- */
 
@@ -91,6 +97,18 @@ static PangoLayout *CharLayout(cairo_t *cr, int pt, int bold, wchar_t c, int *w,
     return lay;
 }
 
+
+/* 清字形缓存：PangoLayout 绑在创建它的 cairo 上下文上，
+ * 换目标（屏幕 ↔ PDF）时必须先清，否则 pango 会拿着旧上下文画到新面上直接崩。 */
+void RenderFlushFontCache(void)
+{
+    for (int i = 0; i < LC; i++)
+    {
+        if (g_lc[i].lay) { g_object_unref(g_lc[i].lay); g_lc[i].lay = NULL; }
+        if (g_lc[i].desc) { pango_font_description_free((PangoFontDescription *)g_lc[i].desc); g_lc[i].desc = NULL; }
+    }
+}
+
 int RenderCharW(int pt, int bold, wchar_t c)
 {
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
@@ -141,16 +159,128 @@ static cairo_status_t MemPngRead(void *cl, unsigned char *buf, unsigned int len)
     return CAIRO_STATUS_SUCCESS;
 }
 
+/* JPEG：libjpeg 解成 RGB，再填一张 ARGB32 表面 */
+#include <jpeglib.h>
+#include <setjmp.h>
+
+struct JErr { struct jpeg_error_mgr pub; jmp_buf jb; };
+static void JErrExit(j_common_ptr ci)
+{
+    struct JErr *e = (struct JErr *)ci->err;
+    longjmp(e->jb, 1);
+}
+
+static cairo_surface_t *LoadJpeg(const unsigned char *p, int n)
+{
+    struct jpeg_decompress_struct ci;
+    struct JErr je;
+    ci.err = jpeg_std_error(&je.pub);
+    je.pub.error_exit = JErrExit;
+    if (setjmp(je.jb)) { jpeg_destroy_decompress(&ci); return NULL; }
+
+    jpeg_create_decompress(&ci);
+    jpeg_mem_src(&ci, (unsigned char *)p, (unsigned long)n);
+    if (jpeg_read_header(&ci, TRUE) != JPEG_HEADER_OK) { jpeg_destroy_decompress(&ci); return NULL; }
+    ci.out_color_space = JCS_RGB;
+    jpeg_start_decompress(&ci);
+
+    int w = (int)ci.output_width, h = (int)ci.output_height;
+    if (w <= 0 || h <= 0 || w > 20000 || h > 20000) { jpeg_destroy_decompress(&ci); return NULL; }
+
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    unsigned char *data = cairo_image_surface_get_data(s);
+    int stride = cairo_image_surface_get_stride(s);
+    unsigned char *row = (unsigned char *)malloc((size_t)w * 3);
+
+    while (ci.output_scanline < ci.output_height)
+    {
+        int y = (int)ci.output_scanline;
+        JSAMPROW rp = row;
+        jpeg_read_scanlines(&ci, &rp, 1);
+        unsigned char *d = data + (size_t)y * stride;
+        for (int x = 0; x < w; x++)
+        {
+            unsigned char r = row[x * 3], g = row[x * 3 + 1], b = row[x * 3 + 2];
+            d[x * 4 + 0] = (unsigned char)((b * 255 + 127) / 255);
+            d[x * 4 + 1] = g;
+            d[x * 4 + 2] = r;
+            d[x * 4 + 3] = 255;
+        }
+    }
+    free(row);
+    jpeg_finish_decompress(&ci);
+    jpeg_destroy_decompress(&ci);
+    cairo_surface_mark_dirty(s);
+    return s;
+}
+
+/* BMP：24/32 位与 8 位调色板，兼容自下而上与自上而下 */
+static cairo_surface_t *LoadBmp(const unsigned char *p, int n)
+{
+    if (n < 54 || p[0] != 'B' || p[1] != 'M') return NULL;
+    unsigned off = (unsigned)p[10] | ((unsigned)p[11] << 8) | ((unsigned)p[12] << 16) | ((unsigned)p[13] << 24);
+    int w = (int)(p[18] | (p[19] << 8) | (p[20] << 16) | (p[21] << 24));
+    int h = (int)(p[22] | (p[23] << 8) | (p[24] << 16) | (p[25] << 24));
+    int bpp = p[28] | (p[29] << 8);
+    int topDown = 0;
+    if (h < 0) { h = -h; topDown = 1; }
+    if (w <= 0 || h <= 0 || w > 20000 || h > 20000) return NULL;
+    if (bpp != 24 && bpp != 32 && bpp != 8) return NULL;
+    if (off >= (unsigned)n) return NULL;
+
+    int palCount = (bpp == 8) ? 256 : 0;
+    const unsigned char *pal = p + 14 + 40;
+    int stride = ((w * bpp + 31) / 32) * 4;
+    if (off + (size_t)stride * h > (size_t)n) return NULL;
+
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    unsigned char *data = cairo_image_surface_get_data(s);
+    int dstride = cairo_image_surface_get_stride(s);
+
+    for (int y = 0; y < h; y++)
+    {
+        int sy = topDown ? y : (h - 1 - y);
+        const unsigned char *src = p + off + (size_t)sy * stride;
+        unsigned char *d = data + (size_t)y * dstride;
+        for (int x = 0; x < w; x++)
+        {
+            unsigned char r, g, b;
+            if (bpp == 8)
+            {
+                int idx = src[x];
+                if (idx >= palCount) idx = 0;
+                b = pal[idx * 4 + 0]; g = pal[idx * 4 + 1]; r = pal[idx * 4 + 2];
+            }
+            else
+            {
+                const unsigned char *q = src + x * (bpp / 8);
+                b = q[0]; g = q[1]; r = q[2];
+            }
+            d[x * 4 + 0] = b;
+            d[x * 4 + 1] = g;
+            d[x * 4 + 2] = r;
+            d[x * 4 + 3] = 255;
+        }
+    }
+    cairo_surface_mark_dirty(s);
+    return s;
+}
+
 static cairo_surface_t *LoadImg(const unsigned char *p, int n)
 {
     if (!p || n <= 0) return NULL;
-    /* 只认 PNG（Linux 版先这样，JPEG 走后续版本） */
+
     static const unsigned char sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
-    if (n < 8 || memcmp(p, sig, 8) != 0) return NULL;
-    struct MemRead m = { p, (size_t)n, 0 };
-    cairo_surface_t *s = cairo_image_surface_create_from_png_stream(MemPngRead, &m);
-    if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(s); return NULL; }
-    return s;
+    if (n >= 8 && memcmp(p, sig, 8) == 0)
+    {
+        struct MemRead m = { p, (size_t)n, 0 };
+        cairo_surface_t *s = cairo_image_surface_create_from_png_stream(MemPngRead, &m);
+        if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(s); return NULL; }
+        return s;
+    }
+    if (n >= 3 && p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) return LoadJpeg(p, n);
+    if (n >= 2 && p[0] == 'B' && p[1] == 'M') return LoadBmp(p, n);
+    return NULL;
 }
 
 /* 页眉页脚字段 */
@@ -176,7 +306,8 @@ static void FmtField(const wchar_t *src, wchar_t *out, int cap, int page, int to
 
 double RenderDocHeight(const QLayout *L, double s)
 {
-    return (double)L->n * (PAGE_H * s + QPAGE_GAP) - QPAGE_GAP;
+    double ph = (L && L->ph > 0) ? L->ph : PAGE_H;
+    return (double)L->n * (ph * s + QPAGE_GAP) - QPAGE_GAP;
 }
 
 void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
@@ -185,35 +316,47 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
     if (page < 0 || page >= L->n) return;
     const QPage *pg = &L->pages[page];
 
+    const int PW = L->pw > 0 ? L->pw : PAGE_W;
+    const int PH = L->ph > 0 ? L->ph : PAGE_H;
+    const int ML = L->ml, MT = L->mt, MR = L->mr, MB = L->mb;
+    const int CW = PW - ML - MR;
+
     cairo_save(cr);
     cairo_translate(cr, ox, oy);
     cairo_scale(cr, s, s);
 
     /* 纸面 */
     cairo_set_source_rgb(cr, 1, 1, 1);
-    cairo_rectangle(cr, 0, 0, PAGE_W, PAGE_H);
+    cairo_rectangle(cr, 0, 0, PW, PH);
     cairo_fill(cr);
 
-    /* 页边距参考线 */
+    /* 页边距参考线（只在屏幕上画，导出 PDF 时关掉） */
+    if (g_guides)
+    {
     cairo_set_source_rgb(cr, 0.91, 0.915, 0.925);
     cairo_set_line_width(cr, 1.0);
     const double dash[2] = { 3, 3 };
     cairo_set_dash(cr, dash, 2, 0);
-    cairo_move_to(cr, MARGIN, 0);          cairo_line_to(cr, MARGIN, PAGE_H);
-    cairo_move_to(cr, PAGE_W - MARGIN, 0); cairo_line_to(cr, PAGE_W - MARGIN, PAGE_H);
-    cairo_move_to(cr, 0, MARGIN);          cairo_line_to(cr, PAGE_W, MARGIN);
-    cairo_move_to(cr, 0, PAGE_H - MARGIN); cairo_line_to(cr, PAGE_W, PAGE_H - MARGIN);
+    cairo_move_to(cr, ML, 0);          cairo_line_to(cr, ML, PH);
+    cairo_move_to(cr, PW - MR, 0);     cairo_line_to(cr, PW - MR, PH);
+    cairo_move_to(cr, 0, MT);          cairo_line_to(cr, PW, MT);
+    cairo_move_to(cr, 0, PH - MB);     cairo_line_to(cr, PW, PH - MB);
     cairo_stroke(cr);
     cairo_set_dash(cr, NULL, 0, 0);
+    }
 
     /* 表头底色（在字下面） */
     for (int i = 0; i < L->nfrag; i++)
     {
         const QTableFrag *f = &L->frags[i];
-        if (f->page != page || !f->first) continue;
-        cairo_set_source_rgb(cr, 246 / 255.0, 247 / 255.0, 250 / 255.0);
-        cairo_rectangle(cr, f->x, f->y, f->w, f->h);
-        cairo_fill(cr);
+        if (f->page != page) continue;
+        for (int b = 0; b < f->nbox; b++)
+        {
+            if (!f->box[b].fill) continue;
+            cairo_set_source_rgb(cr, 246 / 255.0, 247 / 255.0, 250 / 255.0);
+            cairo_rectangle(cr, f->box[b].x, f->box[b].y, f->box[b].w, f->box[b].h);
+            cairo_fill(cr);
+        }
     }
 
     /* 正文 */
@@ -224,6 +367,29 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
         int x = ln->x0;
         int acc = 0;
         int baseline = ln->y + ln->base;
+
+        /* 项目符号 / 编号 */
+        if (ln->mk)
+        {
+            int ms = ln->ms > 0 ? ln->ms : 12;
+            wchar_t mk[24];
+            int mn = 0;
+            if (ln->mk == 1) { mk[0] = (wchar_t)0x2022; mk[1] = 0; }
+            else
+            {
+                wchar_t t[16];
+                swprintf(t, 16, L"%d.", ln->mn > 0 ? ln->mn : 1);
+                int k = 0;
+                while (t[k]) { mk[k] = t[k]; k++; }
+                mk[k] = 0;
+            }
+            int w = 0;
+            for (int i = 0; mk[i]; i++) w += RenderCharW(ms, 0, mk[i]);
+            int hh = 0;
+            CharLayout(cr, ms, 0, L'中', NULL, &hh);
+            DrawText(cr, ms, 0, 0, mk, 0, (int)wcslen(mk), x - 8 - w,
+                     ln->y + (ln->base > 0 ? ln->base : hh), 0.09, 0.09, 0.09);
+        }
 
         for (int r = 0; r < p->nrun; r++)
         {
@@ -262,16 +428,11 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
                 continue;
             }
 
-            /* a/b 是段落偏移，rn->text 是从 run 头开始的：要减掉 rs 才是数组下标。
-               x0 已经是本行首字的 x，所以不在前面补偏移；
-               DrawText 画完要把 x 推到本 run 末尾，否则多 run 的行会叠着画。 */
+            /* a/b 是段落偏移，rn->text 从 run 头开始：减 rs 才是数组下标 */
             int ra = a - rs, rb = b - rs;
             DrawText(cr, rn->size, rn->bold, rn->under, rn->text, ra, rb, x, baseline,
                      0.09, 0.09, 0.09);
             for (int k = ra; k < rb; k++)
-                if (rn->text[k] != QCELL_CH && rn->text[k] != QIMG_CH)
-                    x += RenderCharW(rn->size, rn->bold, rn->text[k]);
-            for (int k = a; k < b; k++)
                 if (rn->text[k] != QCELL_CH && rn->text[k] != QIMG_CH)
                     x += RenderCharW(rn->size, rn->bold, rn->text[k]);
         }
@@ -284,16 +445,15 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
         if (f->page != page) continue;
         cairo_set_source_rgb(cr, 150 / 255.0, 153 / 255.0, 160 / 255.0);
         cairo_set_line_width(cr, 1.0);
-        for (int c = 0; c <= f->cols && c < QTBL_MAXCOL + 1; c++)
+        for (int b = 0; b < f->nbox; b++)
         {
-            int cxp = f->x + f->colx[c] - f->colx[0];
-            if (c == 0) cxp = f->x;
-            if (c == f->cols) cxp = f->x + f->w;
-            cairo_move_to(cr, cxp + 0.5, f->y);
-            cairo_line_to(cr, cxp + 0.5, f->y + f->h);
+            const QCellBox *bx = &f->box[b];
+            double x0 = bx->x, y0 = bx->y, x1 = bx->x + bx->w, y1 = bx->y + bx->h;
+            if (bx->bd & 1) { cairo_move_to(cr, x0, y0 + 0.5); cairo_line_to(cr, x1, y0 + 0.5); }
+            if (bx->bd & 8) { cairo_move_to(cr, x0 + 0.5, y0); cairo_line_to(cr, x0 + 0.5, y1); }
+            if (bx->bd & 2) { cairo_move_to(cr, x1 - 0.5, y0); cairo_line_to(cr, x1 - 0.5, y1); }
+            if (bx->bd & 4) { cairo_move_to(cr, x0, y1 - 0.5); cairo_line_to(cr, x1, y1 - 0.5); }
         }
-        cairo_move_to(cr, f->x, f->y + 0.5);       cairo_line_to(cr, f->x + f->w, f->y + 0.5);
-        cairo_move_to(cr, f->x, f->y + f->h - 0.5); cairo_line_to(cr, f->x + f->w, f->y + f->h - 0.5);
         cairo_stroke(cr);
     }
 
@@ -309,13 +469,13 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
             CharLayout(cr, 9, 0, L'中', NULL, &hh);
             int w = 0;
             for (int i = 0; hb[i]; i++) w += RenderCharW(9, 0, hb[i]);
-            int hx = MARGIN + (CONTENT_W - w) / 2;
-            int hy = MARGIN / 2 - hh / 2 + hh;      /* 基线 */
+            int hx = ML + (CW - w) / 2;
+            int hy = MT / 2 - hh / 2 + hh;      /* 基线 */
             DrawText(cr, 9, 0, 0, hb, 0, (int)wcslen(hb), hx, hy, 0.44, 0.44, 0.44);
             cairo_set_source_rgb(cr, 200 / 255.0, 201 / 255.0, 205 / 255.0);
             cairo_set_line_width(cr, 1.0);
-            cairo_move_to(cr, MARGIN, hy + 4.5);
-            cairo_line_to(cr, MARGIN + CONTENT_W, hy + 4.5);
+            cairo_move_to(cr, ML, hy + 4.5);
+            cairo_line_to(cr, ML + CW, hy + 4.5);
             cairo_stroke(cr);
         }
         if (d->footer[0])
@@ -324,12 +484,12 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
             FmtField(d->footer, fb, 300, page + 1, L->n);
             int w = 0;
             for (int i = 0; fb[i]; i++) w += RenderCharW(9, 0, fb[i]);
-            int fx = MARGIN + (CONTENT_W - w) / 2;
-            int fy = PAGE_H - MARGIN / 2 + 4;
+            int fx = ML + (CW - w) / 2;
+            int fy = PH - MB / 2 + 4;
             cairo_set_source_rgb(cr, 200 / 255.0, 201 / 255.0, 205 / 255.0);
             cairo_set_line_width(cr, 1.0);
-            cairo_move_to(cr, MARGIN, fy - 6.5);
-            cairo_line_to(cr, MARGIN + CONTENT_W, fy - 6.5);
+            cairo_move_to(cr, ML, fy - 6.5);
+            cairo_line_to(cr, ML + CW, fy - 6.5);
             cairo_stroke(cr);
             DrawText(cr, 9, 0, 0, fb, 0, (int)wcslen(fb), fx, fy, 0.44, 0.44, 0.44);
         }
@@ -341,7 +501,9 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
 void RenderView(cairo_t *cr, const QDoc *d, const QLayout *L,
                 double s, double scrollY, int viewW, int viewH)
 {
-    double step = PAGE_H * s + QPAGE_GAP;
+    double ph = (L && L->ph > 0) ? L->ph : PAGE_H;
+    double pw = (L && L->pw > 0) ? L->pw : PAGE_W;
+    double step = ph * s + QPAGE_GAP;
     cairo_set_source_rgb(cr, 0.925, 0.929, 0.937);
     cairo_paint(cr);
 
@@ -351,16 +513,54 @@ void RenderView(cairo_t *cr, const QDoc *d, const QLayout *L,
     {
         double oy = i * step - scrollY;
         if (oy > viewH) break;
-        double ox = (viewW - PAGE_W * s) / 2;
+        double ox = (viewW - pw * s) / 2;
         if (ox < 8) ox = 8;
         /* 页影 */
         cairo_set_source_rgba(cr, 0, 0, 0, 0.10);
-        cairo_rectangle(cr, ox + 2, oy + 2, PAGE_W * s, PAGE_H * s);
+        cairo_rectangle(cr, ox + 2, oy + 2, pw * s, ph * s);
         cairo_fill(cr);
         cairo_set_source_rgb(cr, 0.72, 0.73, 0.75);
         cairo_set_line_width(cr, 1.0);
-        cairo_rectangle(cr, ox - 0.5, oy - 0.5, PAGE_W * s + 1, PAGE_H * s + 1);
+        cairo_rectangle(cr, ox - 0.5, oy - 0.5, pw * s + 1, ph * s + 1);
         cairo_stroke(cr);
         RenderPage(cr, d, L, i, ox, oy, s);
     }
+}
+
+/* 导出 PDF：每页一个 cairo 页，页面尺寸跟着文档的页面设置走 */
+int RenderExportPdf(const QDoc *d, const QLayout *L, const char *path)
+{
+    int pw = L->pw > 0 ? L->pw : PAGE_W;
+    int ph = L->ph > 0 ? L->ph : PAGE_H;
+    /* PDF 的坐标单位是点（1pt = 1/72 英寸），文档是 96dpi 像素：先按 72/96 建成 A4 点尺寸，再整体缩放 */
+    const double K = 72.0 / 96.0;
+    cairo_surface_t *s = cairo_pdf_surface_create(path, pw * K, ph * K);
+    if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_surface_destroy(s);
+        return 0;
+    }
+    cairo_t *cr = cairo_create(s);
+    RenderFlushFontCache();
+    if (cairo_status(cr) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_destroy(cr);
+        cairo_surface_destroy(s);
+        return 0;
+    }
+    /* PDF 里不画页面阴影，只画页内容 */
+    cairo_scale(cr, K, K);
+    RenderSetGuides(0);
+    for (int i = 0; i < L->n; i++)
+    {
+        RenderPage(cr, d, L, i, 0, 0, 1.0);
+        cairo_show_page(cr);
+    }
+    cairo_destroy(cr);
+    cairo_surface_finish(s);
+    int bad = (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(s);
+    RenderFlushFontCache();
+    RenderSetGuides(1);
+    return bad ? 0 : 1;
 }

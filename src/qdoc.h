@@ -22,7 +22,8 @@
 typedef struct {
     int rows;                  /* 逻辑行数（与段落数保持一致） */
     int cols;
-    int colw[QTBL_MAXCOL];     /* 各列宽 px，合计 = CONTENT_W */
+    int colw[QTBL_MAXCOL];     /* 各列宽 px，合计 = 版心宽 */
+    int hdr;                   /* 表头行数（跨页时重复），0 = 无 */
 } QTable;
 
 typedef struct {
@@ -50,6 +51,12 @@ typedef struct {
     int   inTable;      /* 1 = 本段是表格的一行 */
     int   tbl;          /* 表号 */
     int   row;          /* 表内第几行 */
+    int   sb;           /* 段前距（磅） */
+    int   sa;           /* 段后距（磅） */
+    int   list;         /* 0 无 1 项目符号 2 编号 */
+    unsigned char cspan[QTBL_MAXCOL];    /* 该格跨几列 */
+    unsigned char crspan[QTBL_MAXCOL];   /* 该格跨几行 */
+    unsigned char cborder[QTBL_MAXCOL];  /* 该格四边：bit0 上 bit1 右 bit2 下 bit3 左 */
 } QPara;
 
 typedef struct {
@@ -66,7 +73,13 @@ typedef struct {
     QTable *tbls;
     int     ntbl;
     int     captbl;
+    int     pw, ph;                 /* 纸张尺寸 px@96dpi */
+    int     ml, mt, mr, mb;         /* 四边距 */
 } QDoc;
+
+/* 版心 */
+#define QDocCW(d) ((d)->pw - (d)->ml - (d)->mr)
+#define QDocCH(d) ((d)->ph - (d)->mt - (d)->mb)
 
 /* ---- 生命周期 ---- */
 void  QDocInit(QDoc *d);
@@ -105,10 +118,20 @@ int  QDocCellCount(const QPara *p);                  /* 本行单元格数 */
 void QDocCellAt(const QPara *p, int off, int *cell); /* 偏移落在第几格 */
 void QDocCellSpan(const QPara *p, int cell, int *s, int *e);
 int  QDocTableEnd(const QDoc *d, int par);           /* 该表最后一行的段落号 */
+int  QDocTableMerge(QDoc *d, int par, int cell, int colspan, int rowspan); /* 合并单元格 */
+int  QDocTableBorder(QDoc *d, int par, int cell, int mask, int on);        /* 改边框 */
+int  QDocTableHeader(QDoc *d, int par, int rows);    /* 设表头行数 */
+
+/* ---- 页面 ---- */
+void QDocPageSetup(QDoc *d, int paper, int ml, int mt, int mr, int mb);  /* paper 0=A4 1=Letter */
+int  QDocSetList(QDoc *d, int from, int to, int kind);   /* 0 无 1 点 2 编号 */
+int  QDocSetSpacing(QDoc *d, int from, int to, int before, int after); /* 磅 */
 
 /* ---- 存储 ---- */
 int  QrofSave(const QDoc *d, const wchar_t *path);
 int  QrofLoad(QDoc *d, const wchar_t *path);
+int  QDocxLoad(QDoc *d, const wchar_t *path);   /* 读 DOCX（只读，不写） */
+int  QDocRowSetText(QDoc *d, int par, const wchar_t *s, int n); /* 整行重设文字（格用 QCELL_CH 分隔） */
 int  TxtSave(const QDoc *d, const wchar_t *path);
 
 #endif

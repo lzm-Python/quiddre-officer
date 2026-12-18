@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
-VER="${1:-0.8.0}"
+VER="${1:-0.9.0}"
 NAME="QuiddreOfficer-$VER-linux-x86_64"
 DIST="$ROOT/dist/linux"
 PKG="$ROOT/packaging/linux"
@@ -53,12 +53,14 @@ Version: $VER
 Section: editors
 Priority: optional
 Architecture: amd64
-Depends: libc6, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libx11-6, libglib2.0-0
+Depends: libc6, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libx11-6, libglib2.0-0, libjpeg62-turbo
 Maintainer: LZM <lzm@quiddre.local>
 Installed-Size: 320
 Description: Quiddre Officer - 国产轻量办公软件
- 纯 C 写的文档编辑器，自有 QROF 格式，支持表格、内联图片、页眉页脚、
- 分页与多页排版。x86_64 Linux，X11 环境，界面自绘（不依赖 GTK/Qt）。
+ 纯 C 写的文档编辑器，自有 QROF 格式。0.9.0 支持页面设置（A4/Letter 与四边距）、
+ 表格合并/独立边框/表头跨页重复/拖列宽、项目符号与编号、段前段后距、查找替换、
+ 剪贴板（含表格块粘贴）、JPEG/BMP 图片、导出 PDF、打印、DOCX 只读导入。
+ x86_64 Linux，X11 环境，界面自绘（不依赖 GTK/Qt）。
 CTL
 
 cat > "$D/DEBIAN/postinst" <<'POST'

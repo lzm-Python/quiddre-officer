@@ -6,6 +6,24 @@
 
 ## 当前状态
 
+**0.9.0 — 表格吃满 + 版面可控 + PDF 出口**
+
+- 页面设置：`A4` / `Letter` 两种纸型，四边边距单独给（`QDocPageSetup`），排版与绘制全部改成问 `DocPW()/DocPH()`，不再写死 794×1123。
+- 表格四件套：合并单元格（`cspan` / `crspan`，跨行跨列都行）、**每格四边独立边框**（`cborder` 位掩码）、**表头跨页重复**（`hdr=`，翻页时表头自动重画）、**拖列宽**（鼠标落在格盒右边缘拖，相邻两列一增一减，总宽不变）。
+- 列表：项目符号 / 编号，悬挂缩进 30px，长段换行跟正文对齐；按钮是开关态，再点一次取消。
+- 段距：段前、段后各 0–72 磅（`sb=` / `sa=`）。
+- 剪贴板：Ctrl+C / X / V，X11 `CLIPBOARD` + `UTF8_STRING` 自己实现；**从表格复制一片单元格粘进表格会按行加成新行**（TSV 解析），粘到正文就是普通文本。
+- 查找替换：Ctrl+F 连续查找、Ctrl+H 两段式替换（先问找什么，再问换成什么）。
+- 图片：PNG 之外补上 **JPEG（libjpeg + setjmp 防坏图）与 BMP（24/32/8bpp，含 top-down）**，按魔数自动分派。
+- 导出 PDF：cairo PDF 后端，页面按 `pw*72/96` 建面再缩放，出来就是标准 A4（595.5×842.25 pt），**文字可选可搜**；导出时自动关掉页边距参考线，前后各清一次 Pango 字形缓存（不清会段错误）。
+- 打印：走 `lp`，没有打印机就 `xdg-open` 打开的 PDF 预览。
+- DOCX 只读导入：**不引 zlib、不引 libxml2**，自带 INFLATE（存储块 + 固定/动态哈夫曼）、zip 中央目录解析、标签级 XML 扫描。段落、字号、粗体、对齐、表格、`gridSpan` 合并格、`&amp;` 实体全部带过来；存盘一律存成 QROF，不动原文件。
+- QROF 升到 **4**：新增 `page w= h= ml= mt= mr= mb=`、`TB ... hdr=`、`P ... sb= sa= list= cspan= crspan= cborder=`；**QROF 3 仍可读**。
+
+0.9.0 修掉的三个真 bug（都是验收时才暴露的）：PDF 导出段错误（缺 `cairo-pdf.h` 声明 + 字形缓存跨上下文）、打开文件后 Ctrl+Z 把文档撤成空白（`DoOpenPath` 把空文档压进了撤销栈，现改为打开即清栈）、列宽拖动点不中（原本按 `colw` 累加算边界，跟按版心归一化后的实际位置差几十像素，改成按排版后的格盒右边缘命中）。
+
+已知没做：DOCX 回写、`.doc` 二进制、PPTX、PDF 反向解析（PDF 只出不进）、多栏、脚注、分节符。
+
 **0.8.0 — 表格做进排版内核**
 
 表格没有引入块级树，走的是一套更省事的办法：**一行 = 一个段落，行内用零宽、不可删的单元格分隔符（`U+0007`）切格**。于是光标、选区、撤销、IME、剪贴板这一整套偏移模型一行代码都不用改，表就是「带几个隐形墙的段落」。
@@ -114,7 +132,7 @@ gcc -O2 -municode -mwindows -Wall -DUNICODE -D_UNICODE ^
     -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32
 ```
 
-## Linux 版（0.8.0-linux）
+## Linux 版（0.9.0-linux）
 
 同一份 `qdoc.c`、`layout.c` 一个字不改，靠一层平台垫层编过 Linux：
 
@@ -130,48 +148,52 @@ src/platform/linux/qrender.c        # 命令行渲染器：qrof → 每页 PNG
 
 ```
 make -f Makefile.linux all      # 产出 build/linux/quiddre-officer 与 build/linux/qrender
-bash packaging/linux/package.sh 0.8.0
+bash packaging/linux/package.sh 0.9.0
 ```
 
 产出两份包：
 
-- 绿色版 `QuiddreOfficer-0.8.0-linux-x86_64.tar.gz`（121 KB，解压即跑，`install.sh` 可进菜单并关联 .qrof）
-- 安装包 `quiddre-officer_0.8.0_amd64.deb`（94 KB，`sudo dpkg -i` 即可）
+- 绿色版 `QuiddreOfficer-0.9.0-linux-x86_64.tar.gz`（156 KB，解压即跑，`install.sh` 可进菜单并关联 .qrof）
+- 安装包 `quiddre-officer_0.9.0_amd64.deb`（115 KB，`sudo dpkg -i` 即可）
 
-裸二进制 104 KB；界面自绘，不依赖 GTK/Qt，只用 cairo + pango + X11。
+裸二进制 137 KB；界面自绘，不依赖 GTK/Qt，只用 cairo + pango + X11。
 
 Windows 版与 Linux 版口径差异：QROF 只存磅值/对齐/行距/列宽比例，不存像素坐标；
 字体度量一个走 GDI 宋体、一个走 Pango（Noto Serif CJK），行高略有不同，
 同一份文件页数可能差一页，但结构完全一致、两边都能读写。
 
-Linux 版已知没做：合并单元格与拖列宽、JPEG 图片、剪贴板复制粘贴、
-DOCX/PPTX/PDF 的导入导出（这些 Windows 侧也还在路上）。
+Linux 版 0.9.0 已对齐 Windows 口径：合并单元格、独立边框、表头跨页、拖列宽、
+列表编号、段前段后、剪贴板（含表格块粘贴）、查找替换、JPEG/BMP、导出 PDF、打印、
+DOCX 只读导入全部可用。仍没做：DOCX 回写、PPTX、PDF 反向解析。
+
+Linux 外壳的 PDF 是 cairo 矢量后端，文字可选可搜；这一步暂时没有 Windows 等价物，
+Windows 侧是否走位图 PDF 待定（见路线）。
 
 ## 目标能力
 
 | 格式 | 读 | 写 | 说明 |
 |---|---|---|---|
-| .qrof | ✓ | ✓ | 自有格式；QROF 3 支持表格、内联图片、页眉页脚 |
+| .qrof | ✓ | ✓ | 自有格式；QROF 4 支持表格合并/边框/表头、内联图片、页眉页脚、页面设置、列表 |
 | .rtf | ✓ | ✓ | 借系统 RichEdit 转换，只做桥 |
 | .txt | 导出 | ✓ | 纯文字，表格按制表符分列 |
-| .docx | 计划 | 计划 | 结构级转换，不承诺逐像素一致 |
+| .docx | ✓ | 计划 | 0.9.0 起只读导入（段落、字号、粗体、对齐、表格、合并格），存盘转 QROF |
 | .doc | 转换 | 转换 | 需要外部转换器，不做原生写回 |
 | .xlsx | 计划 | 计划 | 基础公式，不做透视与图表全量 |
 | .pptx | 计划 | 计划 | 形状、文本框、图片，不做母版与动画 |
-| .pdf | 只读 | 不写正文 | 转 TXT / DOCX / DOC，不做版式编辑 |
+| .pdf | 只读 | 导出 | 0.9.0 起可导出 PDF（A4 实物尺寸）；读入转 TXT/DOCX 仍待做 |
 
 ## 路线
 
 1. ~~排版内核：行盒、段落流、分页~~（0.6.0 完成）
 2. ~~内联图片 + 页眉页脚 + QROF 2~~（0.7.0 完成）
 3. ~~表格引擎：行=段落 + 零宽单元格分隔符、逐格断行、整行不跨页~~（0.8.0 完成）
-4. 表格增强：合并单元格、列宽拖拽、边框样式（0.9）
-5. docx 解包：minizip + libxml2
-6. 幻灯片渲染
+4. ~~表格增强：合并/独立边框/表头跨页/列宽拖拽~~（0.9.0 完成）
+5. ~~docx 解包：自带 INFLATE + 标签级 XML（不引 zlib/libxml2）~~（0.9.0 完成，只读）
+6. 幻灯片渲染（PPTX）
 7. PDF 判读与转换
 8. 体积压缩（目标安装包 12–15 MB）
 9. ~~Linux 版：平台垫层 + cairo 外壳 + 绿色版/.deb~~（0.8.0-linux 完成）
-10. 剪贴板与 JPEG 解码补齐（0.9）
+10. ~~剪贴板与 JPEG 解码补齐~~（0.9.0 完成）
 
 ## 版权
 

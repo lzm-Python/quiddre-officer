@@ -26,20 +26,25 @@
 #include "render.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.8.0"
+#define APP_VER  "0.9.0"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
     B_BOLD, B_UNDER, B_SZDN, B_SZUP,
     B_LEFT, B_CENTER, B_RIGHT, B_LINE, B_INDENT,
     B_TBL, B_HDR, B_FTR, B_UNDO, B_REDO,
-    B_ZOUT, B_ZIN, B_Z100
+    B_ZOUT, B_ZIN, B_Z100,
+    B_PAGE, B_LIST, B_NUM, B_SPACE,       /* 页面设置、项目符号、编号、段距 */
+    B_FIND, B_REPL,                       /* 查找、替换 */
+    B_COPY, B_CUT, B_PASTE,               /* 剪贴板 */
+    B_PDF, B_PRINT,                       /* 导出 PDF、打印 */
+    B_MERGE, B_MERGV, B_BORDER, B_THEAD  /* 合并右、合并下、边框、表头 */
 };
 
 static struct Btn { int id, x, y, w, h; } g_btn[40];
 static int g_nbtn;
 
-#define TOOL_H   92
+#define TOOL_H   120
 #define STATUS_H 26
 
 static Display *g_dpy;
@@ -75,7 +80,7 @@ static int  g_promptLen;
 
 /* ---------------- 编码小工具 ---------------- */
 
-static void W2U(const wchar_t *s, char *out, int cap)
+static int W2U(const wchar_t *s, char *out, int cap)
 {
     int o = 0;
     for (int i = 0; s[i] && o < cap - 5; i++)
@@ -98,14 +103,17 @@ static void W2U(const wchar_t *s, char *out, int cap)
         }
     }
     out[o] = 0;
+    return o;
 }
 
-static void U2W(const char *s, wchar_t *out, int cap)
+static int U2W(const char *s, wchar_t *out, int cap)
 {
     int n = MultiByteToWideChar(0, 0, s, -1, NULL, 0);
+    if (n <= 0) { if (cap > 0) out[0] = 0; return 0; }
     if (n > cap) n = cap;
     MultiByteToWideChar(0, 0, s, -1, out, n);
     out[cap - 1] = 0;
+    return (int)wcslen(out);
 }
 
 /* 通用文字绘制（界面文字用无衬线） */
@@ -168,15 +176,18 @@ static int UiTextW(cairo_t *cr, int px, int bold, const char *s)
 
 /* ---------------- 视图几何 ---------------- */
 
+static int DocPW(void) { return g_doc.pw > 0 ? g_doc.pw : PAGE_W; }
+static int DocPH(void) { return g_doc.ph > 0 ? g_doc.ph : PAGE_H; }
+
 static double PageOx(void)
 {
-    double ox = (g_w - PAGE_W * g_scale) / 2;
+    double ox = (g_w - DocPW() * g_scale) / 2;
     return ox < 8 ? 8 : ox;
 }
 
 static double PageOy(int page)
 {
-    return TOOL_H + page * (PAGE_H * g_scale + QPAGE_GAP) - g_scroll;
+    return TOOL_H + page * (DocPH() * g_scale + QPAGE_GAP) - g_scroll;
 }
 
 static void Relayout(void)
@@ -197,7 +208,7 @@ static void ScrollToCaret(void)
 {
     int page, x, y, h;
     if (!LayoutCaretRect(&g_L, &g_doc, g_doc.pos, &page, &x, &y, &h)) return;
-    double top = page * (PAGE_H * g_scale + QPAGE_GAP) + y * g_scale;
+    double top = page * (DocPH() * g_scale + QPAGE_GAP) + y * g_scale;
     double bot = top + h * g_scale;
     int viewH = g_h - TOOL_H - STATUS_H;
     if (top - 40 < g_scroll) g_scroll = (int)(top - 40);
@@ -212,6 +223,13 @@ static void Say(const char *m)
 }
 
 /* ---------------- 撤销 ---------------- */
+
+static void ClearUndo(void)
+{
+    for (int i = 0; i < g_nundo; i++) { QDocFree(g_undo[i]); free(g_undo[i]); }
+    for (int i = 0; i < g_nredo; i++) { QDocFree(g_redo[i]); free(g_redo[i]); }
+    g_nundo = g_nredo = 0;
+}
 
 static void UndoPush(void)
 {
@@ -544,7 +562,7 @@ static void DefaultPath(char *out, int cap)
 
 static void DoNew(void)
 {
-    UndoPush();
+    ClearUndo();
     QDocClear(&g_doc);
     g_doc.pos = g_doc.anchor = 0;
     g_path[0] = 0;
@@ -559,13 +577,26 @@ static void DoOpenPath(const char *path)
     U2W(path, wp, 1024);
     QDoc nd;
     QDocInit(&nd);
-    if (!QrofLoad(&nd, wp))
+
+    /* 按扩展名分派：.docx 走 DOCX 导入（只读进来，存还是存 QROF） */
+    int isDocx = 0;
+    {
+        int L = (int)strlen(path);
+        if (L > 5 && path[L - 5] == '.' &&
+            (path[L - 4] == 'd' || path[L - 4] == 'D') &&
+            (path[L - 3] == 'o' || path[L - 3] == 'O') &&
+            (path[L - 2] == 'c' || path[L - 2] == 'C') &&
+            (path[L - 1] == 'x' || path[L - 1] == 'X'))
+            isDocx = 1;
+    }
+    int ok = isDocx ? QDocxLoad(&nd, wp) : QrofLoad(&nd, wp);
+    if (!ok)
     {
         QDocFree(&nd);
-        Say("打不开这个文件（只认 QROF 3）");
+        Say(isDocx ? "DOCX 读不出来（只支持 .docx，老 .doc 不支持）" : "打不开这个文件（只认 QROF 3 / QROF 4）");
         return;
     }
-    UndoPush();
+    ClearUndo();                 /* 换了文档，旧的撤销栈作废，否则一按撤销就把刚打开的文件撤成空白 */
     QDocCopy(&g_doc, &nd);
     QDocFree(&nd);
     snprintf(g_path, sizeof(g_path), "%s", path);
@@ -573,7 +604,7 @@ static void DoOpenPath(const char *path)
     QDocSyncCaretFmt(&g_doc);
     Relayout();
     g_scroll = 0;
-    Say("已打开");
+    Say(isDocx ? "已导入 DOCX，保存时会存成 QROF" : "已打开");
 }
 
 static void DoSavePath(const char *path0)
@@ -667,7 +698,7 @@ static void DrawToolbar(void)
     UiText(cr, 14, 6, 15, 1, title);
 
     g_nbtn = 0;
-    int x = 14, y1 = 34, y2 = 62, bh = 24;
+    int x = 14, y1 = 34, y2 = 62, y3 = 90, bh = 24;
 
     PushBtn(B_NEW, "新建", &x, y1, bh);
     PushBtn(B_OPEN, "打开", &x, y1, bh);
@@ -681,6 +712,10 @@ static void DrawToolbar(void)
     x += 8;
     PushBtn(B_UNDO, "撤销", &x, y1, bh);
     PushBtn(B_REDO, "重做", &x, y1, bh);
+    x += 8;
+    PushBtn(B_PAGE, "页面", &x, y1, bh);
+    PushBtn(B_PDF, "导出PDF", &x, y1, bh);
+    PushBtn(B_PRINT, "打印", &x, y1, bh);
 
     x = 14;
     PushBtn(B_BOLD, "B 粗", &x, y2, bh);
@@ -694,10 +729,26 @@ static void DrawToolbar(void)
     x += 8;
     PushBtn(B_LINE, "行距", &x, y2, bh);
     PushBtn(B_INDENT, "缩进", &x, y2, bh);
+    PushBtn(B_LIST, "列表", &x, y2, bh);
+    PushBtn(B_NUM, "编号", &x, y2, bh);
+    PushBtn(B_SPACE, "段距", &x, y2, bh);
     x += 8;
     PushBtn(B_ZOUT, "缩小", &x, y2, bh);
     PushBtn(B_ZIN, "放大", &x, y2, bh);
     PushBtn(B_Z100, "100%", &x, y2, bh);
+    x += 8;
+    PushBtn(B_FIND, "查找", &x, y2, bh);
+    PushBtn(B_REPL, "替换", &x, y2, bh);
+
+    x = 14;
+    PushBtn(B_COPY, "复制", &x, y3, bh);
+    PushBtn(B_CUT, "剪切", &x, y3, bh);
+    PushBtn(B_PASTE, "粘贴", &x, y3, bh);
+    x += 8;
+    PushBtn(B_MERGE, "合并右", &x, y3, bh);
+    PushBtn(B_MERGV, "合并下", &x, y3, bh);
+    PushBtn(B_BORDER, "边框", &x, y3, bh);
+    PushBtn(B_THEAD, "表头", &x, y3, bh);
 
     static int dumped;
     if (getenv("QDBG") && !dumped)
@@ -714,6 +765,16 @@ static void DrawToolbar(void)
         int on = 0;
         if (b->id == B_BOLD && g_doc.curBold) on = 1;
         if (b->id == B_UNDER && g_doc.curUnder) on = 1;
+        if (b->id == B_LIST || b->id == B_NUM)
+        {
+            int par, off;
+            QDocLocate(&g_doc, g_doc.pos, &par, &off);
+            if (par >= 0 && par < g_doc.npar)
+            {
+                if (b->id == B_LIST && g_doc.paras[par].list == 1) on = 1;
+                if (b->id == B_NUM && g_doc.paras[par].list == 2) on = 1;
+            }
+        }
         cairo_set_source_rgb(cr, on ? 0.83 : 0.99, on ? 0.89 : 0.99, on ? 0.98 : 1.0);
         cairo_rectangle(cr, b->x, b->y, b->w, b->h);
         cairo_fill_preserve(cr);
@@ -736,6 +797,14 @@ static void DrawToolbar(void)
         case B_RIGHT: lab = "右"; break;      case B_LINE: lab = "行距"; break;
         case B_INDENT: lab = "缩进"; break;   case B_ZOUT: lab = "缩小"; break;
         case B_ZIN: lab = "放大"; break;      case B_Z100: lab = "100%"; break;
+        case B_PAGE: lab = "页面"; break;      case B_LIST: lab = "列表"; break;
+        case B_NUM: lab = "编号"; break;       case B_SPACE: lab = "段距"; break;
+        case B_FIND: lab = "查找"; break;      case B_REPL: lab = "替换"; break;
+        case B_COPY: lab = "复制"; break;      case B_CUT: lab = "剪切"; break;
+        case B_PASTE: lab = "粘贴"; break;     case B_PDF: lab = "导出PDF"; break;
+        case B_PRINT: lab = "打印"; break;     case B_MERGE: lab = "合并右"; break;
+        case B_MERGV: lab = "合并下"; break;   case B_BORDER: lab = "边框"; break;
+        case B_THEAD: lab = "表头"; break;
         }
         cairo_set_source_rgb(cr, 0.13, 0.14, 0.16);
         int tw = UiTextW(cr, 13, 0, lab);
@@ -924,10 +993,11 @@ static void HitAt(int vx, int vy, int resetAnchor)
 {
     if (vy < TOOL_H || vy > g_h - STATUS_H) return;
     double docY = vy - TOOL_H + g_scroll;
-    int page = (int)(docY / (PAGE_H * g_scale + QPAGE_GAP));
+    double step = DocPH() * g_scale + QPAGE_GAP;
+    int page = (int)(docY / step);
     if (page < 0) page = 0;
     if (page >= g_L.n) page = g_L.n - 1;
-    double oy = page * (PAGE_H * g_scale + QPAGE_GAP);
+    double oy = page * step;
     int px = (int)((vx - PageOx()) / g_scale);
     int py = (int)((docY - oy) / g_scale);
     int pos = LayoutHitTest(&g_L, &g_doc, page, px, py);
@@ -937,7 +1007,365 @@ static void HitAt(int vx, int vy, int resetAnchor)
     g_caretOn = 1;
 }
 
+/* ---------------- 0.9.0 新增：剪贴板 / 查找替换 / 页面 / 列表 / 合并 ---------------- */
+
+static Atom A_CLIP, A_TGT, A_UTF8, A_TXT, A_PROP;
+static char g_clip[65536];
+static int g_clipLen, g_clipOwn;
+static wchar_t g_find[128]; static int g_findLen;
+static wchar_t g_replNew[128]; static int g_replNewLen;
+static int g_findLast;
+static int g_replStage;
+static int g_dragPar = -1, g_dragCell, g_dragBase, g_dragBase2, g_dragX0;
+
+static int WcToU8(wchar_t c, char *b)
+{
+    if (c < 0x80) { b[0] = (char)c; return 1; }
+    if (c < 0x800) { b[0] = (char)(0xC0 | (c >> 6)); b[1] = (char)(0x80 | (c & 0x3F)); return 2; }
+    b[0] = (char)(0xE0 | (c >> 12));
+    b[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+    b[2] = (char)(0x80 | (c & 0x3F));
+    return 3;
+}
+
+/* 把选区导成 UTF-8 纯文本：段落之间换行，单元格之间制表符 */
+static int SelText(char *out, int cap)
+{
+    int a = g_doc.pos, b = g_doc.anchor;
+    if (a > b) { int t = a; a = b; b = t; }
+    if (a == b) return 0;
+    int o = 0;
+    for (int q = a; q < b && o < cap - 8; q++)
+    {
+        int par, off;
+        QDocLocate(&g_doc, q, &par, &off);
+        if (par < 0 || par >= g_doc.npar) break;
+        if (off == 0 && q > 0) out[o++] = '\n';
+        wchar_t c = CharAtPos(q);
+        if (c == QCELL_CH) { out[o++] = '\t'; continue; }
+        if (c == QIMG_CH || c == 0) continue;
+        o += WcToU8(c, out + o);
+    }
+    out[o] = 0;
+    return o;
+}
+
+static void ClipSet(void)
+{
+    int n = SelText(g_clip, (int)sizeof(g_clip));
+    if (n <= 0) { Say("先选中一段文字再复制"); return; }
+    g_clipLen = n;
+    g_clipOwn = 1;
+    XSetSelectionOwner(g_dpy, A_CLIP, g_win, CurrentTime);
+    Say("已复制到剪贴板");
+}
+
+static void ClipPaste(void)
+{
+    XConvertSelection(g_dpy, A_CLIP, A_UTF8, A_PROP, g_win, CurrentTime);
+}
+
+/* 收到 CLIPBOARD 内容后插入：\n 断行；在表格里 \t 分格（可直接把表格粘成表格） */
+static void PasteUtf8(const char *buf, int n)
+{
+    if (n <= 0) { Say("剪贴板是空的"); return; }
+    wchar_t *wb = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(n + 2));
+    if (!wb) return;
+    int wn = MultiByteToWideChar(0, 0, buf, n, wb, n + 1);
+    if (wn <= 0) { free(wb); Say("剪贴板内容无法识别"); return; }
+
+    UndoPush();
+    QDocDeleteSel(&g_doc);
+
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    int tbl = QDocTableOf(&g_doc, par);
+
+    if (tbl < 0)
+    {
+        for (int i = 0; i < wn; i++)
+        {
+            if (wb[i] == L'\r') continue;
+            if (wb[i] == L'\n') { QDocSplitPara(&g_doc); continue; }
+            if (wb[i] == L'\t') { QDocAppendChar(&g_doc, L' '); QDocAppendChar(&g_doc, L' '); continue; }
+            QDocAppendChar(&g_doc, wb[i]);
+        }
+    }
+    else
+    {
+        int cols = g_doc.tbls[tbl].cols;
+        int hasT = 0, hasN = 0;
+        for (int i = 0; i < wn; i++)
+        {
+            if (wb[i] == L'\t') hasT = 1;
+            if (wb[i] == L'\n') hasN = 1;
+        }
+
+        if (hasT || hasN)
+        {
+            /* 块粘贴：在光标行下面一行行加，一行一条，\t 一格 */
+            int i = 0;
+            while (i <= wn)
+            {
+                int np = QDocTableAddRow(&g_doc, par);
+                if (np < 0) break;
+                par = np;
+                int cell = 0;
+                while (i < wn && wb[i] != L'\n')
+                {
+                    if (wb[i] == L'\r') { i++; continue; }
+                    if (wb[i] == L'\t')
+                    {
+                        if (cell + 1 < cols) { QDocAppendChar(&g_doc, QCELL_CH); cell++; }
+                        i++;
+                        continue;
+                    }
+                    QDocAppendChar(&g_doc, wb[i]);
+                    i++;
+                }
+                if (i < wn && wb[i] == L'\n') i++;
+                if (i >= wn) break;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < wn; i++)
+            {
+                if (wb[i] == L'\r') continue;
+                if (wb[i] == L'\n') { QDocSplitPara(&g_doc); continue; }
+                QDocAppendChar(&g_doc, wb[i]);
+            }
+        }
+    }
+
+    free(wb);
+    Relayout();
+    ScrollToCaret();
+    Say("已粘贴");
+}
+
+/* 在 [from,to) 范围内找 pat，返回起点，找不到 -1 */
+static int FindIn(int from, int to, const wchar_t *pat, int n)
+{
+    if (n <= 0) return -1;
+    for (int i = from; i + n <= to; i++)
+    {
+        int k = 0;
+        for (; k < n; k++)
+            if (CharAtPos(i + k) != pat[k]) break;
+        if (k == n) return i;
+    }
+    return -1;
+}
+
+static void FindNext(void)
+{
+    if (g_findLen <= 0) { Say("先按「查找」输入要找的字"); return; }
+    int total = QDocTotal(&g_doc);
+    int from = g_doc.pos + (g_doc.pos != g_doc.anchor ? 1 : 0);
+    if (from >= total) from = 0;
+    int p = FindIn(from, total, g_find, g_findLen);
+    if (p < 0 && from > 0) p = FindIn(0, total, g_find, g_findLen);
+    if (p < 0) { Say("没找到"); return; }
+    g_doc.pos = p;
+    g_doc.anchor = p + g_findLen;
+    g_findLast = p;
+    Relayout();
+    ScrollToCaret();
+    Say("找到一处");
+}
+
+static void ReplaceOne(void)
+{
+    if (g_findLen <= 0) { Say("先按「查找」输入要找的字"); return; }
+    int a = g_doc.pos, b = g_doc.anchor;
+    if (a > b) { int t = a; a = b; b = t; }
+    int hit = -1;
+    if (b - a == g_findLen) hit = FindIn(a, a + g_findLen + 1, g_find, g_findLen);
+    if (hit != a) hit = FindIn(a, QDocTotal(&g_doc), g_find, g_findLen);
+
+    if (hit < 0) { Say("没找到可替换的字"); return; }
+    g_doc.pos = hit;
+    g_doc.anchor = hit + g_findLen;
+    UndoPush();
+    QDocDeleteSel(&g_doc);
+    for (int i = 0; i < g_replNewLen; i++)
+        QDocAppendChar(&g_doc, g_replNew[i]);
+    Relayout();
+    ScrollToCaret();
+    Say("已替换一处");
+}
+
+/* "A4 96 96 96 96" 或 "Letter 96 96 96 96"：纸型 + 上下左右边距 */
+static void ApplyPageSetup(const char *buf)
+{
+    int paper = 0, m[4] = { 96, 96, 96, 96 };
+    const char *p = buf;
+    while (*p == ' ') p++;
+    if (*p == 'L' || *p == 'l') paper = 1;
+    while (*p && *p != ' ') p++;
+    for (int i = 0; i < 4; i++)
+    {
+        while (*p == ' ') p++;
+        if (*p < '0' || *p > '9') break;
+        m[i] = atoi(p);
+        if (m[i] < 0) m[i] = 0;
+        if (m[i] > 400) m[i] = 400;
+        while (*p >= '0' && *p <= '9') p++;
+    }
+    QDocPageSetup(&g_doc, paper, m[0], m[1], m[2], m[3]);
+    g_scroll = 0;
+    Relayout();
+    Say(paper ? "纸型 Letter，页边距已应用" : "纸型 A4，页边距已应用");
+}
+
+/* "6 12"：段前、段后（磅） */
+static void ApplySpacing(const char *buf)
+{
+    int sb = 0, sa = 0;
+    if (sscanf(buf, "%d %d", &sb, &sa) != 2) { Say("格式：段前 段后，例如 6 12"); return; }
+    if (sb < 0) sb = 0; if (sb > 200) sb = 200;
+    if (sa < 0) sa = 0; if (sa > 200) sa = 200;
+    QDocSetSpacing(&g_doc, 0, QDocTotal(&g_doc), sb, sa);
+    Relayout();
+    Say("段前段后距已应用");
+}
+
+/* 当前光标是否在表格里；返回表段落下标与格号 */
+static int CurCell(int *cellOut)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return -1;
+    if (QDocTableOf(&g_doc, par) < 0) return -1;
+    int ci = 0;
+    QDocCellAt(&g_doc.paras[par], off, &ci);
+    if (cellOut) *cellOut = ci;
+    return par;
+}
+
+static void DoMerge(int dc, int dr)
+{
+    int cell;
+    int par = CurCell(&cell);
+    if (par < 0) { Say("光标不在表格里"); return; }
+    if (!QDocTableMerge(&g_doc, par, cell, dc, dr)) { Say("这一格没法再合并了"); return; }
+    Relayout();
+    Say("已合并单元格");
+}
+
+static void DoBorder(void)
+{
+    int cell;
+    int par = CurCell(&cell);
+    if (par < 0) { Say("光标不在表格里"); return; }
+    QPara *p = &g_doc.paras[par];
+    int on = ((p->cborder[cell] & 15) == 15) ? 0 : 1;
+    QDocTableBorder(&g_doc, par, cell, 15, on);
+    Relayout();
+    Say(on ? "这一格四边有线" : "这一格四边无线");
+}
+
+static void DoTableHeader(void)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar || QDocTableOf(&g_doc, par) < 0) { Say("光标不在表格里"); return; }
+    int ti = QDocTableOf(&g_doc, par);
+    if (ti < 0) { Say("光标不在表格里"); return; }
+    QTable *t = &g_doc.tbls[ti];
+    int on = t->hdr ? 0 : 1;
+    QDocTableHeader(&g_doc, par, on);
+    Relayout();
+    Say(on ? "表头行会在每页顶部重复" : "已取消表头重复");
+}
+
+/* 导出 PDF：cairo 的 PDF 后端直接出矢量页 */
+static void DoExportPdf(void)
+{
+    char path[512];
+    if (g_path[0])
+    {
+        snprintf(path, sizeof(path), "%s", g_path);
+        char *dot = strrchr(path, '.');
+        if (dot) *dot = 0;
+        strncat(path, ".pdf", sizeof(path) - strlen(path) - 1);
+    }
+    else snprintf(path, sizeof(path), "untitled.pdf");
+
+    if (RenderExportPdf(&g_doc, &g_L, path))
+    {
+        snprintf(g_msg, sizeof(g_msg), "已导出 PDF：%s", path);
+        g_msgTick = 0;
+    }
+    else Say("导出 PDF 失败");
+}
+
+static void DoPrint(void)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "/tmp/qo-print-%d.pdf", (int)getpid());
+    if (!RenderExportPdf(&g_doc, &g_L, path)) { Say("生成打印文件失败"); return; }
+    char cmd[640];
+    snprintf(cmd, sizeof(cmd), "lp '%s' >/dev/null 2>&1 || xdg-open '%s' >/dev/null 2>&1 &", path, path);
+    if (system(cmd) == 0) Say("已交给系统打印（没装打印机时会打开 PDF）");
+    else Say("调用系统打印失败");
+}
+
 /* ---------------- 按钮动作 ---------------- */
+
+/* 命中表格竖线（列边界）就进入拖列宽状态：用排版出来的格盒右边缘判，
+ * 因为列宽进排版时会按版心宽归一化，直接用 colw 累加会差几像素 */
+static int ColEdgeAt(int sx, int sy)
+{
+    for (int i = 0; i < g_L.nfrag; i++)
+    {
+        QTableFrag *f = &g_L.frags[i];
+        if (f->cont) continue;
+        int top = (int)(PageOy(f->page) + f->y * g_scale);
+        int bot = (int)(PageOy(f->page) + (f->y + f->h) * g_scale);
+        if (sy < top - 6 || sy > bot + 6) continue;
+        int ti = QDocTableOf(&g_doc, f->par);
+        if (ti < 0) continue;
+        QTable *t = &g_doc.tbls[ti];
+        if (t->cols < 2) continue;
+
+        for (int b = 0; b < f->nbox; b++)
+        {
+            int ex = (int)(PageOx() + (f->box[b].x + f->box[b].w) * g_scale);
+            if (sx < ex - 4 || sx > ex + 4) continue;
+            /* 这条边是第几列右边：数一下有几个格盒的左边在它左面 */
+            int col = 0;
+            for (int k = 0; k < f->nbox; k++)
+                if (f->box[k].x < f->box[b].x + f->box[b].w - 1) col++;
+            if (col < 1 || col > t->cols - 1) continue;
+            g_dragPar = f->par;
+            g_dragCell = col;
+            g_dragX0 = sx;
+            g_dragBase = t->colw[col - 1];
+            g_dragBase2 = t->colw[col];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void DragCol(int sx)
+{
+    int ti = QDocTableOf(&g_doc, g_dragPar);
+    if (ti < 0) { g_dragPar = -1; return; }
+    QTable *t = &g_doc.tbls[ti];
+    int d = (int)((sx - g_dragX0) / g_scale);
+    int a = g_dragBase + d;
+    int b = g_dragBase2 - d;
+    if (a < 24) { b -= (24 - a); a = 24; }
+    if (b < 24) { a -= (24 - b); b = 24; }
+    if (a < 24 || b < 24) return;
+    if (t->colw[g_dragCell - 1] == a && t->colw[g_dragCell] == b) return;
+    t->colw[g_dragCell - 1] = a;
+    t->colw[g_dragCell] = b;
+    Relayout();
+}
 
 static void RunButton(int id)
 {
@@ -947,7 +1375,7 @@ static void RunButton(int id)
     case B_OPEN:
         g_promptId = B_OPEN;
         g_promptTitle = "打开 QROF";
-        g_promptHint = "输入文件路径（例如 ~/文档/a.qrof）";
+        g_promptHint = "输入路径：.qrof 打开，.docx 导入（默认目录 ~/文档）";
         if (g_path[0]) snprintf(g_promptBuf, sizeof(g_promptBuf), "%s", g_path);
         else DefaultPath(g_promptBuf, sizeof(g_promptBuf));
         g_promptLen = (int)strlen(g_promptBuf);
@@ -976,7 +1404,7 @@ static void RunButton(int id)
     case B_IMG:
         g_promptId = B_IMG;
         g_promptTitle = "插入图片";
-        g_promptHint = "输入 PNG 路径（Linux 版先支持 PNG）";
+        g_promptHint = "输入图片路径，支持 PNG / JPEG / BMP";
         snprintf(g_promptBuf, sizeof(g_promptBuf), "%s", "");
         g_promptLen = 0;
         break;
@@ -1003,6 +1431,89 @@ static void RunButton(int id)
     case B_ZOUT: if (g_scale > 0.5) g_scale -= 0.1; Relayout(); break;
     case B_ZIN: if (g_scale < 3.0) g_scale += 0.1; Relayout(); break;
     case B_Z100: g_scale = 1.0; Relayout(); break;
+
+    case B_PAGE:
+        g_promptId = B_PAGE;
+        g_promptTitle = "页面设置";
+        g_promptHint = "纸型 + 上下左右边距：A4 96 96 96 96，或 Letter 96 96 96 96";
+        snprintf(g_promptBuf, sizeof(g_promptBuf), "%s %d %d %d %d",
+                 g_doc.pw == 816 ? "Letter" : "A4", g_doc.mt, g_doc.mr, g_doc.mb, g_doc.ml);
+        g_promptLen = (int)strlen(g_promptBuf);
+        break;
+    case B_SPACE:
+        g_promptId = B_SPACE;
+        g_promptTitle = "段前段后距";
+        g_promptHint = "两个数字（磅）：段前 段后，例如 6 12";
+        {
+            QPara *p0 = &g_doc.paras[0];
+            int sb = g_doc.npar ? p0->sb : 0, sa = g_doc.npar ? p0->sa : 0;
+            snprintf(g_promptBuf, sizeof(g_promptBuf), "%d %d", sb, sa);
+        }
+        g_promptLen = (int)strlen(g_promptBuf);
+        break;
+    case B_LIST:
+    case B_NUM:
+    {
+        int par, off;
+        QDocLocate(&g_doc, g_doc.pos, &par, &off);
+        int kind = id == B_LIST ? 1 : 2;
+        int a = g_doc.pos, b = g_doc.anchor;
+        if (a > b) { int t = a; a = b; b = t; }
+        if (a == b)
+        {
+            if (par < 0 || par >= g_doc.npar) break;
+            if (g_doc.paras[par].list == kind) kind = 0;   /* 再按一次取消 */
+            a = QDocOffset(&g_doc, par, 0);
+            b = a + g_doc.paras[par].len;
+        }
+        QDocSetList(&g_doc, a, b, kind);
+        Relayout();
+        Say(id == B_LIST ? "已设为项目符号（再按一次取消）" : "已设为编号（再按一次取消）");
+        break;
+    }
+    case B_FIND:
+        g_promptId = B_FIND;
+        g_promptTitle = "查找";
+        g_promptHint = "输入要找的文字；再按「查找」就是找下一处";
+        g_promptLen = W2U(g_find, g_promptBuf, (int)sizeof(g_promptBuf));
+        break;
+    case B_REPL:
+        g_promptId = B_REPL;
+        if (g_findLen > 0)
+        {
+            g_replStage = 1;
+            g_promptTitle = "替换为";
+            g_promptHint = "输入替换成的文字，回车替换当前一处";
+            g_promptLen = W2U(g_replNew, g_promptBuf, (int)sizeof(g_promptBuf));
+        }
+        else
+        {
+            g_replStage = 0;
+            g_promptTitle = "替换：先输入要找的文字";
+            g_promptHint = "回车下一步再输入替换成的文字";
+            g_promptLen = 0;
+            g_promptBuf[0] = 0;
+        }
+        break;
+    case B_COPY: ClipSet(); break;
+    case B_CUT:
+        ClipSet();
+        if (g_doc.pos != g_doc.anchor)
+        {
+            UndoPush();
+            QDocDeleteSel(&g_doc);
+            Relayout();
+            ScrollToCaret();
+            Say("已剪切");
+        }
+        break;
+    case B_PASTE: ClipPaste(); break;
+    case B_PDF: DoExportPdf(); break;
+    case B_PRINT: DoPrint(); break;
+    case B_MERGE: DoMerge(2, 1); break;
+    case B_MERGV: DoMerge(1, 2); break;
+    case B_BORDER: DoBorder(); break;
+    case B_THEAD: DoTableHeader(); break;
     }
 }
 
@@ -1051,6 +1562,32 @@ static void PromptOk(void)
         Relayout();
         break;
     }
+    case B_PAGE: ApplyPageSetup(buf); break;
+    case B_SPACE: ApplySpacing(buf); break;
+    case B_FIND:
+        g_findLen = U2W(buf, g_find, 128);
+        if (g_findLen <= 0) { Say("没输入要找的字"); break; }
+        g_doc.pos = 0; g_doc.anchor = 0;
+        FindNext();
+        break;
+    case B_REPL:
+        if (g_replStage == 0)
+        {
+            g_findLen = U2W(buf, g_find, 128);
+            if (g_findLen <= 0) { Say("没输入要找的字"); break; }
+            g_replStage = 1;
+            g_promptId = B_REPL;
+            g_promptTitle = "替换为";
+            g_promptHint = "输入替换成的文字，回车替换当前一处";
+            g_promptBuf[0] = 0;
+            g_promptLen = 0;
+        }
+        else
+        {
+            g_replNewLen = U2W(buf, g_replNew, 128);
+            ReplaceOne();
+        }
+        break;
     }
 }
 
@@ -1093,6 +1630,46 @@ static void OnKey(XKeyEvent *ke)
             g_promptLen = (int)strlen(g_promptBuf);
             return;
         case XK_n: case XK_N: DoNew(); return;
+        case XK_c: case XK_C: ClipSet(); return;
+        case XK_x: case XK_X:
+            ClipSet();
+            if (g_doc.pos != g_doc.anchor)
+            {
+                UndoPush();
+                QDocDeleteSel(&g_doc);
+                Relayout();
+                ScrollToCaret();
+                Say("已剪切");
+            }
+            return;
+        case XK_v: case XK_V: ClipPaste(); return;
+        case XK_f: case XK_F:
+            g_promptId = B_FIND;
+            g_promptTitle = "查找";
+            g_promptHint = "输入要找的文字；再按「查找」就是找下一处";
+            g_promptLen = W2U(g_find, g_promptBuf, (int)sizeof(g_promptBuf));
+            return;
+        case XK_h: case XK_H:
+            g_promptId = B_REPL;
+            if (g_findLen > 0)
+            {
+                g_replStage = 1;
+                g_promptTitle = "替换为";
+                g_promptHint = "输入替换成的文字，回车替换当前一处";
+                g_promptLen = W2U(g_replNew, g_promptBuf, (int)sizeof(g_promptBuf));
+            }
+            else
+            {
+                g_replStage = 0;
+                g_promptTitle = "替换：先输入要找的文字";
+                g_promptHint = "回车下一步再输入替换成的文字";
+                g_promptBuf[0] = 0;
+                g_promptLen = 0;
+            }
+            return;
+        case XK_p: case XK_P:
+            DoExportPdf();
+            return;
         case XK_b: case XK_B: FmtToggleBold(); Relayout(); return;
         case XK_u: case XK_U: FmtToggleUnder(); Relayout(); return;
         case XK_z: case XK_Z: UndoPop(); Relayout(); return;
@@ -1228,6 +1805,7 @@ int main(int argc, char **argv)
                  ButtonReleaseMask | PointerMotionMask | StructureNotifyMask | FocusChangeMask);
     XStoreName(g_dpy, g_win, APP_NAME " " APP_VER);
     XMapWindow(g_dpy, g_win);
+    XSetInputFocus(g_dpy, g_win, RevertToParent, CurrentTime);
 
     /* 中文输入法 */
     XSetLocaleModifiers("");
@@ -1245,6 +1823,12 @@ int main(int argc, char **argv)
 
     Atom wmDelete = XInternAtom(g_dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(g_dpy, g_win, &wmDelete, 1);
+
+    A_CLIP = XInternAtom(g_dpy, "CLIPBOARD", False);
+    A_TGT  = XInternAtom(g_dpy, "TARGETS", False);
+    A_UTF8 = XInternAtom(g_dpy, "UTF8_STRING", False);
+    A_TXT  = XInternAtom(g_dpy, "TEXT", False);
+    A_PROP = XInternAtom(g_dpy, "QO_CLIP", False);
 
     int running = 1;
     while (running)
@@ -1268,6 +1852,7 @@ int main(int argc, char **argv)
                 Relayout();
                 break;
             case ButtonPress:
+                XSetInputFocus(g_dpy, g_win, RevertToParent, CurrentTime);
                 if (g_promptId)
                 {
                     int bx = (g_w - 560) / 2, by = (g_h - 156) / 2;
@@ -1275,6 +1860,9 @@ int main(int argc, char **argv)
                     if (ev.xbutton.x >= bx + 560 - 20 - bw && ev.xbutton.x <= bx + 560 - 20 &&
                         ev.xbutton.y >= by + 106 && ev.xbutton.y <= by + 106 + 26)
                         PromptOk();
+                    else if (ev.xbutton.x < bx || ev.xbutton.x > bx + 560 ||
+                             ev.xbutton.y < by || ev.xbutton.y > by + 156)
+                        g_promptId = 0;          /* 点框外 = 取消 */
                     continue;
                 }
                 if (ev.xbutton.y < TOOL_H)
@@ -1294,19 +1882,62 @@ int main(int argc, char **argv)
                     else if (ev.xbutton.button == 5) { g_scroll += 60; Relayout(); }
                     else
                     {
+                        if (ColEdgeAt(ev.xbutton.x, ev.xbutton.y)) break;
                         g_drag = 1;
                         HitAt(ev.xbutton.x, ev.xbutton.y, 1);
                     }
                 }
                 break;
             case MotionNotify:
-                if (g_drag) HitAt(ev.xmotion.x, ev.xmotion.y, 0);
+                if (g_dragPar >= 0) DragCol(ev.xmotion.x);
+                else if (g_drag) HitAt(ev.xmotion.x, ev.xmotion.y, 0);
                 break;
             case ButtonRelease:
+                if (g_dragPar >= 0) { g_dragPar = -1; Say("列宽已调整"); }
                 g_drag = 0;
                 break;
             case KeyPress:
                 OnKey(&ev.xkey);
+                break;
+            case SelectionRequest:
+            {
+                XSelectionRequestEvent *rq = &ev.xselectionrequest;
+                XSelectionEvent se;
+                memset(&se, 0, sizeof(se));
+                se.type = SelectionNotify; se.display = rq->display;
+                se.requestor = rq->requestor; se.selection = rq->selection;
+                se.target = rq->target; se.time = rq->time; se.property = None;
+                if (rq->target == A_TGT)
+                {
+                    Atom list[3];
+                    list[0] = A_UTF8; list[1] = A_TXT; list[2] = XA_STRING;
+                    XChangeProperty(rq->display, rq->requestor, rq->property, XA_ATOM, 32,
+                                    PropModeReplace, (unsigned char *)list, 3);
+                    se.property = rq->property;
+                }
+                else if (rq->target == A_UTF8 || rq->target == A_TXT || rq->target == XA_STRING)
+                {
+                    XChangeProperty(rq->display, rq->requestor, rq->property, rq->target, 8,
+                                    PropModeReplace, (unsigned char *)g_clip, g_clipLen);
+                    se.property = rq->property;
+                }
+                XSendEvent(rq->display, rq->requestor, False, 0, (XEvent *)&se);
+                break;
+            }
+            case SelectionNotify:
+                if (ev.xselection.property != None)
+                {
+                    Atom ty; int fmt; unsigned long ni = 0, af = 0;
+                    unsigned char *data = NULL;
+                    if (XGetWindowProperty(g_dpy, g_win, A_PROP, 0, 65536, False, AnyPropertyType,
+                                           &ty, &fmt, &ni, &af, &data) == Success && data)
+                    {
+                        PasteUtf8((const char *)data, (int)ni);
+                        XFree(data);
+                    }
+                    XDeleteProperty(g_dpy, g_win, A_PROP);
+                }
+                else Say("剪贴板里没有文本");
                 break;
             case ClientMessage:
                 if ((Atom)ev.xclient.data.l[0] == wmDelete) running = 0;

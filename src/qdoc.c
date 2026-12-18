@@ -44,6 +44,7 @@ static void ParaInit(QPara *p, int size)
 {
     memset(p, 0, sizeof(*p));
     p->align = 0; p->line = 0; p->indent = 0;
+    for (int i = 0; i < QTBL_MAXCOL; i++) { p->cspan[i] = 1; p->crspan[i] = 1; p->cborder[i] = 15; }
     RunEnsure(p, 1);
     p->nrun = 1;
     RunInitEmpty(&p->runs[0], size, 0, 0);
@@ -306,6 +307,8 @@ void QDocInit(QDoc *d)
     ParaInit(&d->paras[0], 12);
     d->pos = d->anchor = 0;
     d->curSize = 12; d->curBold = 0; d->curUnder = 0;
+    d->pw = PAGE_W; d->ph = PAGE_H;
+    d->ml = d->mt = d->mr = d->mb = MARGIN;
 }
 
 void QDocFree(QDoc *d)
@@ -339,6 +342,12 @@ QDoc *QDocClone(const QDoc *d)
         dst->inTable = d->paras[i].inTable;
         dst->tbl = d->paras[i].tbl;
         dst->row = d->paras[i].row;
+        dst->sb = d->paras[i].sb;
+        dst->sa = d->paras[i].sa;
+        dst->list = d->paras[i].list;
+        memcpy(dst->cspan, d->paras[i].cspan, sizeof(dst->cspan));
+        memcpy(dst->crspan, d->paras[i].crspan, sizeof(dst->crspan));
+        memcpy(dst->cborder, d->paras[i].cborder, sizeof(dst->cborder));
         RunEnsure(dst, d->paras[i].nrun);
         dst->nrun = d->paras[i].nrun;
         for (int j = 0; j < dst->nrun; j++)
@@ -352,6 +361,8 @@ QDoc *QDocClone(const QDoc *d)
     }
     c->pos = d->pos; c->anchor = d->anchor;
     c->curSize = d->curSize; c->curBold = d->curBold; c->curUnder = d->curUnder;
+    c->pw = d->pw; c->ph = d->ph;
+    c->ml = d->ml; c->mt = d->mt; c->mr = d->mr; c->mb = d->mb;
     memcpy(c->header, d->header, sizeof(c->header));
     memcpy(c->footer, d->footer, sizeof(c->footer));
     if (d->ntbl > 0)
@@ -807,6 +818,7 @@ static void ParaMakeRow(QPara *p, int cols, int size)
     memset(p, 0, sizeof(*p));
     p->inTable = 1;
     p->align = 0; p->line = 0; p->indent = 0;
+    for (int i = 0; i < QTBL_MAXCOL; i++) { p->cspan[i] = 1; p->crspan[i] = 1; p->cborder[i] = 15; }
     RunEnsure(p, 1);
     p->nrun = 1;
     RunInitEmpty(&p->runs[0], size, 0, 0);
@@ -848,6 +860,7 @@ int QDocInsertTable(QDoc *d, int rows, int cols)
     memset(tb, 0, sizeof(*tb));
     tb->rows = rows;
     tb->cols = cols;
+    tb->hdr = 1;                    /* 默认首行作表头，跨页重复 */
     int each = CONTENT_W / cols, used = 0;
     for (int c = 0; c < cols; c++)
     {
@@ -910,6 +923,158 @@ int QDocTableAddRow(QDoc *d, int par)
 
     d->pos = d->anchor = QDocOffset(d, at, 0);
     return at;
+}
+
+/* ---------- 表格增强：合并、边框、表头 ---------- */
+
+/* 把 src 的第 cell 格文字并到 own 的第 ownCell 格末尾（合并时用），格式取 own 的光标格式 */
+static void MoveCellText(QPara *own, int ownCell, QPara *src, int cell)
+{
+    int s = 0, e = 0;
+    QDocCellSpan(src, cell, &s, &e);
+    if (e <= s) return;
+
+    wchar_t *buf = (wchar_t *)malloc((size_t)(e - s + 2) * sizeof(wchar_t));
+    int k = 0, acc = 0;
+    for (int r = 0; r < src->nrun; r++)
+    {
+        const QRun *rn = &src->runs[r];
+        for (int i = 0; i < rn->len; i++)
+        {
+            int abs = acc + i;
+            if (abs < s || abs >= e) continue;
+            if (rn->text[i] == QCELL_CH || rn->kind == 1) continue;
+            buf[k++] = rn->text[i];
+        }
+        acc += rn->len;
+    }
+
+    if (k > 0)
+    {
+        int os = 0, oe = 0;
+        QDocCellSpan(own, ownCell, &os, &oe);
+        RunSplit(own, oe);
+        int idx = RunIndexAt(own, oe);
+        int sz = 12, bd = 0, un = 0;
+        int acc2 = 0;
+        for (int r = 0; r < own->nrun; r++)
+        {
+            if (acc2 + own->runs[r].len >= oe) { sz = own->runs[r].size; bd = own->runs[r].bold; un = own->runs[r].under; break; }
+            acc2 += own->runs[r].len;
+        }
+        ParaInsertRun(own, idx, buf, k, sz, bd, un);
+        RunMerge(own);
+    }
+    free(buf);
+
+    ParaDeleteRange(src, s, e);
+}
+
+int QDocTableMerge(QDoc *d, int par, int cell, int colspan, int rowspan)
+{
+    int t = QDocTableOf(d, par);
+    if (t < 0) return 0;
+    QTable *tb = &d->tbls[t];
+    if (cell < 0 || cell >= tb->cols) return 0;
+    if (colspan < 1) colspan = 1;
+    if (cell + colspan > tb->cols) colspan = tb->cols - cell;
+
+    int endp = QDocTableEnd(d, par);
+    int rowsAvail = endp - par + 1;
+    if (rowspan < 1) rowspan = 1;
+    if (rowspan > rowsAvail) rowspan = rowsAvail;
+
+    QPara *p = &d->paras[par];
+    for (int c = cell; c < cell + colspan; c++)
+    {
+        if (c == cell) continue;
+        p->cspan[c] = 1; p->crspan[c] = 1;
+        MoveCellText(p, cell, p, c);
+    }
+    for (int r = par + 1; r < par + rowspan; r++)
+    {
+        QPara *q = &d->paras[r];
+        for (int c = cell; c < cell + colspan; c++)
+        {
+            int rt = QDocTableOf(d, r);
+            if (rt < 0 || rt != t) continue;
+            q->cspan[c] = 1; q->crspan[c] = 1;
+            MoveCellText(p, cell, q, c);
+        }
+    }
+
+    p->cspan[cell] = (unsigned char)colspan;
+    p->crspan[cell] = (unsigned char)rowspan;
+    return 1;
+}
+
+int QDocTableBorder(QDoc *d, int par, int cell, int mask, int on)
+{
+    if (QDocTableOf(d, par) < 0) return 0;
+    QPara *p = &d->paras[par];
+    if (cell < 0 || cell >= QTBL_MAXCOL) return 0;
+    if (on) p->cborder[cell] |= (unsigned char)mask;
+    else    p->cborder[cell] &= (unsigned char)~mask;
+    return 1;
+}
+
+int QDocTableHeader(QDoc *d, int par, int rows)
+{
+    int t = QDocTableOf(d, par);
+    if (t < 0) return 0;
+    if (rows < 0) rows = 0;
+    if (rows > d->tbls[t].rows) rows = d->tbls[t].rows;
+    d->tbls[t].hdr = rows;
+    return 1;
+}
+
+/* ---------- 页面与段落属性 ---------- */
+
+void QDocPageSetup(QDoc *d, int paper, int ml, int mt, int mr, int mb)
+{
+    if (paper == 1) { d->pw = 816; d->ph = 1056; }      /* Letter 8.5x11in @96 */
+    else            { d->pw = PAGE_W; d->ph = PAGE_H; } /* A4 */
+    if (ml < 24) ml = 24; if (mt < 24) mt = 24;
+    if (mr < 24) mr = 24; if (mb < 24) mb = 24;
+    if (ml + mr > d->pw - 120) { ml = mr = MARGIN; }
+    if (mt + mb > d->ph - 120) { mt = mb = MARGIN; }
+    d->ml = ml; d->mt = mt; d->mr = mr; d->mb = mb;
+}
+
+int QDocSetList(QDoc *d, int from, int to, int kind)
+{
+    if (from > to) { int t2 = from; from = to; to = t2; }
+    int hits = 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        int ps = QDocOffset(d, i, 0);
+        int pe = ps + d->paras[i].len;
+        int last = (i == d->npar - 1);
+        if (pe < from || (ps > to && !(last && to >= ps))) continue;
+        if (d->paras[i].inTable) continue;
+        d->paras[i].list = kind;
+        hits++;
+    }
+    return hits;
+}
+
+int QDocSetSpacing(QDoc *d, int from, int to, int before, int after)
+{
+    if (before < 0) before = 0; if (before > 72) before = 72;
+    if (after < 0) after = 0;   if (after > 72) after = 72;
+    if (from > to) { int t2 = from; from = to; to = t2; }
+    int hits = 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        int ps = QDocOffset(d, i, 0);
+        int pe = ps + d->paras[i].len;
+        if (pe < from || ps > to) continue;
+        if (d->paras[i].inTable) continue;
+        d->paras[i].sb = before;
+        d->paras[i].sa = after;
+        hits++;
+    }
+    return hits;
 }
 
 /* ---------- QROF ---------- */
@@ -1009,10 +1174,13 @@ int QrofSave(const QDoc *d, const wchar_t *path)
 {
     char *buf = NULL;
     int len = 0, cap = 0;
-    char line[256];
+    char line[512];
 
-    const char *head = "QROF 3\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n\r\n";
+    const char *head = "QROF 4\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
     BufPut(&buf, &len, &cap, head, (int)strlen(head));
+    sprintf(line, "page w=%d h=%d ml=%d mt=%d mr=%d mb=%d\r\n\r\n",
+            d->pw, d->ph, d->ml, d->mt, d->mr, d->mb);
+    BufPut(&buf, &len, &cap, line, (int)strlen(line));
 
     if (d->header[0]) { BufPut(&buf, &len, &cap, "HDR ", 4); PutEscaped(&buf, &len, &cap, d->header); }
     if (d->footer[0]) { BufPut(&buf, &len, &cap, "FTR ", 4); PutEscaped(&buf, &len, &cap, d->footer); }
@@ -1029,15 +1197,36 @@ int QrofSave(const QDoc *d, const wchar_t *path)
             int k = sprintf(line, "TB cols=%d cw=", tb->cols);
             for (int c = 0; c < tb->cols && k < 200; c++)
                 k += sprintf(line + k, c ? ",%d" : "%d", tb->colw[c]);
-            strcat(line, "\r\n");
+            sprintf(line + k, " hdr=%d\r\n", tb->hdr);
             BufPut(&buf, &len, &cap, line, (int)strlen(line));
         }
 
         if (p->inTable)
-            sprintf(line, "P align=%d line=%d indent=%d tbl=%d row=%d\r\n",
+        {
+            int k = sprintf(line, "P align=%d line=%d indent=%d tbl=%d row=%d",
                     p->align + 1, p->line, p->indent, p->tbl, p->row);
+            int need = 0;
+            for (int c = 0; c < QTBL_MAXCOL; c++)
+                if (p->cspan[c] != 1 || p->crspan[c] != 1 || p->cborder[c] != 15) { need = 1; break; }
+            if (need)
+            {
+                k += sprintf(line + k, " cells=");
+                for (int c = 0; c < d->tbls[p->tbl].cols && k < 400; c++)
+                    k += sprintf(line + k, c ? ",%d/%d/%d" : "%d/%d/%d",
+                                p->cspan[c], p->crspan[c], p->cborder[c]);
+            }
+            if (p->sb) k += sprintf(line + k, " sb=%d", p->sb);
+            if (p->sa) k += sprintf(line + k, " sa=%d", p->sa);
+            strcat(line, "\r\n");
+        }
         else
-            sprintf(line, "P align=%d line=%d indent=%d\r\n", p->align + 1, p->line, p->indent);
+        {
+            int k = sprintf(line, "P align=%d line=%d indent=%d", p->align + 1, p->line, p->indent);
+            if (p->sb) k += sprintf(line + k, " sb=%d", p->sb);
+            if (p->sa) k += sprintf(line + k, " sa=%d", p->sa);
+            if (p->list) k += sprintf(line + k, " list=%d", p->list);
+            strcat(line, "\r\n");
+        }
         BufPut(&buf, &len, &cap, line, (int)strlen(line));
 
         for (int j = 0; j < p->nrun; j++)
@@ -1091,6 +1280,35 @@ static int LineHas(const wchar_t *p, int n, const wchar_t *key)
     for (int i = 0; i + k <= n; i++)
         if (wcsncmp(p + i, key, k) == 0) return 1;
     return 0;
+}
+
+/* 解析 cells=1/1/15,2/1/15,... */
+static void ParseCells(const wchar_t *p, int n, QPara *pa)
+{
+    int i = 0;
+    for (; i + 6 <= n; i++) if (wcsncmp(p + i, L"cells=", 6) == 0) break;
+    if (i + 6 > n) return;
+    i += 6;
+    int c = 0;
+    while (i < n && c < QTBL_MAXCOL)
+    {
+        int a = 0, b = 0, d = 15, got = 0;
+        while (i < n && p[i] >= L'0' && p[i] <= L'9') { a = a * 10 + (p[i] - L'0'); i++; }
+        if (i < n && p[i] == L'/') { i++; got = 1; }
+        while (i < n && p[i] >= L'0' && p[i] <= L'9') { b = b * 10 + (p[i] - L'0'); i++; }
+        if (i < n && p[i] == L'/') { i++; }
+        while (i < n && p[i] >= L'0' && p[i] <= L'9') { d = d * 10 + (p[i] - L'0'); i++; }
+        if (!got) break;
+        if (a < 1) a = 1; if (a > QTBL_MAXCOL) a = QTBL_MAXCOL;
+        if (b < 1) b = 1; if (b > 64) b = 64;
+        if (d < 0) d = 0; if (d > 15) d = 15;
+        pa->cspan[c] = (unsigned char)a;
+        pa->crspan[c] = (unsigned char)b;
+        pa->cborder[c] = (unsigned char)d;
+        c++;
+        while (i < n && p[i] != L',') i++;
+        if (i < n && p[i] == L',') i++;
+    }
 }
 
 int QrofLoad(QDoc *d, const wchar_t *path)
@@ -1150,6 +1368,12 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                     }
                     d->npar++;
                     memset(&d->paras[d->npar - 1], 0, sizeof(QPara));
+                    for (int ci = 0; ci < QTBL_MAXCOL; ci++)
+                    {
+                        d->paras[d->npar - 1].cspan[ci] = 1;
+                        d->paras[d->npar - 1].crspan[ci] = 1;
+                        d->paras[d->npar - 1].cborder[ci] = 15;
+                    }
                 }
                 QPara *pa = &d->paras[d->npar - 1];
                 pa->align = ParseInt(p, L"align=", 1) - 1;
@@ -1157,6 +1381,10 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 if (pa->align > 2) pa->align = 2;
                 pa->line = ParseInt(p, L"line=", 0);
                 pa->indent = ParseInt(p, L"indent=", 0);
+                if (LineHas(p, n, L" sb=")) pa->sb = ParseInt(p, L" sb=", 0);
+                if (LineHas(p, n, L" sa=")) pa->sa = ParseInt(p, L" sa=", 0);
+                if (LineHas(p, n, L" list=")) pa->list = ParseInt(p, L" list=", 0);
+                if (LineHas(p, n, L"cells=")) ParseCells(p, n, pa);
                 if (LineHas(p, n, L" tbl="))
                 {
                     pa->inTable = 1;
@@ -1165,6 +1393,20 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                     if (pa->tbl < 0 || pa->tbl >= d->ntbl) pa->inTable = 0;
                 }
                 newPara = 1;
+            }
+            else if (p[0] == L'p' && p[1] == L'a' && p[2] == L'g' && p[3] == L'e' && p[4] == L' ')
+            {
+                int w = ParseInt(p, L"w=", PAGE_W), h = ParseInt(p, L"h=", PAGE_H);
+                if (w >= 400 && w <= 3000) d->pw = w;
+                if (h >= 400 && h <= 4000) d->ph = h;
+                d->ml = ParseInt(p, L"ml=", MARGIN);
+                d->mt = ParseInt(p, L"mt=", MARGIN);
+                d->mr = ParseInt(p, L"mr=", MARGIN);
+                d->mb = ParseInt(p, L"mb=", MARGIN);
+                if (d->ml < 0) d->ml = MARGIN;
+                if (d->mt < 0) d->mt = MARGIN;
+                if (d->mr < 0) d->mr = MARGIN;
+                if (d->mb < 0) d->mb = MARGIN;
             }
             else if (p[0] == L'H' && p[1] == L'D' && p[2] == L'R' && p[3] == L' ')
             {
@@ -1246,6 +1488,7 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 memset(tb, 0, sizeof(*tb));
                 tb->cols = cols;
                 tb->rows = 0;
+                tb->hdr = LineHas(p, n, L" hdr=") ? ParseInt(p, L" hdr=", 1) : 0;
 
                 wchar_t *cw = NULL;
                 for (int ci = 0; ci + 3 <= n; ci++) if (wcsncmp(p + ci, L"cw=", 3) == 0) { cw = p + ci; break; }
@@ -1343,4 +1586,35 @@ int TxtSave(const QDoc *d, const wchar_t *path)
     }
     CloseHandle(h);
     return ok;
+}
+
+/* 整行重设文字：s 里用 QCELL_CH 分格。给 DOCX 导入这类"一次造一整行"的场景用 */
+int QDocRowSetText(QDoc *d, int par, const wchar_t *s, int n)
+{
+    if (par < 0 || par >= d->npar) return 0;
+    QPara *p = &d->paras[par];
+    for (int r = 0; r < p->nrun; r++)
+    {
+        free(p->runs[r].text);
+        free(p->runs[r].img);
+        p->runs[r].text = NULL;
+        p->runs[r].img = NULL;
+        p->runs[r].len = p->runs[r].cap = 0;
+    }
+    p->nrun = 0;
+    RunEnsure(p, 1);
+    p->nrun = 1;
+    QRun *r = &p->runs[0];
+    RunInitEmpty(r, d->curSize, d->curBold, d->curUnder);
+    if (n > 0)
+    {
+        int cap = n + 8;
+        r->text = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)cap);
+        if (!r->text) { p->nrun = 1; p->len = 0; return 0; }
+        memcpy(r->text, s, sizeof(wchar_t) * (size_t)n);
+        r->len = n;
+        r->cap = cap;
+    }
+    ParaRecalcLen(p);
+    return 1;
 }
