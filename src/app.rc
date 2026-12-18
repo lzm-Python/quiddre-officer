@@ -4,8 +4,8 @@ APPICON  ICON "build\\icon.ico"
 QROFICON ICON "build\\qrof.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,7,0,0
- PRODUCTVERSION 0,7,0,0
+ FILEVERSION 0,8,0,0
+ PRODUCTVERSION 0,8,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Quiddre"
             VALUE "FileDescription", "Quiddre Officer"
-            VALUE "FileVersion", "0.7.0"
+            VALUE "FileVersion", "0.8.0"
             VALUE "InternalName", "QuiddreOfficer"
             VALUE "OriginalFilename", "QuiddreOfficer.exe"
             VALUE "ProductName", "Quiddre Officer"
-            VALUE "ProductVersion", "0.7.0"
+            VALUE "ProductVersion", "0.8.0"
             VALUE "LegalCopyright", "MIT License"
         END
     END
