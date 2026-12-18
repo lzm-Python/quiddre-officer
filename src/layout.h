@@ -16,14 +16,26 @@ typedef struct {
     int base;      /* 基线距行顶 */
 } QLine;
 
+/* 表格一行的外框，绘制边框/表头底色用 */
+typedef struct {
+    int page;
+    int par;                 /* 该行段落号 */
+    int x, y, w, h;
+    int cols;
+    int colx[QTBL_MAXCOL + 1];   /* 各列左边界（页内坐标） */
+    int first;                   /* 1 = 表头行 */
+} QTableFrag;
+
 typedef struct {
     QLine *lines;
     int    n, cap;
 } QPage;
 
 typedef struct {
-    QPage *pages;
-    int    n, cap;
+    QPage      *pages;
+    int         n, cap;
+    QTableFrag *frags;
+    int         nfrag, capfrag;
 } QLayout;
 
 void LayoutBuild(QLayout *L, const QDoc *d);
