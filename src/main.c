@@ -23,7 +23,7 @@
 #include "layout.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.7.0"
+#define APP_VER    L"0.8.0"
 
 #define TAB_H     34
 #define RIBBON_H  86
@@ -59,6 +59,7 @@
 #define ID_IMG      1020
 #define ID_HDR      1021
 #define ID_FTR      1022
+#define ID_TBL      1023
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -138,6 +139,7 @@ static DWORD CALLBACK InStream(DWORD_PTR cookie, LPBYTE buf, LONG cb, LONG *pcb)
 /* ---------- 撤销 ---------- */
 
 static void ImgCacheClear(void);   /* 定义在后面 */
+static void DrawTables(HDC d, int pi, int phase);   /* 定义在后面 */
 
 static void UndoPush(void)
 {
@@ -421,6 +423,7 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
     int selB = g_doc.pos < g_doc.anchor ? g_doc.anchor : g_doc.pos;
 
     SetBkMode(d, TRANSPARENT);
+    DrawTables(d, pi, 0);
 
     for (int li = 0; li < pg->n; li++)
     {
@@ -482,13 +485,31 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
 
             HGDIOBJ old = SelectObject(d, f);
             SetTextColor(d, RGB(26, 26, 26));
-            TextOutW(d, x, y, rn->text + (a - rs), b - a);
+
+            int hasSep = 0;
+            for (int k = a; k < b; k++)
+                if (rn->text[k - rs] == QCELL_CH) { hasSep = 1; break; }
+
+            if (!hasSep) TextOutW(d, x, y, rn->text + (a - rs), b - a);
+            else
+            {
+                int xx = x;
+                for (int k = a; k < b; k++)
+                {
+                    wchar_t c = rn->text[k - rs];
+                    if (c == QCELL_CH) continue;
+                    TextOutW(d, xx, y, &c, 1);
+                    xx += LayoutCharW(rn->size, rn->bold, c);
+                }
+            }
             SelectObject(d, old);
 
             if (rn->under)
                 FillBox(d, x, y + asc + 2, wpx, 1, RGB(26, 26, 26));
         }
     }
+
+    DrawTables(d, pi, 1);
 
     /* 页眉页脚：每页都画，字段按本页替换 */
     if (g_doc.header[0] || g_doc.footer[0])
@@ -522,6 +543,37 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
     SetBrushOrgEx(dest, 0, 0, NULL);
     StretchBlt(dest, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top,
                d, 0, 0, PAGE_W, PAGE_H, SRCCOPY);
+}
+
+/* 表格：phase 0 画表头底色（在文字之下），phase 1 画框线（在文字之上） */
+static void DrawTables(HDC d, int pi, int phase)
+{
+    for (int i = 0; i < g_lay.nfrag; i++)
+    {
+        const QTableFrag *f = &g_lay.frags[i];
+        if (f->page != pi) continue;
+
+        if (phase == 0)
+        {
+            if (f->first) FillBox(d, f->x, f->y, f->w, f->h, RGB(246, 247, 250));
+            continue;
+        }
+
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(150, 153, 160));
+        HGDIOBJ op = SelectObject(d, pen);
+        for (int c = 0; c <= f->cols; c++)
+        {
+            int x = (c < QTBL_MAXCOL + 1) ? f->colx[c] : f->x;
+            MoveToEx(d, x, f->y, NULL);
+            LineTo(d, x, f->y + f->h);
+        }
+        MoveToEx(d, f->x, f->y, NULL);
+        LineTo(d, f->x + f->w, f->y);
+        MoveToEx(d, f->x, f->y + f->h - 1, NULL);
+        LineTo(d, f->x + f->w, f->y + f->h - 1);
+        SelectObject(d, op);
+        DeleteObject(pen);
+    }
 }
 
 static void DrawCaret(HDC dc)
@@ -608,6 +660,7 @@ static void LayoutRibbon(void)
 
     x = 12;
     start = x;
+    AddItem(&x, TAB_INS, 74, L"表格",   ID_TBL);
     AddItem(&x, TAB_INS, 74, L"图片",   ID_IMG);
     AddGroup(start, x - 6, L"插图", TAB_INS);
 
@@ -736,8 +789,7 @@ static void PaintMain(void)
         if (page > g_lay.n) page = g_lay.n;
         if (page < 1) page = 1;
     }
-    int chars = 0;
-    for (int i = 0; i < g_doc.npar; i++) chars += g_doc.paras[i].len;
+    int chars = QDocTextLen(&g_doc);
 
     wchar_t buf[160];
     wsprintfW(buf, L"第 %d 页 / 共 %d 页 · 缩放 %d%% · %d 字",
@@ -963,6 +1015,7 @@ static BOOL ExportRtf(const wchar_t *path)
         for (int j = 0; j < p->nrun; j++)
         {
             const QRun *r = &p->runs[j];
+            if (r->kind != 0) continue;          /* 图片不随 RTF 走 */
             if (r->len <= 0) continue;
             int cp = GetWindowTextLengthW(g_rtf);
             CHARRANGE cr;
@@ -982,6 +1035,7 @@ static BOOL ExportRtf(const wchar_t *path)
 
             wchar_t *tmp = (wchar_t *)malloc((size_t)(r->len + 1) * sizeof(wchar_t));
             memcpy(tmp, r->text, (size_t)r->len * sizeof(wchar_t));
+            for (int k = 0; k < r->len; k++) if (tmp[k] == QCELL_CH) tmp[k] = L'\t';
             tmp[r->len] = 0;
             SendMessageW(g_rtf, EM_REPLACESEL, FALSE, (LPARAM)tmp);
             free(tmp);
@@ -1101,6 +1155,56 @@ static void AfterEdit(void)
     SetTimer(g_main, ID_TIMER, 530, NULL);
 }
 
+/* 表格内 Tab / Shift+Tab 换格：末格 Tab 先试下一行，没有下一行就补一行 */
+static void TableCellJump(BOOL back)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return;
+    if (!g_doc.paras[par].inTable) return;
+
+    int tbl = QDocTableOf(&g_doc, par);
+    int nc  = QDocCellCount(&g_doc.paras[par]);
+    int cell = 0, s = 0, e = 0;
+    QDocCellAt(&g_doc.paras[par], off, &cell);
+
+    if (!back)
+    {
+        if (cell < nc - 1)
+        {
+            QDocCellSpan(&g_doc.paras[par], cell + 1, &s, &e);
+            g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, par, s);
+        }
+        else if (par + 1 < g_doc.npar && g_doc.paras[par + 1].inTable && g_doc.paras[par + 1].tbl == tbl)
+        {
+            g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, par + 1, 0);
+        }
+        else
+        {
+            UndoPush();
+            int nr = QDocTableAddRow(&g_doc, par);
+            if (nr >= 0) g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, nr, 0);
+        }
+    }
+    else
+    {
+        if (cell > 0)
+        {
+            QDocCellSpan(&g_doc.paras[par], cell - 1, &s, &e);
+            g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, par, s);
+        }
+        else if (par > 0 && g_doc.paras[par - 1].inTable && g_doc.paras[par - 1].tbl == tbl)
+        {
+            int pn = QDocCellCount(&g_doc.paras[par - 1]) - 1;
+            QDocCellSpan(&g_doc.paras[par - 1], pn, &s, &e);
+            g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, par - 1, s);
+        }
+    }
+
+    QDocSyncCaretFmt(&g_doc);
+    AfterEdit();
+}
+
 static void InsertText(const wchar_t *s, int n)
 {
     if (n <= 0) return;
@@ -1109,10 +1213,50 @@ static void InsertText(const wchar_t *s, int n)
     AfterEdit();
 }
 
+/* 取绝对偏移处的字符，越界返回 0 */
+static wchar_t CharAtPos(int pos)
+{
+    int par, off;
+    QDocLocate(&g_doc, pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return 0;
+    QPara *p = &g_doc.paras[par];
+    if (off < 0 || off >= p->len) return 0;
+    int acc = 0;
+    for (int r = 0; r < p->nrun; r++)
+    {
+        if (off < acc + p->runs[r].len) return p->runs[r].text[off - acc];
+        acc += p->runs[r].len;
+    }
+    return 0;
+}
+
+/* 表格里退格到格首/表首就停手：格线不能删，行也不能并 */
+static BOOL TableStopBack(void)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return FALSE;
+    if (!g_doc.paras[par].inTable) return FALSE;
+    return (off == 0 || CharAtPos(g_doc.pos - 1) == QCELL_CH) ? TRUE : FALSE;
+}
+
+/* 表格里向前删到格末/行末也停手 */
+static BOOL TableStopFwd(void)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return FALSE;
+    QPara *p = &g_doc.paras[par];
+    if (!p->inTable) return FALSE;
+    if (off >= p->len) return TRUE;
+    return (off == p->len - 1 || CharAtPos(g_doc.pos) == QCELL_CH) ? TRUE : FALSE;
+}
+
 static void Backspace(void)
 {
     if (g_doc.pos != g_doc.anchor) { UndoPush(); QDocDeleteSel(&g_doc); AfterEdit(); return; }
     if (g_doc.pos <= 0) return;
+    if (TableStopBack()) return;
     UndoPush();
     QDocDeleteRange(&g_doc, g_doc.pos - 1, g_doc.pos);
     AfterEdit();
@@ -1123,6 +1267,7 @@ static void DeleteForward(void)
     if (g_doc.pos != g_doc.anchor) { UndoPush(); QDocDeleteSel(&g_doc); AfterEdit(); return; }
     int total = QDocTotal(&g_doc);
     if (g_doc.pos >= total) return;
+    if (TableStopFwd()) return;
     UndoPush();
     QDocDeleteRange(&g_doc, g_doc.pos, g_doc.pos + 1);
     AfterEdit();
@@ -1190,8 +1335,20 @@ static void HomeEnd(BOOL end, BOOL docLevel, BOOL extend)
     {
         int par, off;
         QDocLocate(&g_doc, g_doc.pos, &par, &off);
-        pos = end ? QDocOffset(&g_doc, par, QDocParaLen(&g_doc, par))
-                  : QDocOffset(&g_doc, par, 0);
+        QPara *p = &g_doc.paras[par];
+        if (p->inTable)
+        {
+            /* 表格里 Home/End 先归到本格首尾，再按一次才到整行首尾 */
+            int cell = 0, s = 0, e = 0;
+            QDocCellAt(p, off, &cell);
+            QDocCellSpan(p, cell, &s, &e);
+            if (!end) off = (off > s) ? s : 0;
+            else      off = (off < e) ? e : p->len;
+            pos = QDocOffset(&g_doc, par, off);
+        }
+        else
+            pos = end ? QDocOffset(&g_doc, par, QDocParaLen(&g_doc, par))
+                      : QDocOffset(&g_doc, par, 0);
     }
     g_doc.pos = pos;
     if (!extend) g_doc.anchor = pos;
@@ -1224,7 +1381,12 @@ static void CopySel(BOOL cut)
         int acc = 0;
         for (int r = 0; r < p->nrun; r++)
         {
-            if (off < acc + p->runs[r].len) { buf[n++] = p->runs[r].text[off - acc]; break; }
+            if (off < acc + p->runs[r].len)
+            {
+                wchar_t c = p->runs[r].text[off - acc];
+                buf[n++] = (c == QCELL_CH) ? L'\t' : c;
+                break;
+            }
             acc += p->runs[r].len;
         }
     }
@@ -1482,6 +1644,37 @@ static void DoFooter(void)
     AfterEdit();
 }
 
+/* ---------- 表格 ---------- */
+
+static void DoInsertTable(void)
+{
+    wchar_t buf[64] = L"3x3";
+    if (!PromptText(L"插入表格", L"行数 × 列数，例如 3x4（列最多 16）", buf, buf, 64)) return;
+
+    wchar_t *s = buf;
+    int rows = (int)wcstol(s, &s, 10);
+    while (*s && (*s < L'0' || *s > L'9')) s++;
+    int cols = (int)wcstol(s, NULL, 10);
+
+    if (rows < 1 || cols < 1)
+    {
+        MessageBoxW(g_main, L"格式是「行 x 列」，例如 3x4。", APP_NAME, MB_ICONWARNING);
+        return;
+    }
+    if (rows > 64) rows = 64;
+    if (cols > QTBL_MAXCOL) cols = QTBL_MAXCOL;
+
+    UndoPush();
+    if (QDocInsertTable(&g_doc, rows, cols) < 0)
+    {
+        MessageBoxW(g_main, L"表格建不出来。", APP_NAME, MB_ICONERROR);
+        return;
+    }
+    QDocSyncCaretFmt(&g_doc);
+    AfterEdit();
+}
+
+
 static void DoItem(int id)
 {
     {
@@ -1532,6 +1725,7 @@ static void DoItem(int id)
         case ID_ZOOM_OUT: g_zoomUI /= 1.15; if (g_zoomUI < 0.3) g_zoomUI = 0.3; Relayout(); InvalidateRect(g_main, NULL, FALSE); break;
         case ID_ZOOM_100: g_zoomUI = 1.0; Relayout(); InvalidateRect(g_main, NULL, FALSE); break;
         case ID_IMG:      DoInsertImage(); break;
+        case ID_TBL:      DoInsertTable(); break;
         case ID_HDR:      DoHeader(); break;
         case ID_FTR:      DoFooter(); break;
         case ID_ABOUT:
@@ -1738,7 +1932,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_CHAR:
         if (wp == 8)  { Backspace(); return 0; }
-        if (wp == 13) { UndoPush(); QDocSplitPara(&g_doc); QDocSyncCaretFmt(&g_doc); AfterEdit(); return 0; }
+        if (wp == 13)
+        {
+            int par, off;
+            QDocLocate(&g_doc, g_doc.pos, &par, &off);
+            UndoPush();
+            if (g_doc.paras[par].inTable)
+            {
+                int np = QDocTableAddRow(&g_doc, par);     /* 表内回车 = 加一行 */
+                if (np >= 0) g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, np, 0);
+            }
+            else QDocSplitPara(&g_doc);
+            QDocSyncCaretFmt(&g_doc);
+            AfterEdit();
+            return 0;
+        }
         if (wp == 27) return 0;
         if (wp >= 32)
         {
@@ -1761,6 +1969,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_HOME:  HomeEnd(FALSE, ctrl, shift); return 0;
         case VK_END:   HomeEnd(TRUE, ctrl, shift); return 0;
         case VK_DELETE: DeleteForward(); return 0;
+        case VK_TAB:   TableCellJump(shift); return 0;
         case 'A': if (ctrl) { SelectAll(); return 0; } break;
         case 'C': if (ctrl) { CopySel(FALSE); return 0; } break;
         case 'X': if (ctrl) { CopySel(TRUE); return 0; } break;
