@@ -1,6 +1,6 @@
 /*
- * Quiddre Officer 0.6.0
- * 自研排版内核第一层：行盒断行 · 段落流 · A4 分页
+ * Quiddre Officer 0.7.0
+ * 自研排版内核第二层：在行盒/段落流/分页之上接入内联图片与页眉页脚。
  * 编辑、光标、选区、IME 全部自绘，不再依赖 RichEdit 做正文。
  * RichEdit 只留作 RTF 导入导出的桥。
  */
@@ -13,6 +13,7 @@
 #include <commdlg.h>
 #include <richedit.h>
 #include <imm.h>
+#include <wincodec.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +23,7 @@
 #include "layout.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.6.0"
+#define APP_VER    L"0.7.0"
 
 #define TAB_H     34
 #define RIBBON_H  86
@@ -32,7 +33,9 @@
 
 #define TAB_FILE  0
 #define TAB_HOME  1
-#define TAB_VIEW  2
+#define TAB_INS   2
+#define TAB_VIEW  3
+#define TAB_COUNT 4
 
 #define ID_NEW      1013
 #define ID_OPEN     1001
@@ -53,6 +56,9 @@
 #define ID_EXP_QROF 1017
 #define ID_EXP_RTF  1018
 #define ID_ABOUT    1019
+#define ID_IMG      1020
+#define ID_HDR      1021
+#define ID_FTR      1022
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -89,7 +95,13 @@ static int         g_groupCount = 0;
 static int         g_activeTab = TAB_HOME;
 static int         g_hoverTab  = -1;
 static int         g_hoverItem = -1;
-static RECT        g_tabRects[3];
+static RECT        g_tabRects[TAB_COUNT];
+
+/* 图片解码缓存：run 指针做键，文档一改就整体清掉 */
+typedef struct { const QRun *run; IWICBitmapSource *src; int w, h; } ImgSlot;
+static ImgSlot g_img[48];
+static int     g_imgn = 0;
+static IWICImagingFactory *g_wic = NULL;
 
 static wchar_t g_file[MAX_PATH] = L"";
 static int     g_fontIdx = 1;
@@ -99,7 +111,7 @@ static int     g_indent  = 0;
 static const int FONT_PT[5] = { 9, 12, 14, 16, 18 };
 static const wchar_t *FONT_NAME[5] = { L"小五", L"小四", L"四号", L"三号", L"小二" };
 static const wchar_t *LINE_NAME[3] = { L"单倍", L"1.5 倍", L"双倍" };
-static const wchar_t *TAB_NAME[3]  = { L"文件", L"开始", L"视图" };
+static const wchar_t *TAB_NAME[TAB_COUNT] = { L"文件", L"开始", L"插入", L"视图" };
 
 /* ---------- 流回调（RTF 桥） ---------- */
 
@@ -125,6 +137,8 @@ static DWORD CALLBACK InStream(DWORD_PTR cookie, LPBYTE buf, LONG cb, LONG *pcb)
 
 /* ---------- 撤销 ---------- */
 
+static void ImgCacheClear(void);   /* 定义在后面 */
+
 static void UndoPush(void)
 {
     if (g_nundo == 64)
@@ -141,6 +155,7 @@ static void UndoPop(void)
 {
     if (g_nundo == 0) return;
     QDoc *d = g_undo[--g_nundo];
+    ImgCacheClear();
     QDocCopy(&g_doc, d);
     QDocFree(d);
     free(d);
@@ -245,6 +260,139 @@ static void DrawLabel(HDC dc, HFONT font, COLORREF color, const wchar_t *text,
     SelectObject(dc, old);
 }
 
+/* ---------- 图片缓存 ---------- */
+
+static void ImgCacheClear(void)
+{
+    for (int i = 0; i < g_imgn; i++)
+        if (g_img[i].src) g_img[i].src->lpVtbl->Release(g_img[i].src);
+    g_imgn = 0;
+}
+
+/* WIC 解码：PNG / JPEG / GIF / BMP / TIFF 都走这条路，解成 32bpp 预乘 BGRA */
+static IWICBitmapSource *ImgDecode(const unsigned char *bytes, int len, int *ow, int *oh)
+{
+    if (!g_wic || !bytes || len <= 0) return NULL;
+
+    IWICStream *stm = NULL;
+    if (FAILED(g_wic->lpVtbl->CreateStream(g_wic, &stm)) || !stm) return NULL;
+    if (FAILED(stm->lpVtbl->InitializeFromMemory(stm, (BYTE *)bytes, (DWORD)len)))
+    { stm->lpVtbl->Release(stm); return NULL; }
+
+    IWICBitmapDecoder *dec = NULL;
+    HRESULT hr = g_wic->lpVtbl->CreateDecoderFromStream(g_wic, (IStream *)stm, NULL,
+                                                        WICDecodeMetadataCacheOnDemand, &dec);
+    if (FAILED(hr) || !dec) { stm->lpVtbl->Release(stm); return NULL; }
+
+    IWICBitmapFrameDecode *frame = NULL;
+    hr = dec->lpVtbl->GetFrame(dec, 0, &frame);
+
+    IWICFormatConverter *conv = NULL;
+    if (SUCCEEDED(hr) && frame)
+    {
+        hr = g_wic->lpVtbl->CreateFormatConverter(g_wic, &conv);
+        if (SUCCEEDED(hr) && conv)
+            hr = conv->lpVtbl->Initialize(conv, (IWICBitmapSource *)frame,
+                                          &GUID_WICPixelFormat32bppPBGRA,
+                                          WICBitmapDitherTypeNone, NULL, 0.0,
+                                          WICBitmapPaletteTypeCustom);
+        frame->lpVtbl->Release(frame);
+    }
+    dec->lpVtbl->Release(dec);
+    stm->lpVtbl->Release(stm);
+
+    if (FAILED(hr) || !conv) return NULL;
+
+    UINT w = 0, h = 0;
+    conv->lpVtbl->GetSize(conv, &w, &h);
+    if (ow) *ow = (int)w;
+    if (oh) *oh = (int)h;
+    return (IWICBitmapSource *)conv;
+}
+
+static IWICBitmapSource *ImgGet(const QRun *r)
+{
+    for (int i = 0; i < g_imgn; i++)
+        if (g_img[i].run == r) return g_img[i].src;
+
+    if (!r->img || r->imglen <= 0) return NULL;
+    if (g_imgn == (int)(sizeof(g_img) / sizeof(g_img[0]))) ImgCacheClear();
+
+    int w = 0, h = 0;
+    IWICBitmapSource *src = ImgDecode(r->img, r->imglen, &w, &h);
+    if (!src) return NULL;
+
+    g_img[g_imgn].run = r;
+    g_img[g_imgn].src = src;
+    g_img[g_imgn].w = w;
+    g_img[g_imgn].h = h;
+    g_imgn++;
+    return src;
+}
+
+/* 把 WIC 位图缩放着画到 GDI 上（AlphaBlend 保留透明） */
+static void ImgBlit(HDC dc, int x, int y, int dw, int dh, IWICBitmapSource *src, int sw, int sh)
+{
+    if (!src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = sw;
+    bi.bmiHeader.biHeight = -sh;          /* 负数 = 自上而下 */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!mem || !bm || !bits)
+    {
+        if (bm) DeleteObject(bm);
+        if (mem) DeleteDC(mem);
+        return;
+    }
+
+    WICRect rc = { 0, 0, sw, sh };
+    if (FAILED(src->lpVtbl->CopyPixels(src, &rc, (UINT)sw * 4, (UINT)sw * sh * 4, (BYTE *)bits)))
+    {
+        DeleteObject(bm); DeleteDC(mem); return;
+    }
+
+    HGDIOBJ oldb = SelectObject(mem, bm);
+    BLENDFUNCTION bf;
+    bf.BlendOp = AC_SRC_OVER;
+    bf.BlendFlags = 0;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+    AlphaBlend(dc, x, y, dw, dh, mem, 0, 0, sw, sh, bf);
+    SelectObject(mem, oldb);
+    DeleteObject(bm);
+    DeleteDC(mem);
+}
+
+/* ---------- 页眉页脚字段 ---------- */
+
+/* 把 {P} 换成当前页、{N} 换成总页数 */
+static void FmtField(const wchar_t *src, wchar_t *out, int cap, int page, int total)
+{
+    int o = 0;
+    for (int i = 0; src[i] && o < cap - 12; i++)
+    {
+        if (src[i] == L'{' && (src[i + 1] == L'P' || src[i + 1] == L'p' ||
+                               src[i + 1] == L'N' || src[i + 1] == L'n') && src[i + 2] == L'}')
+        {
+            wchar_t t[16];
+            wsprintfW(t, L"%d", (src[i + 1] == L'P' || src[i + 1] == L'p') ? page : total);
+            for (int k = 0; t[k] && o < cap - 2; k++) out[o++] = t[k];
+            i += 2;
+        }
+        else out[o++] = src[i];
+    }
+    out[o] = 0;
+}
+
 /* ---------- 页面绘制 ---------- */
 
 static void DrawPageTo(HDC dest, int pi, RECT pr)
@@ -304,6 +452,28 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
             int b = ln->e < re ? ln->e : re;
             if (b <= a) continue;
 
+            if (rn->kind == 1)
+            {
+                IWICBitmapSource *src = ImgGet(rn);
+                int ix = ln->x0 + LayoutRangeW(p, ln->s, a);
+                int iy = ln->y + ln->base - rn->imgH;
+
+                if (src)
+                {
+                    int sw = rn->imgW, sh = rn->imgH;
+                    for (int k = 0; k < g_imgn; k++)
+                        if (g_img[k].run == rn) { sw = g_img[k].w; sh = g_img[k].h; break; }
+                    ImgBlit(d, ix, iy, rn->imgW, rn->imgH, src, sw, sh);
+                }
+                else
+                {
+                    FillBox(d, ix, iy, rn->imgW, rn->imgH, RGB(238, 238, 238));
+                    DrawLabel(d, g_fontSmall, RGB(150, 150, 150), L"图片读不出",
+                              ix, iy, rn->imgW, rn->imgH, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+                continue;
+            }
+
             int h = 0, asc = 0;
             HFONT f = LayoutFont(rn->size, rn->bold, &h, &asc);
             int x = ln->x0 + LayoutRangeW(p, ln->s, a);
@@ -318,6 +488,34 @@ static void DrawPageTo(HDC dest, int pi, RECT pr)
             if (rn->under)
                 FillBox(d, x, y + asc + 2, wpx, 1, RGB(26, 26, 26));
         }
+    }
+
+    /* 页眉页脚：每页都画，字段按本页替换 */
+    if (g_doc.header[0] || g_doc.footer[0])
+    {
+        int hh = 0, aa = 0;
+        HFONT hf = LayoutFont(9, 0, &hh, &aa);
+        HGDIOBJ of = SelectObject(d, hf);
+        SetTextColor(d, RGB(112, 112, 112));
+
+        if (g_doc.header[0])
+        {
+            wchar_t hb[300];
+            FmtField(g_doc.header, hb, 300, pi + 1, g_lay.n);
+            RECT hr = { MARGIN, MARGIN / 2 - hh / 2, PAGE_W - MARGIN, MARGIN / 2 + hh };
+            DrawTextW(d, hb, -1, &hr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            FillBox(d, MARGIN, MARGIN / 2 + hh + 4, CONTENT_W, 1, RGB(200, 201, 205));
+        }
+        if (g_doc.footer[0])
+        {
+            wchar_t fb[300];
+            FmtField(g_doc.footer, fb, 300, pi + 1, g_lay.n);
+            int fy = PAGE_H - MARGIN / 2 - hh + 4;
+            FillBox(d, MARGIN, fy - 6, CONTENT_W, 1, RGB(200, 201, 205));
+            RECT fr = { MARGIN, fy, PAGE_W - MARGIN, fy + hh + 4 };
+            DrawTextW(d, fb, -1, &fr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+        SelectObject(d, of);
     }
 
     SetStretchBltMode(dest, HALFTONE);
@@ -410,6 +608,16 @@ static void LayoutRibbon(void)
 
     x = 12;
     start = x;
+    AddItem(&x, TAB_INS, 74, L"图片",   ID_IMG);
+    AddGroup(start, x - 6, L"插图", TAB_INS);
+
+    start = x + 6;
+    AddItem(&x, TAB_INS, 74, L"页眉",   ID_HDR);
+    AddItem(&x, TAB_INS, 74, L"页脚",   ID_FTR);
+    AddGroup(start, x - 6, L"页眉页脚", TAB_INS);
+
+    x = 12;
+    start = x;
     AddItem(&x, TAB_VIEW, 66, L"放大",   ID_ZOOM_IN);
     AddItem(&x, TAB_VIEW, 66, L"缩小",   ID_ZOOM_OUT);
     AddItem(&x, TAB_VIEW, 66, L"100%",   ID_ZOOM_100);
@@ -420,7 +628,7 @@ static void LayoutRibbon(void)
     AddGroup(start, x - 6, L"帮助", TAB_VIEW);
 
     int tx = 12;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < TAB_COUNT; i++)
     {
         g_tabRects[i].left = tx;
         g_tabRects[i].top = 0;
@@ -436,7 +644,7 @@ static void PaintRibbon(HDC dc, int width)
     FillBox(dc, 0, TAB_H, width, RIBBON_H, RGB(255, 255, 255));
     FillBox(dc, 0, TOP_H - 1, width, 1, RGB(214, 214, 214));
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < TAB_COUNT; i++)
     {
         BOOL active = (i == g_activeTab);
         COLORREF fg = (active || i == g_hoverTab) ? RGB(31, 79, 168) : RGB(64, 64, 64);
@@ -588,6 +796,7 @@ static void SetTitle(void)
 
 static void DoNew(void)
 {
+    ImgCacheClear();
     QDocClear(&g_doc);
     while (g_nundo > 0) { QDoc *d = g_undo[--g_nundo]; QDocFree(d); free(d); }
     g_file[0] = 0;
@@ -831,6 +1040,7 @@ static BOOL LoadAny(const wchar_t *path)
 
     if (ok)
     {
+        ImgCacheClear();
         lstrcpynW(g_file, path, MAX_PATH);
         SetTitle();
         QDocSyncCaretFmt(&g_doc);
@@ -883,6 +1093,7 @@ static void AfterEdit(void)
 {
     /* 这里不做 QDocSyncCaretFmt：否则每插一个字就把输入态刷回光标处字体，
        会变成"加粗之后接着打字只有第一个字是粗的"。 */
+    if (g_imgn > 0) ImgCacheClear();   /* run 指针可能失效，缓存整体作废 */
     Relayout();
     ScrollToCaret();
     InvalidateRect(g_main, NULL, FALSE);
@@ -1117,6 +1328,160 @@ static void ApplyCharSel(int what, int val)
     QDocSetCharAttr(&g_doc, g_doc.pos, g_doc.pos, what, val);
 }
 
+/* ---------- 单行输入框（页眉/页脚） ---------- */
+
+static wchar_t g_pv[256];
+static int     g_pOk = 0;
+static HWND    g_pEdit = NULL;
+
+static LRESULT CALLBACK PromptProc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m)
+    {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK)
+        {
+            GetWindowTextW(g_pEdit, g_pv, 255);
+            g_pOk = 1;
+            DestroyWindow(h);
+            return 0;
+        }
+        if (LOWORD(wp) == IDCANCEL) { DestroyWindow(h); return 0; }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+static BOOL PromptText(const wchar_t *title, const wchar_t *label,
+                       const wchar_t *initv, wchar_t *out, int cap)
+{
+    static int reg = 0;
+    if (!reg)
+    {
+        WNDCLASSEXW wc;
+        ZeroMemory(&wc, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = PromptProc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.lpszClassName = L"QPromptBox";
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        RegisterClassExW(&wc);
+        reg = 1;
+    }
+
+    RECT orc;
+    GetWindowRect(g_main, &orc);
+    int W = 470, H = 176;
+    int x = (orc.left + orc.right - W) / 2;
+    int y = (orc.top + orc.bottom - H) / 2;
+
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"QPromptBox", title,
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, W, H,
+                               g_main, NULL, GetModuleHandleW(NULL), NULL);
+    if (!dlg) return FALSE;
+
+    HFONT ui = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    HWND lab = CreateWindowExW(0, L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_LEFT,
+                               16, 14, W - 32, 20, dlg, NULL, NULL, NULL);
+    g_pEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initv,
+                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                              16, 40, W - 32, 26, dlg, (HMENU)100, NULL, NULL);
+    HWND bok = CreateWindowExW(0, L"BUTTON", L"确定",
+                               WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                               W - 196, 92, 84, 28, dlg, (HMENU)IDOK, NULL, NULL);
+    HWND bca = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE,
+                               W - 106, 92, 84, 28, dlg, (HMENU)IDCANCEL, NULL, NULL);
+
+    SendMessageW(lab, WM_SETFONT, (WPARAM)ui, TRUE);
+    SendMessageW(g_pEdit, WM_SETFONT, (WPARAM)ui, TRUE);
+    SendMessageW(bok, WM_SETFONT, (WPARAM)ui, TRUE);
+    SendMessageW(bca, WM_SETFONT, (WPARAM)ui, TRUE);
+
+    g_pOk = 0;
+    EnableWindow(g_main, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetFocus(g_pEdit);
+    SendMessageW(g_pEdit, EM_SETSEL, 0, -1);
+
+    MSG msg;
+    while (IsWindow(dlg) && GetMessageW(&msg, NULL, 0, 0) > 0)
+    {
+        if (!IsDialogMessageW(dlg, &msg))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    EnableWindow(g_main, TRUE);
+    SetForegroundWindow(g_main);
+
+    if (!g_pOk) return FALSE;
+    lstrcpynW(out, g_pv, cap);
+    return TRUE;
+}
+
+/* ---------- 插图 ---------- */
+
+static void DoInsertImage(void)
+{
+    wchar_t path[MAX_PATH] = L"";
+    const wchar_t *filter = L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif\0"
+                            L"所有文件 (*.*)\0*.*\0";
+    if (!PickPath(FALSE, filter, L"png", path)) return;
+
+    int w = 0, h = 0;
+    if (!QDocImgProbe(path, &w, &h))
+    {
+        MessageBoxW(g_main, L"读不出这张图的尺寸，目前只支持 PNG / JPEG / BMP / GIF。",
+                    APP_NAME, MB_ICONWARNING);
+        return;
+    }
+
+    double s = 1.0;
+    if (w > CONTENT_W) s = (double)CONTENT_W / w;
+    if (h * s > CONTENT_H / 2) s = (double)(CONTENT_H / 2) / h;
+    int nw = (int)(w * s), nh = (int)(h * s);
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+
+    UndoPush();
+    if (!QDocInsertImage(&g_doc, path, nw, nh))
+    {
+        MessageBoxW(g_main, L"这张图读进内存失败。", APP_NAME, MB_ICONERROR);
+        return;
+    }
+    ImgCacheClear();
+    AfterEdit();
+}
+
+static void DoHeader(void)
+{
+    wchar_t buf[256];
+    lstrcpynW(buf, g_doc.header, 256);
+    if (!PromptText(L"页眉", L"页眉文字（{P} 当前页，{N} 总页数，清空即取消页眉）",
+                    buf, buf, 256)) return;
+    UndoPush();
+    lstrcpynW(g_doc.header, buf, 256);
+    AfterEdit();
+}
+
+static void DoFooter(void)
+{
+    wchar_t buf[256];
+    lstrcpynW(buf, g_doc.footer, 256);
+    if (!PromptText(L"页脚", L"页脚文字（{P} 当前页，{N} 总页数，清空即取消页脚）",
+                    buf, buf, 256)) return;
+    UndoPush();
+    lstrcpynW(g_doc.footer, buf, 256);
+    AfterEdit();
+}
+
 static void DoItem(int id)
 {
     {
@@ -1166,6 +1531,9 @@ static void DoItem(int id)
         case ID_ZOOM_IN:  g_zoomUI *= 1.15; if (g_zoomUI > 2.5) g_zoomUI = 2.5; Relayout(); InvalidateRect(g_main, NULL, FALSE); break;
         case ID_ZOOM_OUT: g_zoomUI /= 1.15; if (g_zoomUI < 0.3) g_zoomUI = 0.3; Relayout(); InvalidateRect(g_main, NULL, FALSE); break;
         case ID_ZOOM_100: g_zoomUI = 1.0; Relayout(); InvalidateRect(g_main, NULL, FALSE); break;
+        case ID_IMG:      DoInsertImage(); break;
+        case ID_HDR:      DoHeader(); break;
+        case ID_FTR:      DoFooter(); break;
         case ID_ABOUT:
         {
             wchar_t about[640];
@@ -1196,7 +1564,7 @@ static void HitItem(int x, int y)
 static int HitTab(int x, int y)
 {
     if (y < 0 || y >= TAB_H) return -1;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < TAB_COUNT; i++)
         if (x >= g_tabRects[i].left && x < g_tabRects[i].right) return i;
     return -1;
 }
@@ -1479,6 +1847,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     (void)prev;
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                     &IID_IWICImagingFactory, (void **)&g_wic);
 
     typedef BOOL (WINAPI *SetCtxFn)(HANDLE);
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
