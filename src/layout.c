@@ -77,6 +77,7 @@ static int RangeW(const QPara *p, int from, int to)
         if (s >= to) break;
         int a = from > s ? from : s;
         int b = to < e ? to : e;
+        if (r->kind == 1) { total += r->imgW * (b - a); continue; }
         for (int k = a; k < b; k++) total += CharW(r->size, r->bold, r->text[k - s]);
     }
     return total;
@@ -187,9 +188,18 @@ static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
             for (int k = 0; k < rn->len; k++)
             {
                 ch[n] = rn->text[k];
-                cw[n] = CharW(rn->size, rn->bold, rn->text[k]);
-                ch2[n] = hh;
-                ca[n] = aa;
+                if (rn->kind == 1)
+                {
+                    cw[n] = rn->imgW;
+                    ch2[n] = rn->imgH;
+                    ca[n] = rn->imgH;
+                }
+                else
+                {
+                    cw[n] = CharW(rn->size, rn->bold, rn->text[k]);
+                    ch2[n] = hh;
+                    ca[n] = aa;
+                }
                 n++;
             }
         }
