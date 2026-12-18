@@ -21,9 +21,23 @@ static void RunEnsure(QPara *p, int need)
 {
     if (need > p->caprun)
     {
+        int old = p->caprun;
         p->caprun = need * 2 + 4;
         p->runs = (QRun *)realloc(p->runs, (size_t)p->caprun * sizeof(QRun));
+        /* 新扩出来的 run 必须清零：否则 kind / img 是野值，释放时会崩 */
+        memset(&p->runs[old], 0, (size_t)(p->caprun - old) * sizeof(QRun));
     }
+}
+
+static void RunInitEmpty(QRun *r, int size, int bold, int under)
+{
+    memset(r, 0, sizeof(*r));
+    r->text = WDupN(L"", 0);
+    r->len = 0;
+    r->cap = 1;
+    r->size = size;
+    r->bold = bold;
+    r->under = under;
 }
 
 static void ParaInit(QPara *p, int size)
@@ -32,19 +46,26 @@ static void ParaInit(QPara *p, int size)
     p->align = 0; p->line = 0; p->indent = 0;
     RunEnsure(p, 1);
     p->nrun = 1;
-    p->runs[0].text = WDupN(L"", 0);
-    p->runs[0].len = 0;
-    p->runs[0].cap = 1;
-    p->runs[0].size = size;
-    p->runs[0].bold = 0;
-    p->runs[0].under = 0;
+    RunInitEmpty(&p->runs[0], size, 0, 0);
 }
 
 static void ParaFree(QPara *p)
 {
-    for (int i = 0; i < p->nrun; i++) free(p->runs[i].text);
+    for (int i = 0; i < p->nrun; i++)
+    {
+        free(p->runs[i].text);
+        free(p->runs[i].img);
+    }
     free(p->runs);
     memset(p, 0, sizeof(*p));
+}
+
+static unsigned char *BytesDup(const unsigned char *b, int n)
+{
+    if (!b || n <= 0) return NULL;
+    unsigned char *p = (unsigned char *)malloc((size_t)n);
+    memcpy(p, b, (size_t)n);
+    return p;
 }
 
 static void ParaAppendTail(QPara *dst, QPara *src, int from)
@@ -60,12 +81,11 @@ static void ParaAppendTail(QPara *dst, QPara *src, int from)
     {
         RunEnsure(dst, dst->nrun + 1);
         QRun *d = &dst->runs[dst->nrun++];
+        *d = src->runs[i];
         d->text = WDupN(src->runs[i].text, src->runs[i].len);
         d->len = src->runs[i].len;
         d->cap = d->len + 1;
-        d->size = src->runs[i].size;
-        d->bold = src->runs[i].bold;
-        d->under = src->runs[i].under;
+        d->img = BytesDup(src->runs[i].img, src->runs[i].imglen);
     }
 }
 
@@ -78,12 +98,7 @@ static void ParaRecalcLen(QPara *p)
     {
         RunEnsure(p, 1);
         p->nrun = 1;
-        p->runs[0].text = WDupN(L"", 0);
-        p->runs[0].len = 0;
-        p->runs[0].cap = 1;
-        p->runs[0].size = 12;
-        p->runs[0].bold = 0;
-        p->runs[0].under = 0;
+        RunInitEmpty(&p->runs[0], 12, 0, 0);
     }
 }
 
@@ -136,7 +151,8 @@ static void RunMerge(QPara *p)
     for (int i = 0; i + 1 < p->nrun; )
     {
         QRun *a = &p->runs[i], *b = &p->runs[i + 1];
-        if (a->size == b->size && a->bold == b->bold && a->under == b->under)
+        if (a->kind == 0 && b->kind == 0 &&
+            a->size == b->size && a->bold == b->bold && a->under == b->under)
         {
             int nl = a->len + b->len;
             a->text = (wchar_t *)realloc(a->text, (size_t)(nl + 1) * sizeof(wchar_t));
@@ -170,7 +186,7 @@ static void ParaDeleteRange(QPara *p, int from, int to)
     }
     if (i0 >= 0)
     {
-        for (int i = i0; i <= i1; i++) free(p->runs[i].text);
+        for (int i = i0; i <= i1; i++) { free(p->runs[i].text); free(p->runs[i].img); }
         memmove(&p->runs[i0], &p->runs[i1 + 1], (size_t)(p->nrun - i1 - 1) * sizeof(QRun));
         p->nrun -= (i1 - i0 + 1);
     }
@@ -183,12 +199,35 @@ static void ParaInsertRun(QPara *p, int idx, const wchar_t *s, int n, int size, 
     RunEnsure(p, p->nrun + 1);
     memmove(&p->runs[idx + 1], &p->runs[idx], (size_t)(p->nrun - idx) * sizeof(QRun));
     QRun *r = &p->runs[idx];
+    memset(r, 0, sizeof(*r));
     r->text = WDupN(s, n);
     r->len = n;
     r->cap = n + 1;
     r->size = size;
     r->bold = bold;
     r->under = under;
+    p->nrun++;
+    ParaRecalcLen(p);
+}
+
+/* 插入一个图片 run（占一个字符位） */
+static void ParaInsertImage(QPara *p, int idx, const unsigned char *bytes, int n,
+                            int w, int h, int size)
+{
+    RunEnsure(p, p->nrun + 1);
+    memmove(&p->runs[idx + 1], &p->runs[idx], (size_t)(p->nrun - idx) * sizeof(QRun));
+    QRun *r = &p->runs[idx];
+    wchar_t ch = QIMG_CH;
+    memset(r, 0, sizeof(*r));
+    r->text = WDupN(&ch, 1);
+    r->len = 1;
+    r->cap = 2;
+    r->size = size;
+    r->kind = 1;
+    r->img = BytesDup(bytes, n);
+    r->imglen = n;
+    r->imgW = w;
+    r->imgH = h;
     p->nrun++;
     ParaRecalcLen(p);
 }
@@ -240,11 +279,14 @@ QDoc *QDocClone(const QDoc *d)
             dst->runs[j] = d->paras[i].runs[j];
             dst->runs[j].text = WDupN(d->paras[i].runs[j].text, d->paras[i].runs[j].len);
             dst->runs[j].cap = dst->runs[j].len + 1;
+            dst->runs[j].img = BytesDup(d->paras[i].runs[j].img, d->paras[i].runs[j].imglen);
         }
         dst->len = d->paras[i].len;
     }
     c->pos = d->pos; c->anchor = d->anchor;
     c->curSize = d->curSize; c->curBold = d->curBold; c->curUnder = d->curUnder;
+    memcpy(c->header, d->header, sizeof(c->header));
+    memcpy(c->footer, d->footer, sizeof(c->footer));
     return c;
 }
 
@@ -378,12 +420,7 @@ void QDocSplitPara(QDoc *d)
     np->indent = pa->indent;
     RunEnsure(np, 1);
     np->nrun = 1;
-    np->runs[0].text = WDupN(L"", 0);
-    np->runs[0].len = 0;
-    np->runs[0].cap = 1;
-    np->runs[0].size = d->curSize;
-    np->runs[0].bold = d->curBold;
-    np->runs[0].under = d->curUnder;
+    RunInitEmpty(&np->runs[0], d->curSize, d->curBold, d->curUnder);
 
     RunSplit(pa, o);
     int idx = RunIndexAt(pa, o);
@@ -495,6 +532,108 @@ void QDocSyncCaretFmt(QDoc *d)
     }
 }
 
+/* ---------- 图片 ---------- */
+
+static int ReadAll(const wchar_t *path, unsigned char **out, int *outLen)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD size = GetFileSize(h, NULL), got = 0;
+    if (size == 0 || size > 24u * 1024u * 1024u) { CloseHandle(h); return 0; }
+    unsigned char *b = (unsigned char *)malloc(size);
+    ReadFile(h, b, size, &got, NULL);
+    CloseHandle(h);
+    if (got != size) { free(b); return 0; }
+    *out = b;
+    *outLen = (int)got;
+    return 1;
+}
+
+static unsigned Be32(const unsigned char *p)
+{
+    return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3];
+}
+
+/* 只读文件头，够插入时定尺寸用 */
+static int ProbeBytes(const unsigned char *b, int n, int *w, int *h)
+{
+    if (n < 26) return 0;
+
+    /* PNG */
+    if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G')
+    {
+        *w = (int)Be32(b + 16);
+        *h = (int)Be32(b + 20);
+        return (*w > 0 && *h > 0);
+    }
+    /* GIF */
+    if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F')
+    {
+        *w = b[6] | (b[7] << 8);
+        *h = b[8] | (b[9] << 8);
+        return (*w > 0 && *h > 0);
+    }
+    /* BMP */
+    if (b[0] == 'B' && b[1] == 'M')
+    {
+        *w = b[18] | (b[19] << 8) | (b[20] << 16) | (b[21] << 24);
+        *h = b[22] | (b[23] << 8) | (b[24] << 16) | (b[25] << 24);
+        if (*h < 0) *h = -*h;
+        return (*w > 0 && *h > 0);
+    }
+    /* JPEG：扫 SOF 段 */
+    if (b[0] == 0xFF && b[1] == 0xD8)
+    {
+        int i = 2;
+        while (i + 9 < n)
+        {
+            if (b[i] != 0xFF) { i++; continue; }
+            unsigned char m = b[i + 1];
+            if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue; }
+            int seg = (b[i + 2] << 8) | b[i + 3];
+            if (seg < 2) return 0;
+            if ((m >= 0xC0 && m <= 0xC3) || (m >= 0xC5 && m <= 0xC7) ||
+                (m >= 0xC9 && m <= 0xCB) || (m >= 0xCD && m <= 0xCF))
+            {
+                *h = (b[i + 5] << 8) | b[i + 6];
+                *w = (b[i + 7] << 8) | b[i + 8];
+                return (*w > 0 && *h > 0);
+            }
+            i += 2 + seg;
+        }
+    }
+    return 0;
+}
+
+int QDocImgProbe(const wchar_t *path, int *w, int *h)
+{
+    unsigned char *b = NULL;
+    int n = 0;
+    if (!ReadAll(path, &b, &n)) return 0;
+    int ok = ProbeBytes(b, n, w, h);
+    free(b);
+    return ok;
+}
+
+int QDocInsertImage(QDoc *d, const wchar_t *path, int w, int h)
+{
+    unsigned char *b = NULL;
+    int n = 0;
+    if (!ReadAll(path, &b, &n)) return 0;
+    if (w <= 0 || h <= 0) { free(b); return 0; }
+
+    QDocDeleteSel(d);
+    int p, o;
+    QDocLocate(d, d->pos, &p, &o);
+    QPara *pa = &d->paras[p];
+    RunSplit(pa, o);
+    int idx = RunIndexAt(pa, o);
+    ParaInsertImage(pa, idx, b, n, w, h, d->curSize);
+    free(b);
+    d->pos = d->anchor = QDocOffset(d, p, o + 1);
+    return 1;
+}
+
 /* ---------- QROF ---------- */
 
 static void BufPut(char **buf, int *len, int *cap, const char *s, int n)
@@ -519,14 +658,86 @@ static void PutUtf8(char **buf, int *len, int *cap, const wchar_t *s, int n)
     free(tmp);
 }
 
+static void PutEscaped(char **buf, int *len, int *cap, const wchar_t *s)
+{
+    for (int i = 0; s[i]; i++)
+    {
+        if (s[i] == L'\\') BufPut(buf, len, cap, "\\\\", 2);
+        else PutUtf8(buf, len, cap, &s[i], 1);
+    }
+    BufPut(buf, len, cap, "\r\n", 2);
+}
+
+static const char B64TAB[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static void PutBase64Chunks(char **buf, int *len, int *cap, const unsigned char *b, int n)
+{
+    char out[96];
+    int col = 0, open = 0;
+    for (int i = 0; i < n; i += 3)
+    {
+        unsigned v = (unsigned)b[i] << 16;
+        if (i + 1 < n) v |= (unsigned)b[i + 1] << 8;
+        if (i + 2 < n) v |= b[i + 2];
+
+        if (!open) { out[0] = 'D'; out[1] = ' '; col = 2; open = 1; }
+        out[col++] = B64TAB[(v >> 18) & 63];
+        out[col++] = B64TAB[(v >> 12) & 63];
+        out[col++] = (i + 1 < n) ? B64TAB[(v >> 6) & 63] : '=';
+        out[col++] = (i + 2 < n) ? B64TAB[v & 63] : '=';
+
+        if (col >= 78)
+        {
+            out[col++] = '\r'; out[col++] = '\n';
+            BufPut(buf, len, cap, out, col);
+            col = 0; open = 0;
+        }
+    }
+    if (open) { out[col++] = '\r'; out[col++] = '\n'; BufPut(buf, len, cap, out, col); }
+}
+
+static int B64Val(wchar_t c)
+{
+    if (c >= L'A' && c <= L'Z') return (int)(c - L'A');
+    if (c >= L'a' && c <= L'z') return (int)(c - L'a') + 26;
+    if (c >= L'0' && c <= L'9') return (int)(c - L'0') + 52;
+    if (c == L'+') return 62;
+    if (c == L'/') return 63;
+    return -1;
+}
+
+/* 把若干行拼起来的 base64 解码，返回 malloc 的字节 */
+static unsigned char *B64Decode(const wchar_t *s, int n, int *outLen)
+{
+    unsigned char *out = (unsigned char *)malloc((size_t)(n / 4 * 3 + 8));
+    int o = 0, acc = 0, bits = 0;
+    for (int i = 0; i < n; i++)
+    {
+        int v = B64Val(s[i]);
+        if (v < 0) continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            out[o++] = (unsigned char)((acc >> bits) & 0xFF);
+        }
+    }
+    *outLen = o;
+    return out;
+}
+
 int QrofSave(const QDoc *d, const wchar_t *path)
 {
     char *buf = NULL;
     int len = 0, cap = 0;
     char line[256];
 
-    const char *head = "QROF 1\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n\r\n";
+    const char *head = "QROF 2\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n\r\n";
     BufPut(&buf, &len, &cap, head, (int)strlen(head));
+
+    if (d->header[0]) { BufPut(&buf, &len, &cap, "HDR ", 4); PutEscaped(&buf, &len, &cap, d->header); }
+    if (d->footer[0]) { BufPut(&buf, &len, &cap, "FTR ", 4); PutEscaped(&buf, &len, &cap, d->footer); }
 
     for (int i = 0; i < d->npar; i++)
     {
@@ -537,6 +748,16 @@ int QrofSave(const QDoc *d, const wchar_t *path)
         for (int j = 0; j < p->nrun; j++)
         {
             const QRun *r = &p->runs[j];
+
+            if (r->kind == 1)
+            {
+                sprintf(line, "R img=1 w=%d h=%d\r\n", r->imgW, r->imgH);
+                BufPut(&buf, &len, &cap, line, (int)strlen(line));
+                if (r->img && r->imglen > 0) PutBase64Chunks(&buf, &len, &cap, r->img, r->imglen);
+                BufPut(&buf, &len, &cap, "E\r\n", 3);
+                continue;
+            }
+
             sprintf(line, "R b=%d u=%d size=%d\r\n", r->bold, r->under, r->size);
             BufPut(&buf, &len, &cap, line, (int)strlen(line));
             BufPut(&buf, &len, &cap, "T ", 2);
@@ -597,6 +818,10 @@ int QrofLoad(QDoc *d, const wchar_t *path)
 
     int curSize = 12, curBold = 0, curUnder = 0;
     int newPara = 0;
+    int curImg = 0, imgW = 0, imgH = 0;
+
+    wchar_t *b64 = NULL;         /* 当前图片的 base64 累积 */
+    int b64len = 0, b64cap = 0;
 
     while (*p)
     {
@@ -628,12 +853,70 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 pa->indent = ParseInt(p, L"indent=", 0);
                 newPara = 1;
             }
+            else if (p[0] == L'H' && p[1] == L'D' && p[2] == L'R' && p[3] == L' ')
+            {
+                wchar_t *t = p + 4;
+                int tn = n - 4, k = 0;
+                for (int i = 0; i < tn && k < 255; i++)
+                {
+                    if (t[i] == L'\\' && i + 1 < tn && t[i + 1] == L'\\') { d->header[k++] = L'\\'; i++; }
+                    else d->header[k++] = t[i];
+                }
+                d->header[k] = 0;
+            }
+            else if (p[0] == L'F' && p[1] == L'T' && p[2] == L'R' && p[3] == L' ')
+            {
+                wchar_t *t = p + 4;
+                int tn = n - 4, k = 0;
+                for (int i = 0; i < tn && k < 255; i++)
+                {
+                    if (t[i] == L'\\' && i + 1 < tn && t[i + 1] == L'\\') { d->footer[k++] = L'\\'; i++; }
+                    else d->footer[k++] = t[i];
+                }
+                d->footer[k] = 0;
+            }
             else if (p[0] == L'R' && p[1] == L' ')
             {
-                curBold = ParseInt(p, L"b=", 0);
-                curUnder = ParseInt(p, L"u=", 0);
-                curSize = ParseInt(p, L"size=", 12);
-                if (curSize < 6 || curSize > 72) curSize = 12;
+                if (wcsstr(p, L"img=1"))
+                {
+                    curImg = 1;
+                    imgW = ParseInt(p, L"w=", 0);
+                    imgH = ParseInt(p, L"h=", 0);
+                    b64len = 0;
+                }
+                else
+                {
+                    curImg = 0;
+                    curBold = ParseInt(p, L"b=", 0);
+                    curUnder = ParseInt(p, L"u=", 0);
+                    curSize = ParseInt(p, L"size=", 12);
+                    if (curSize < 6 || curSize > 72) curSize = 12;
+                }
+            }
+            else if (curImg && p[0] == L'D' && p[1] == L' ')
+            {
+                int add = n - 2;
+                if (b64len + add + 1 > b64cap)
+                {
+                    b64cap = (b64len + add) * 2 + 256;
+                    b64 = (wchar_t *)realloc(b64, (size_t)b64cap * sizeof(wchar_t));
+                }
+                memcpy(b64 + b64len, p + 2, (size_t)add * sizeof(wchar_t));
+                b64len += add;
+            }
+            else if (curImg && p[0] == L'E' && n == 1)
+            {
+                int blen = 0;
+                unsigned char *bytes = B64Decode(b64 ? b64 : L"", b64len, &blen);
+                if (bytes && blen > 0 && imgW > 0 && imgH > 0)
+                {
+                    QPara *pa = &d->paras[d->npar - 1];
+                    if (pa->nrun == 1 && pa->runs[0].len == 0) { free(pa->runs[0].text); pa->nrun = 0; }
+                    ParaInsertImage(pa, pa->nrun, bytes, blen, imgW, imgH, curSize);
+                }
+                free(bytes);
+                curImg = 0;
+                b64len = 0;
             }
             else if (p[0] == L'T' && p[1] == L' ')
             {
@@ -657,6 +940,8 @@ int QrofLoad(QDoc *d, const wchar_t *path)
         p = nl;
     }
 
+    free(b64);
+
     for (int i = 0; i < d->npar; i++) if (d->paras[i].nrun == 0) ParaRecalcLen(&d->paras[i]);
     d->pos = d->anchor = 0;
     QDocSyncCaretFmt(d);
@@ -676,6 +961,7 @@ int TxtSave(const QDoc *d, const wchar_t *path)
         for (int j = 0; j < p->nrun; j++)
         {
             const QRun *r = &p->runs[j];
+            if (r->kind != 0) continue;          /* 图片不进纯文本 */
             if (r->len <= 0) continue;
             int bytes = WideCharToMultiByte(CP_UTF8, 0, r->text, r->len, NULL, 0, NULL, NULL);
             char *u8 = (char *)malloc((size_t)bytes + 1);
