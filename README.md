@@ -6,6 +6,19 @@
 
 ## 当前状态
 
+**0.9.9 — HTML / JSON / TXT 三路接通，TXT 五种编码自由进出（Windows / Linux 同一版号）**
+
+上一版说「除 emf/wmf/svg 之外都搞上」，这一版先把最容易撞见的三样落地。
+
+- `.html` 双向：写侧吐完整 HTML5，CSS 内嵌（794px 纸页、`@page` 观感、`td/th` 边框、`ul/ol`、`blockquote`、`.qhdr/.qftr` 页眉页脚），run 级落 `font-size` / `font-weight` / `text-decoration`，表格按 `cspan/crspan` 出 `colspan/rowspan`、首行有表头时出 `<th>`，图片按 base64 内嵌成 `data:image/...` 单文件自足。读侧是手写标签扫描器（引号感知，跳过注释 / `<! >` / `<? >`，`head/script/style` 整段丢弃），题目、段落、列表、引用、代码块、表格、`b/strong/u/ins/i/em/span(style)`、`img` 都认，实体支持 `&amp &lt &gt &quot &nbsp &mdash &ndash &hellip &ldquo &rdquo &middot` 与 `&#NNN` / `&#xHH`；`style` 里认对齐、字号、粗体、下划线、首行缩进。
+- `.html` 里的图片：`data:` URI 解 base64 落临时文件再进模型；相对路径按 HTML 所在目录拼；`http(s)` 一律跳过，不联网。
+- `.json` 双向（走表格视图）：首行非空且不重名就出对象数组 `[{...}]`，否则退化二维数组 `[[...]]`；读侧自写递归下降解析器，数组套对象（列名取 key 并集、首次出现顺序、首行当表头）、数组套数组、单层对象（键值两列）、单值都吃，`\uXXXX` 含代理对合并，数字手写转 double 不吃 locale。
+- `.txt` 五编码：导出可选 UTF-8 与 GBK（对话框两项），落盘另有 UTF-8 BOM / UTF-16LE / UTF-16BE 三条通道备用；导入先探 BOM（UTF-16LE/BE），无 BOM 走 UTF-8 严格校验，校验不过按 CP_936 解——WPS / 记事本存的中文 txt 直接开。表格格按 `\t` 拼行。
+- Windows：`DoOpen` 过滤器补 HTML / JSON / 纯文本，保存过滤器补 HTML / 纯文本，`PickPath` 现在记住用户选的过滤器序号（TXT 的 UTF-8/GBK 靠它区分）。
+- Linux：`DoOpenPath` / `DoSavePath` 接 `.html` / `.htm` / `.json` / `.txt`，`QrefIsPath` 认 `.json`。
+- 已知限制：HTML 只吃上面那套子集，不跑 CSS 布局、不联网取图；JSON 只做「表格 ↔ JSON」，不当通用 JSON 编辑器；TXT 一行一段，没有格式。
+- 体积：Windows exe 1,478,563 B、Setup 2,161,868 B、portable 1,147,738 B；Linux 二进制 424,864 B、tar.gz 807,274 B、deb 663,126 B。
+
 **0.9.8 — RTF 能读能写、PDF 能导进来改字、Office 三件套各有自己的图标（Windows / Linux 同一版号）**
 
 四件事，一件没省。

@@ -31,9 +31,12 @@
 #include "csv.h"
 #include "rtf.h"
 #include "pdf.h"
+#include "html.h"
+#include "json.h"
+#include "txt.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.8"
+#define APP_VER  "0.9.9"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -636,11 +639,15 @@ static void DoOpenPath(const char *path)
     int isMd = ExtIs(path, ".md") || ExtIs(path, ".markdown");
     int isRtf = ExtIs(path, ".rtf");
     int isPdf = ExtIs(path, ".pdf");
+    int isHtml = ExtIs(path, ".html") || ExtIs(path, ".htm");
+    int isTxt = ExtIs(path, ".txt");
     int ok;
     if (isMd) ok = MdLoad(&nd, wp);
     else if (isDocx) ok = QDocxLoad(&nd, wp);
     else if (isRtf) ok = RtfLoad(&nd, wp);
     else if (isPdf) ok = PdfLoad(&nd, wp);
+    else if (isHtml) ok = HtmlLoad(&nd, wp);
+    else if (isTxt) ok = TxtLoad(&nd, wp);
     else ok = QrofLoad(&nd, wp);
     if (!ok)
     {
@@ -649,7 +656,9 @@ static void DoOpenPath(const char *path)
                   : (isDocx ? "DOCX 读不出来（只支持 .docx，老 .doc 不支持）"
                             : (isRtf ? "RTF 读不出来（试过新解析器和旧通道都不行）"
                                      : (isPdf ? "PDF 读不出来（可能是加密 PDF 或扫描件）"
-                                              : "打不开这个文件（只认 QROF 3 / QROF 4）"))));
+                                              : (isHtml ? "HTML 读不出来（文件可能是空的）"
+                                                        : (isTxt ? "文本读不出来（文件可能是空的）"
+                                                                 : "打不开这个文件（只认 QROF 3 / QROF 4）"))))));
         return;
     }
     if (g_pageTab == 1) SheetMode(0);
@@ -666,7 +675,9 @@ static void DoOpenPath(const char *path)
               : (isDocx ? "已导入 DOCX，保存时会存成 QROF"
                         : (isRtf ? "已打开 RTF，Ctrl+S 存回 .rtf"
                                  : (isPdf ? "已导入 PDF（重排成可编辑文字），保存时选格式"
-                                          : "已打开"))));
+                                          : (isHtml ? "已打开 HTML，Ctrl+S 存回 .html"
+                                                    : (isTxt ? "已打开纯文本，Ctrl+S 存回 .txt"
+                                                             : "已打开"))))));
 }
 
 static void DoSavePath(const char *path0)
@@ -688,6 +699,22 @@ static void DoSavePath(const char *path0)
         if (!RtfSave(&g_doc, wp)) { Say("RTF 写不进去，看看路径"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
         Say("已存回 RTF（.rtf）");
+        return;
+    }
+    if (ExtIs(path, ".html") || ExtIs(path, ".htm"))
+    {
+        U2W(path, wp, 1024);
+        if (!HtmlSave(&g_doc, wp)) { Say("HTML 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存成 HTML（图片与样式都在文件里）");
+        return;
+    }
+    if (ExtIs(path, ".txt"))
+    {
+        U2W(path, wp, 1024);
+        if (!TxtSaveEnc(&g_doc, wp, TXT_UTF8)) { Say("文本写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存成纯文本（UTF-8）");
         return;
     }
     if (ExtIs(path, ".docx"))
@@ -2349,13 +2376,32 @@ static int ExtIs(const char *path, const char *ext)
 static int QrefIsPath(const char *path)
 {
     return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") ||
-           ExtIs(path, ".csv") || ExtIs(path, ".tsv");
+           ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json");
 }
 
 static void QrefOpenPath(const char *path)
 {
     QRef tmp;
     QRefInit(&tmp);
+    if (ExtIs(path, ".json"))
+    {
+        wchar_t jw[1024];
+        U2W(path, jw, 1024);
+        if (!JsonLoadSheet(&tmp, jw))
+        {
+            QRefFree(&tmp);
+            Say("这个 JSON 读不出来（要数组：对象数组或二维数组）");
+            return;
+        }
+        if (g_sheetInit) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInit = 1;
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_shScroll = g_shScrollX = 0;
+        SheetMode(1);
+        Say("已打开 JSON（按 Ctrl+S 存回 JSON）");
+        return;
+    }
     if (ExtIs(path, ".csv") || ExtIs(path, ".tsv"))
     {
         if (!QCsvLoad(&tmp, path, QCsvSepFor(path)))
@@ -2409,6 +2455,16 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".json"))
+    {
+        wchar_t wp[1024];
+        U2W(path, wp, 1024);
+        if (!JsonSaveSheet(&g_sheet, wp)) { Say("JSON 写不进去，看看路径"); return; }
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_sheet.dirty = 0;
+        Say("已存回 JSON");
+        return;
+    }
     if (ExtIs(path, ".csv") || ExtIs(path, ".tsv"))
     {
         if (!QCsvSave(&g_sheet, path, QCsvSepFor(path), 1)) { Say("CSV 写不进去，看看文件是不是只读或被占用"); return; }

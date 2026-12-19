@@ -58,6 +58,9 @@ int   OOWriteAll(const char *path, const void *data, int len);
 #define OO_CSV  5
 #define OO_RTF  6
 #define OO_PDF  7
+#define OO_HTML 8
+#define OO_JSON 9
+#define OO_TXT  10
 
 #ifdef __cplusplus
 }

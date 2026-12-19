@@ -11,6 +11,9 @@
 #include "csv.h"
 #include "rtf.h"
 #include "pdf.h"
+#include "html.h"
+#include "json.h"
+#include "txt.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -60,6 +63,9 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".csv") || EndsI(path, L".tsv")) return OO_CSV;
     if (EndsI(path, L".rtf")) return OO_RTF;
     if (EndsI(path, L".pdf")) return OO_PDF;
+    if (EndsI(path, L".html") || EndsI(path, L".htm")) return OO_HTML;
+    if (EndsI(path, L".json")) return OO_JSON;
+    if (EndsI(path, L".txt")) return OO_TXT;
     return OO_NONE;
 }
 
@@ -170,7 +176,9 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
     if (k == OO_DOCX) return ExportDoc(d, path);
     if (k == OO_MD) return MdSave(d, path);
     if (k == OO_RTF) return RtfSave(d, path);
-    if (k == OO_XLSX || k == OO_CSV) return 0;   /* 文档模型写不了表格，交给调用方拦 */
+    if (k == OO_HTML) return HtmlSave(d, path);
+    if (k == OO_TXT) return TxtSaveEnc(d, path, TXT_UTF8);
+    if (k == OO_XLSX || k == OO_CSV || k == OO_JSON) return 0;   /* 文档模型写不了表格，交给调用方拦 */
     if (k == OO_PPTX || k == OO_PDF) return 0;
     return QrofSave((QDoc *)d, path) ? 1 : 0;
 }
@@ -180,7 +188,9 @@ int OFSheetSave(const QRef *s, const wchar_t *path)
     int k = OFKind(path);
     if (k == OO_XLSX) return ExportSheet(s, path);
     if (k == OO_CSV) return QCsvSave(s, path, QCsvSepFor(path), 1);
-    if (k == OO_DOCX || k == OO_PPTX || k == OO_MD || k == OO_RTF || k == OO_PDF) return 0;
+    if (k == OO_JSON) return JsonSaveSheet(s, path);
+    if (k == OO_DOCX || k == OO_PPTX || k == OO_MD || k == OO_RTF || k == OO_PDF ||
+        k == OO_HTML || k == OO_TXT) return 0;
     return QRefSave((QRef *)s, path) ? 1 : 0;
 }
 
@@ -188,6 +198,7 @@ int OFDeckSave(const QSl *d, const wchar_t *path)
 {
     int k = OFKind(path);
     if (k == OO_PPTX) return ExportDeck(d, path);
-    if (k == OO_DOCX || k == OO_XLSX || k == OO_RTF || k == OO_PDF) return 0;
+    if (k == OO_DOCX || k == OO_XLSX || k == OO_RTF || k == OO_PDF ||
+        k == OO_HTML || k == OO_JSON || k == OO_TXT) return 0;
     return QSlSave((QSl *)d, path) ? 1 : 0;
 }

@@ -29,9 +29,12 @@
 #include "csv.h"
 #include "rtf.h"
 #include "pdf.h"
+#include "html.h"
+#include "json.h"
+#include "txt.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.8"
+#define APP_VER    L"0.9.9"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2455,6 +2458,8 @@ static void PaintMain(void)
 
 /* ---------- 文件 ---------- */
 
+static int g_pickIdx = 1;
+
 static BOOL PickPath(BOOL save, const wchar_t *filter, const wchar_t *defExt, wchar_t *out)
 {
     OPENFILENAMEW ofn;
@@ -2466,7 +2471,11 @@ static BOOL PickPath(BOOL save, const wchar_t *filter, const wchar_t *defExt, wc
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = defExt;
     ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-    return save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+    {
+        BOOL ok = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+        g_pickIdx = ok ? (int)ofn.nFilterIndex : 1;
+        return ok;
+    }
 }
 
 static BOOL EndsWithI(const wchar_t *s, const wchar_t *suffix)
@@ -2653,10 +2662,14 @@ static void DoOpen(void)
                             L"PowerPoint (*.pptx)\0*.pptx\0"
                             L"Markdown (*.md)\0*.md;*.markdown\0"
                             L"CSV / TSV (*.csv;*.tsv)\0*.csv;*.tsv\0"
-                            L"RTF 文档 (*.rtf)\0*.rtf\0PDF 文档 (*.pdf)\0*.pdf\0所有文件 (*.*)\0*.*\0";
+                            L"RTF 文档 (*.rtf)\0*.rtf\0PDF 文档 (*.pdf)\0*.pdf\0"
+                            L"HTML 网页 (*.html;*.htm)\0*.html;*.htm\0"
+                            L"JSON 表格 (*.json)\0*.json\0"
+                            L"纯文本 (*.txt)\0*.txt\0"
+                            L"所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / MD / CSV / TSV / RTF / PDF 可以，老 .doc 和 .ppt 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt 还不支持。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -2679,7 +2692,10 @@ static void DoSave(void)
     lstrcpynW(path, g_file, MAX_PATH);
     if (!g_file[0])
     {
-        const wchar_t *filter = L"Word 文档 (*.docx)\0*.docx\0Quiddre 文档 (*.qrof)\0*.qrof\0RTF 文档 (*.rtf)\0*.rtf\0";
+        const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Word 文档 (*.docx)\0*.docx\0"
+                                L"RTF 文档 (*.rtf)\0*.rtf\0"
+                                L"HTML 网页 (*.html)\0*.html\0"
+                                L"纯文本 (*.txt)\0*.txt\0";
         if (!PickPath(TRUE, filter, L"qrof", path)) return;
     }
     if (!OFDocSave(&g_doc, path))
@@ -2709,8 +2725,9 @@ static void DoExportQrof(void)
 static void DoExportTxt(void)
 {
     wchar_t path[MAX_PATH] = L"未命名.txt";
-    if (!PickPath(TRUE, L"纯文本 (*.txt)\0*.txt\0", L"txt", path)) return;
-    if (!TxtSave(&g_doc, path)) MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
+    if (!PickPath(TRUE, L"纯文本 UTF-8 (*.txt)\0*.txt\0纯文本 GBK (*.txt)\0*.txt\0", L"txt", path)) return;
+    if (!TxtSaveEnc(&g_doc, path, g_pickIdx == 2 ? TXT_GBK : TXT_UTF8))
+        MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
 }
 
 /* ---------- RTF 桥 ---------- */
@@ -2934,6 +2951,21 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
+    if (EndsWithI(path, L".json"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!JsonLoadSheet(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        return TRUE;
+    }
+
     if (EndsWithI(path, L".csv") || EndsWithI(path, L".tsv"))
     {
         QRef tmp;
@@ -2989,6 +3021,8 @@ static BOOL LoadAny(const wchar_t *path)
         if (!ok) ok = ImportRtf(path);          /* 新解析器失败时退回旧的 RichEdit 通道 */
     }
     else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".txt")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
     {
