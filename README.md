@@ -6,6 +6,19 @@
 
 ## 当前状态
 
+**0.9.5 — 真开真存 docx / xlsx / pptx（Windows / Linux 同一版号）**
+
+这一版开始，三种 Office 文件不再是「导进来另存成自研格式」，而是直接改、直接存回原格式。
+
+- 打开 `.docx` 进文档视图、`.xlsx` 进表格视图、`.pptx` 进幻灯片视图；改完 `Ctrl+S` 覆盖回原文件，同时留一个同名 `.bak` 备份。
+- 自研 zip 容器（`oozip.c`）：store / deflate 都能读，自带 INFLATE，不引 zlib；回写时只重建正文部件，`styles` `theme` `media` `customXml` `docProps` 原样搬回，没动过的条目直接复用原始压缩块，所以存完体积基本不涨（39,910 → 46,142 B）。
+- `word/document.xml`：段落、run、字号、加粗、下划线、对齐、缩进、段距、表格（含 `gridSpan`）、图片（`wp:extent` 尺寸 + `a:blip` 图片）、页眉页脚引用都保留；原包的 `header1.xml` / `footer1.xml` / `rels` 逐条抄回。
+- `xl/worksheets/sheet1.xml`：单元格文字（`inlineStr` 写、`sharedStrings` 读）、列宽、行高、冻结首行。
+- `ppt/slides/slideN.xml` + `presentation.xml`：每页文本框（位置尺寸 / 字号 / 加粗 / 对齐 / 多行）与图片框（`p:pic` + `media`），画布按 16:9 换算 EMU。
+- Windows：文档模式「打开 DOCX 可编辑 / 导出 DOCX / 导出 QROF」，表格模式加「导出 XLSX」，幻灯片模式加「导出 PPTX」；有文件名时 `Ctrl+S` 直接覆盖，没文件名才弹框。
+- Linux：`DoOpenPath` 按扩展名分派，`Ctrl+S` 回写 docx / xlsx / pptx，同样留 `.bak`。
+- 已知限制：`.doc` / `.xls` / `.ppt` 老二进制格式不读；docx 列表不写 `numbering.xml`（回读成普通段落）；表格格内的图片（`<w:tbl>` 里的 drawing）读不进模型，回写会丢；xlsx 合并单元格与单元格图片、pptx 占位符样式 / 图表 / SmartArt 暂不支持；docx 里同一张图会在包里留两份（原 `image1` + 新 `qimg1`）。
+
 **0.9.4 — 三个格式各有图标 + 表格/幻灯片能插图（Windows / Linux 同一版号）**
 
 - 图标：程序图标之外，`.qrof` / `.qref` / `.qrsl` 各一套独立文件图标（同一母版体系：米白纸页 + 折角 + 深蓝大 Q，上半部分别是正文线 / 3×3 表格网格 / 16:9 幻灯片框）。Windows 走资源 ID 1/2/3/4 + 注册表 `DefaultIcon ,-2/-3/-4` 三套关联；Linux 走 hicolor 主题 `quiddre-officer` / `-qref` / `-qrsl` 三张 256px 图标 + `application/x-qrof|x-qref|x-qrsl` 三个 MIME。

@@ -24,9 +24,10 @@
 #include "layout.h"
 #include "qref.h"
 #include "qsl.h"
+#include "oofile.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.4"
+#define APP_VER    L"0.9.5"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -151,6 +152,9 @@ enum {
 #define ID_SL_IMGSML 1091
 #define ID_SH_IMG   1092
 #define ID_SH_DELIMG 1093
+#define ID_EXP_DOCX  1094
+#define ID_EXP_XLSX  1095
+#define ID_EXP_PPTX  1096
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -1168,8 +1172,8 @@ static void LayoutRibbon(void)
 
         x += 8; s = x;
         RibStack(TAB_FILE, x, yb, 150, 3, (const MDef[]){
-            { IC_IMPORT, L"导入 DOCX（只读）", ID_DOCX },
-            { IC_DOC,    L"另存 DOCX / DOC · 1.0", ID_SAVEDOC },
+            { IC_IMPORT, L"打开 DOCX 可编辑", ID_DOCX },
+            { IC_DOC,    L"导出 DOCX", ID_EXP_DOCX },
             { IC_SAVE,   L"导出 QROF", ID_EXP_QROF } });
         x += 156;
         RibStack(TAB_FILE, x, yb, 96, 2, (const MDef[]){
@@ -1191,7 +1195,8 @@ static void LayoutRibbon(void)
         RibGroup(TAB_FILE, s, x - 6, L"Qref 文件");
 
         x += 8; s = x;
-        RibStack(TAB_FILE, x, yb, 128, 2, (const MDef[]){
+        RibStack(TAB_FILE, x, yb, 128, 3, (const MDef[]){
+            { IC_EXPORT, L"导出 XLSX",      ID_EXP_XLSX },
             { IC_EXPORT, L"导出 TSV / TXT", ID_SH_TXT },
             { IC_QREF,   L"回文档",          ID_SH_BACK } });
         x += 134;
@@ -1205,9 +1210,10 @@ static void LayoutRibbon(void)
         RibGroup(TAB_FILE, s, x - 6, L"QRSL 文件");
 
         x += 8; s = x;
-        RibStack(TAB_FILE, x, yb, 128, 2, (const MDef[]){
-            { IC_PAGE, L"加一页", ID_SL_ADD },
-            { IC_QREF, L"回文档", ID_SL_BACK } });
+        RibStack(TAB_FILE, x, yb, 128, 3, (const MDef[]){
+            { IC_EXPORT, L"导出 PPTX", ID_EXP_PPTX },
+            { IC_PAGE,   L"加一页",    ID_SL_ADD },
+            { IC_QREF,   L"回文档",    ID_SL_BACK } });
         x += 134;
         RibGroup(TAB_FILE, s, x - 6, L"页面");
     }
@@ -2519,7 +2525,30 @@ static void SheetNew(void)
 static void SheetOpen(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    if (!PickPath(FALSE, L"Qref 表格 (*.qref)\0*.qref\0", L"qref", path)) return;
+    if (!PickPath(FALSE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件\0*.*\0",
+                  L"qref", path)) return;
+
+    if (OFKind(path) == OO_XLSX)
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!OFSheetOpen(&tmp, path))
+        {
+            QRefFree(&tmp);
+            MessageBoxW(g_main, L"这个 .xlsx 读不出来。\n\n只能读第一个工作表，2000 行 × 32 列以内。",
+                        APP_NAME, MB_ICONWARNING);
+            return;
+        }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        return;
+    }
+
     QRef tmp;
     QRefInit(&tmp);
     if (!QRefLoad(&tmp, path))
@@ -2541,20 +2570,32 @@ static void SheetOpen(void)
 static void SheetSave(void)
 {
     wchar_t path[MAX_PATH];
-    if (g_sheetFile[0]) lstrcpynW(path, g_sheetFile, MAX_PATH);
-    else lstrcpynW(path, L"未命名.qref", MAX_PATH);
-    if (!g_sheetFile[0] &&
-        !PickPath(TRUE, L"Qref 表格 (*.qref)\0*.qref\0", L"qref", path)) return;
-
-    if (!QRefSave(&g_sheet, path))
+    const wchar_t *defExt = L"qref";
+    if (g_sheetFile[0])
     {
-        MessageBoxW(g_main, L"无法写入 .qref 文件。", APP_NAME, MB_ICONERROR);
+        lstrcpynW(path, g_sheetFile, MAX_PATH);
+        if (EndsWithI(g_sheetFile, L".xlsx")) defExt = L"xlsx";
+    }
+    else if (!PickPath(TRUE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx)\0*.xlsx\0", defExt, path))
+        return;
+
+    if (!OFSheetSave(&g_sheet, path))
+    {
+        MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
         return;
     }
     lstrcpynW(g_sheetFile, path, MAX_PATH);
     g_sheet.dirty = 0;
     SetTitle();
     InvalidateRect(g_main, NULL, TRUE);
+}
+
+static void DoExportXlsx(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.xlsx";
+    if (!PickPath(TRUE, L"Excel 工作簿 (*.xlsx)\0*.xlsx\0", L"xlsx", path)) return;
+    if (!OFSheetSave(&g_sheet, path))
+        MessageBoxW(g_main, L"写 .xlsx 失败，看看是不是被 Excel / WPS 占着。", APP_NAME, MB_ICONERROR);
 }
 
 static void SheetExportTxt(void)
@@ -2567,6 +2608,15 @@ static void SheetExportTxt(void)
 
 /* QRSL 幻灯片视图与文件层（QSl 模型之外的全部窗口逻辑） */
 #include "slwin.h"
+
+/* 把当前幻灯片刻录成 .pptx */
+static void DoExportPptx(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.pptx";
+    if (!PickPath(TRUE, L"PowerPoint (*.pptx)\0*.pptx\0", L"pptx", path)) return;
+    if (!OFDeckSave(&g_deck, path))
+        MessageBoxW(g_main, L"写 .pptx 失败，看看是不是被 PowerPoint 占着。", APP_NAME, MB_ICONERROR);
+}
 
 static void DoNew(void)
 {
@@ -2594,11 +2644,23 @@ static void DoOpen(void)
     wchar_t path[MAX_PATH] = L"";
     const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Qref 表格 (*.qref)\0*.qref\0"
                             L"QRSL 幻灯片 (*.qrsl)\0*.qrsl\0"
-                            L"Word 文档只读 (*.docx)\0*.docx\0"
+                            L"Word 文档 (*.docx)\0*.docx\0"
+                            L"Excel 工作簿 (*.xlsx)\0*.xlsx\0"
+                            L"PowerPoint (*.pptx)\0*.pptx\0"
                             L"RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / RTF 可以，老 .doc 和 PPT 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / RTF 可以，老 .doc 和 .ppt 还不支持。",
+                    APP_NAME, MB_ICONWARNING);
+}
+
+/* 文件组那个「打开 DOCX」按钮：直接只挑 docx */
+static void DoOpenDocx(void)
+{
+    wchar_t path[MAX_PATH] = L"";
+    if (!PickPath(FALSE, L"Word 文档 (*.docx)\0*.docx\0所有文件 (*.*)\0*.*\0", L"docx", path)) return;
+    if (!LoadAny(path))
+        MessageBoxW(g_main, L"这个 .docx 打不开：要么文件坏了，要么里面用了我们还没解析的部件。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -2609,14 +2671,26 @@ static void DoSave(void)
 
     wchar_t path[MAX_PATH];
     lstrcpynW(path, g_file, MAX_PATH);
-    if (!PickPath(TRUE, L"Quiddre 文档 (*.qrof)\0*.qrof\0", L"qrof", path)) return;
-    if (!QrofSave(&g_doc, path))
+    if (!g_file[0])
+    {
+        const wchar_t *filter = L"Word 文档 (*.docx)\0*.docx\0Quiddre 文档 (*.qrof)\0*.qrof\0";
+        if (!PickPath(TRUE, filter, L"qrof", path)) return;
+    }
+    if (!OFDocSave(&g_doc, path))
     {
         MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
         return;
     }
     lstrcpynW(g_file, path, MAX_PATH);
     SetTitle();
+}
+
+static void DoExportDocx(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.docx";
+    if (!PickPath(TRUE, L"Word 文档 (*.docx)\0*.docx\0", L"docx", path)) return;
+    if (!OFDocSave(&g_doc, path))
+        MessageBoxW(g_main, L"写 .docx 失败，看看是不是被 Office / WPS 占着。", APP_NAME, MB_ICONERROR);
 }
 
 static void DoExportQrof(void)
@@ -2854,9 +2928,41 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
+    if (EndsWithI(path, L".xlsx"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!OFSheetOpen(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        return TRUE;
+    }
+
+    if (EndsWithI(path, L".pptx"))
+    {
+        QSl tmp;
+        QSlInit(&tmp);
+        if (!OFDeckOpen(&tmp, path)) { QSlFree(&tmp); return FALSE; }
+        if (g_deckInit) QSlFree(&g_deck);
+        g_deck = tmp;
+        g_deckInit = 1;
+        lstrcpynW(g_deckFile, path, MAX_PATH);
+        g_deck.cur = 0;
+        g_deck.cb = 0;
+        g_deck.care = 0;
+        SlideMode(1);
+        SetTitle();
+        return TRUE;
+    }
+
     /* 打开新文件不压撤销栈：否则一按 Ctrl+Z 就把文档撤成空白 */
     if (EndsWithI(path, L".rtf"))        ok = ImportRtf(path);
-    else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = QDocxLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     else                                 ok = QrofLoad(&g_doc, path);
 
     if (ok)
@@ -3908,12 +4014,15 @@ static void DoItem(int id)
         case ID_MRGD:     DoMerge(0); break;
         case ID_BORD:     DoBorder(); break;
         case ID_TBHR:     DoTableHeader(); break;
-        case ID_DOCX:     DoOpen(); break;
+        case ID_DOCX:     DoOpenDocx(); break;
+        case ID_EXP_DOCX: DoExportDocx(); break;
+        case ID_EXP_XLSX: DoExportXlsx(); break;
+        case ID_EXP_PPTX: DoExportPptx(); break;
         case ID_SAVEDOC:
             MessageBoxW(g_main,
-                L"DOCX / DOC 的「另存」排在 1.0 的最后一步。\n\n"
-                L"现在能往外出的是：QROF（原生，无损）、RTF、TXT、PDF。\n"
-                L"往里能吃：QROF、DOCX（只读）、RTF、TXT。",
+                L"现在直接写 .docx 了。\n\n"
+                L"打开 .docx 改完按保存，就回写到原文件，同时留一份同名 .bak。\n"
+                L"要另存就点「导出 DOCX」。",
                 L"Quiddre Officer", MB_OK | MB_ICONINFORMATION);
             break;
         case ID_PAPER_A4:
@@ -4845,6 +4954,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         path[j] = 0;
         if (j > 0 && path[0] != L'-' && !LoadAny(path))
             MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
+    }
+
+    /* 内部自检用：--save 打开后立刻存回原格式，然后退出（用来验回写路径） */
+    if (cmdline && wcsstr(cmdline, L"--save") &&
+        (g_file[0] || (g_sheetInited && g_sheetFile[0]) || (g_deckInit && g_deckFile[0])))
+    {
+        const wchar_t *p = (g_pageTab == 1) ? g_sheetFile : (g_pageTab == 2 ? g_deckFile : g_file);
+        int ok;
+        if (g_pageTab == 1) ok = OFSheetSave(&g_sheet, p);
+        else if (g_pageTab == 2) ok = OFDeckSave(&g_deck, p);
+        else ok = OFDocSave(&g_doc, p);
+        FILE *f = _wfopen(L"save-test.log", L"w");
+        if (f) { fprintf(f, "mode=%d ok=%d file=%ls\n", g_pageTab, ok, p); fclose(f); }
+        return ok ? 0 : 2;
     }
 
     MSG msg;
