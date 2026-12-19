@@ -26,7 +26,7 @@
 #include "render.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.0"
+#define APP_VER  "0.9.1"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -41,11 +41,21 @@ enum {
     B_MERGE, B_MERGV, B_BORDER, B_THEAD  /* 合并右、合并下、边框、表头 */
 };
 
-static struct Btn { int id, x, y, w, h; } g_btn[40];
-static int g_nbtn;
+#define TITLE_H   34
+#define TABS_H    37
+#define RIBBON_H  108
+#define TOP_H     (TITLE_H + TABS_H + RIBBON_H)
+#define TOOL_H    TOP_H
+#define LEFT_W    186
+#define RIGHT_W   238
+#define STATUS_H  26
 
-#define TOOL_H   120
-#define STATUS_H 26
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static int CurCell(int *cellOut);
+
 
 static Display *g_dpy;
 static Window   g_win;
@@ -176,18 +186,29 @@ static int UiTextW(cairo_t *cr, int px, int bold, const char *s)
 
 /* ---------------- 视图几何 ---------------- */
 
+static int CurPt(void) { return g_doc.curSize > 0 ? g_doc.curSize : 12; }
+static int CurAlign(void)
+{
+    int par, off;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par >= 0 && par < g_doc.npar) return g_doc.paras[par].align;
+    return 0;
+}
+
 static int DocPW(void) { return g_doc.pw > 0 ? g_doc.pw : PAGE_W; }
 static int DocPH(void) { return g_doc.ph > 0 ? g_doc.ph : PAGE_H; }
 
 static double PageOx(void)
 {
-    double ox = (g_w - DocPW() * g_scale) / 2;
-    return ox < 8 ? 8 : ox;
+    double avail = g_w - LEFT_W - RIGHT_W;
+    double ox = LEFT_W + (avail - DocPW() * g_scale) / 2;
+    if (ox < LEFT_W + 12) ox = LEFT_W + 12;
+    return ox;
 }
 
 static double PageOy(int page)
 {
-    return TOOL_H + page * (DocPH() * g_scale + QPAGE_GAP) - g_scroll;
+    return TOP_H + 22 + page * (DocPH() * g_scale + QPAGE_GAP) - g_scroll;
 }
 
 static void Relayout(void)
@@ -662,155 +683,1027 @@ static void DoHeaderFooter(int isHeader)
 
 /* ---------------- 绘制 ---------------- */
 
-static void PushBtn(int id, const char *label, int *x, int y, int h)
+/* ---------- 1.0 外壳：标题条 / 选项卡 / 功能区 / 左栏缩略图 / 右栏属性 ---------- */
+
+enum { TAB_FILE, TAB_HOME, TAB_INS, TAB_TBL, TAB_PAGE, TAB_VIEW, TAB_N };
+static const char *TAB_LABEL[TAB_N] = { "文件", "开始", "插入", "表格", "页面", "视图" };
+static int g_tab = TAB_HOME;
+
+/* 新按钮 id（和老的 B_* 并存） */
+enum {
+    X_DOCX = 101, X_SAVEDOC, X_QROF, X_RTF, X_PA4, X_PLT,
+    X_MC, X_MW, X_MN, X_BON, X_BOFF, X_BT, X_BR, X_BB, X_BL,
+    X_QREF, X_ABOUT
+};
+
+struct Rib { int id, tab, x, y, w, h, kind, icon; const char *label; };
+static struct Rib g_rib[64]; static int g_nrib;
+struct Hot { int id, x, y, w, h; };
+static struct Hot g_tabR[TAB_N];
+static struct Hot g_thumbR[32]; static int g_nthumb;
+static struct Hot g_rbR[24]; static int g_nrb;
+static struct Hot g_swR[2];
+static int g_rbTab;      /* 0 段落 1 字符 2 页面 */
+static int g_pageTab;    /* 0 文档 1 Qref */
+static int g_qrefX, g_qrefY;   /* Qref 占位卡上"切回文档"按钮的位置 */
+
+/* 图标类型 */
+enum {
+    I_NEW = 1, I_OPEN, I_SAVE, I_IMPORT, I_DOC, I_EXPORT, I_PDF, I_PRINT,
+    I_BOLD, I_UNDER, I_AL, I_AC, I_AR, I_LIST, I_NUM, I_SPACE, I_LINE, I_INDENT,
+    I_UNDO, I_REDO, I_FIND, I_COPY, I_CUT, I_PASTE,
+    I_TABLE, I_IMAGE, I_HEADER, I_FOOTER, I_MERGE_R, I_MERGE_D, I_BORDER, I_THEAD,
+    I_PAPER, I_MARGIN, I_ZIN, I_ZOUT, I_HELP
+};
+
+/* 配色 */
+#define CL_PAPER 0.988, 0.980, 0.957
+#define CL_DESK  0.957, 0.945, 0.918
+#define CL_INK   0.106, 0.133, 0.173
+#define CL_INK2  0.290, 0.318, 0.357
+#define CL_INK3  0.478, 0.502, 0.537
+#define CL_BLUE  0.118, 0.227, 0.420
+#define CL_LINE  0.863, 0.835, 0.776
+#define CL_SOFT  0.929, 0.910, 0.863
+#define CL_HOV   0.941, 0.925, 0.878
+
+static void FillR(cairo_t *cr, double x, double y, double w, double h,
+                  double r, double g, double b)
 {
-    int w = UiTextW(g_cr, 13, 0, label) + 18;
-    if (w < 40) w = 40;
-    if (g_nbtn < 40)
-    {
-        g_btn[g_nbtn].id = id;
-        g_btn[g_nbtn].x = *x;
-        g_btn[g_nbtn].y = y;
-        g_btn[g_nbtn].w = w;
-        g_btn[g_nbtn].h = h;
-        g_nbtn++;
-    }
-    *x += w + 6;
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_rectangle(cr, x, y, w, h);
+    cairo_fill(cr);
 }
 
-static void DrawToolbar(void)
+static void HLine(cairo_t *cr, double x, double y, double w,
+                  double r, double g, double b)
 {
-    cairo_t *cr = g_cr;
-    cairo_set_source_rgb(cr, 0.965, 0.968, 0.976);
-    cairo_rectangle(cr, 0, 0, g_w, TOOL_H);
-    cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.86, 0.87, 0.89);
+    cairo_set_source_rgb(cr, r, g, b);
     cairo_set_line_width(cr, 1);
-    cairo_move_to(cr, 0, TOOL_H - 0.5);
-    cairo_line_to(cr, g_w, TOOL_H - 0.5);
+    cairo_move_to(cr, x, y + 0.5);
+    cairo_line_to(cr, x + w, y + 0.5);
     cairo_stroke(cr);
+}
 
-    /* 标题行 */
-    char title[600];
-    if (g_path[0]) snprintf(title, sizeof(title), "Quiddre Officer %s   ·   %s", APP_VER, g_path);
-    else snprintf(title, sizeof(title), "Quiddre Officer %s   ·   未命名.qrof", APP_VER);
-    cairo_set_source_rgb(cr, 0.15, 0.20, 0.35);
-    UiText(cr, 14, 6, 15, 1, title);
+static void RoundR(cairo_t *cr, double x, double y, double w, double h, double rad,
+                   double r, double g, double b, int fill)
+{
+    double rr = rad;
+    if (rr > h / 2) rr = h / 2;
+    cairo_new_path(cr);
+    cairo_arc(cr, x + rr, y + rr, rr, M_PI, 1.5 * M_PI);
+    cairo_arc(cr, x + w - rr, y + rr, rr, 1.5 * M_PI, 2 * M_PI);
+    cairo_arc(cr, x + w - rr, y + h - rr, rr, 0, 0.5 * M_PI);
+    cairo_arc(cr, x + rr, y + h - rr, rr, 0.5 * M_PI, M_PI);
+    cairo_close_path(cr);
+    cairo_set_source_rgb(cr, r, g, b);
+    if (fill) cairo_fill(cr); else { cairo_set_line_width(cr, 1); cairo_stroke(cr); }
+}
 
-    g_nbtn = 0;
-    int x = 14, y1 = 34, y2 = 62, y3 = 90, bh = 24;
+/* 在 (x,y,w,h) 里居中放一行字 */
+static void MidText(cairo_t *cr, double x, double y, double w, double h,
+                    int px, int bold, const char *s, double r, double g, double b)
+{
+    int tw = UiTextW(cr, px, bold, s);
+    cairo_set_source_rgb(cr, r, g, b);
+    UiText(cr, x + (w - tw) / 2, y + (h - px * 1.34) / 2, px, bold, s);
+}
 
-    PushBtn(B_NEW, "新建", &x, y1, bh);
-    PushBtn(B_OPEN, "打开", &x, y1, bh);
-    PushBtn(B_SAVE, "保存", &x, y1, bh);
-    PushBtn(B_TXT, "导出TXT", &x, y1, bh);
-    x += 8;
-    PushBtn(B_IMG, "插图", &x, y1, bh);
-    PushBtn(B_TBL, "表格", &x, y1, bh);
-    PushBtn(B_HDR, "页眉", &x, y1, bh);
-    PushBtn(B_FTR, "页脚", &x, y1, bh);
-    x += 8;
-    PushBtn(B_UNDO, "撤销", &x, y1, bh);
-    PushBtn(B_REDO, "重做", &x, y1, bh);
-    x += 8;
-    PushBtn(B_PAGE, "页面", &x, y1, bh);
-    PushBtn(B_PDF, "导出PDF", &x, y1, bh);
-    PushBtn(B_PRINT, "打印", &x, y1, bh);
+/* 图标：一律用矢量线条画，15×15 的格子里 */
+static void DrawIco(cairo_t *cr, int ico, double x, double y, double s,
+                    double r, double g, double b)
+{
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_set_line_width(cr, s / 8.0);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    double u = s / 15.0;
 
-    x = 14;
-    PushBtn(B_BOLD, "B 粗", &x, y2, bh);
-    PushBtn(B_UNDER, "U 线", &x, y2, bh);
-    PushBtn(B_SZDN, "字-", &x, y2, bh);
-    PushBtn(B_SZUP, "字+", &x, y2, bh);
-    x += 8;
-    PushBtn(B_LEFT, "左", &x, y2, bh);
-    PushBtn(B_CENTER, "中", &x, y2, bh);
-    PushBtn(B_RIGHT, "右", &x, y2, bh);
-    x += 8;
-    PushBtn(B_LINE, "行距", &x, y2, bh);
-    PushBtn(B_INDENT, "缩进", &x, y2, bh);
-    PushBtn(B_LIST, "列表", &x, y2, bh);
-    PushBtn(B_NUM, "编号", &x, y2, bh);
-    PushBtn(B_SPACE, "段距", &x, y2, bh);
-    x += 8;
-    PushBtn(B_ZOUT, "缩小", &x, y2, bh);
-    PushBtn(B_ZIN, "放大", &x, y2, bh);
-    PushBtn(B_Z100, "100%", &x, y2, bh);
-    x += 8;
-    PushBtn(B_FIND, "查找", &x, y2, bh);
-    PushBtn(B_REPL, "替换", &x, y2, bh);
-
-    x = 14;
-    PushBtn(B_COPY, "复制", &x, y3, bh);
-    PushBtn(B_CUT, "剪切", &x, y3, bh);
-    PushBtn(B_PASTE, "粘贴", &x, y3, bh);
-    x += 8;
-    PushBtn(B_MERGE, "合并右", &x, y3, bh);
-    PushBtn(B_MERGV, "合并下", &x, y3, bh);
-    PushBtn(B_BORDER, "边框", &x, y3, bh);
-    PushBtn(B_THEAD, "表头", &x, y3, bh);
-
-    static int dumped;
-    if (getenv("QDBG") && !dumped)
+    switch (ico)
     {
-        dumped = 1;
-        for (int i = 0; i < g_nbtn; i++)
-            fprintf(stderr, "rect id=%d x=%d y=%d w=%d h=%d\n",
-                    g_btn[i].id, g_btn[i].x, g_btn[i].y, g_btn[i].w, g_btn[i].h);
+    case I_NEW:
+    case I_DOC:
+        cairo_rectangle(cr, x + 3 * u, y + 1 * u, 9 * u, 13 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 5.4 * u, y + 5 * u); cairo_line_to(cr, x + 9.6 * u, y + 5 * u);
+        cairo_move_to(cr, x + 5.4 * u, y + 8 * u); cairo_line_to(cr, x + 9.6 * u, y + 8 * u);
+        cairo_move_to(cr, x + 5.4 * u, y + 11 * u); cairo_line_to(cr, x + 8.4 * u, y + 11 * u);
+        cairo_stroke(cr);
+        break;
+    case I_OPEN:
+        cairo_move_to(cr, x + 2 * u, y + 4 * u);
+        cairo_line_to(cr, x + 6.4 * u, y + 4 * u);
+        cairo_line_to(cr, x + 7.6 * u, y + 6 * u);
+        cairo_line_to(cr, x + 13 * u, y + 6 * u);
+        cairo_line_to(cr, x + 11.4 * u, y + 12 * u);
+        cairo_line_to(cr, x + 2 * u, y + 12 * u);
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+        break;
+    case I_SAVE:
+        cairo_rectangle(cr, x + 2.5 * u, y + 2.5 * u, 10 * u, 10 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 5 * u, y + 2.5 * u, 5 * u, 3.6 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 4.6 * u, y + 8 * u, 5.8 * u, 4.5 * u);
+        cairo_stroke(cr);
+        break;
+    case I_IMPORT:
+        cairo_move_to(cr, x + 7.5 * u, y + 2 * u); cairo_line_to(cr, x + 7.5 * u, y + 9 * u);
+        cairo_move_to(cr, x + 4.6 * u, y + 6 * u); cairo_line_to(cr, x + 7.5 * u, y + 9 * u);
+        cairo_line_to(cr, x + 10.4 * u, y + 6 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 3 * u, y + 12 * u); cairo_line_to(cr, x + 12 * u, y + 12 * u);
+        cairo_stroke(cr);
+        break;
+    case I_EXPORT:
+        cairo_move_to(cr, x + 7.5 * u, y + 9.4 * u); cairo_line_to(cr, x + 7.5 * u, y + 2 * u);
+        cairo_move_to(cr, x + 4.6 * u, y + 5 * u); cairo_line_to(cr, x + 7.5 * u, y + 2 * u);
+        cairo_line_to(cr, x + 10.4 * u, y + 5 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 3 * u, y + 12 * u); cairo_line_to(cr, x + 12 * u, y + 12 * u);
+        cairo_stroke(cr);
+        break;
+    case I_PDF:
+        cairo_rectangle(cr, x + 2.6 * u, y + 1.6 * u, 9.8 * u, 12 * u);
+        cairo_move_to(cr, x + 4.6 * u, y + 5.4 * u); cairo_line_to(cr, x + 10.4 * u, y + 5.4 * u);
+        cairo_stroke(cr);
+        MidText(cr, x + 2.6 * u, y + 7.4 * u, 9.8 * u, 6 * u, (int)(s * 0.42), 1, "PDF",
+                r, g, b);
+        break;
+    case I_PRINT:
+        cairo_rectangle(cr, x + 4 * u, y + 1.8 * u, 7 * u, 4 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 2 * u, y + 6 * u, 11 * u, 5 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 4.6 * u, y + 9.4 * u, 6 * u, 4.2 * u);
+        cairo_stroke(cr);
+        break;
+    case I_BOLD:
+        MidText(cr, x, y, s, s, (int)(s * 0.95), 1, "B", r, g, b);
+        break;
+    case I_UNDER:
+        MidText(cr, x, y - s * 0.08, s, s, (int)(s * 0.95), 0, "U", r, g, b);
+        cairo_move_to(cr, x + s * 0.22, y + s * 0.92);
+        cairo_line_to(cr, x + s * 0.78, y + s * 0.92);
+        cairo_stroke(cr);
+        break;
+    case I_AL:
+    case I_AC:
+    case I_AR:
+    {
+        double xs[4] = { 2.5, 2.5, 2.5, 2.5 };
+        double xe[4] = { 12.5, 12.5, 12.5, 12.5 };
+        if (ico == I_AC) { xs[1] = 4.5; xe[1] = 10.5; xs[3] = 4.5; xe[3] = 10.5; }
+        if (ico == I_AR) { xs[1] = 4.5; xs[3] = 4.5; }
+        for (int i = 0; i < 4; i++)
+        {
+            double yy = y + (3.2 + i * 2.7) * u;
+            cairo_move_to(cr, x + xs[i] * u, yy);
+            cairo_line_to(cr, x + xe[i] * u, yy);
+        }
+        cairo_stroke(cr);
+        break;
+    }
+    case I_LIST:
+        for (int i = 0; i < 3; i++)
+        {
+            double yy = y + (4 + i * 3.4) * u;
+            cairo_arc(cr, x + 3.4 * u, yy, 1.05 * u, 0, 2 * M_PI);
+            cairo_fill(cr);
+            cairo_move_to(cr, x + 6.4 * u, yy);
+            cairo_line_to(cr, x + 12.4 * u, yy);
+        }
+        cairo_stroke(cr);
+        break;
+    case I_NUM:
+        MidText(cr, x, y + 1.2 * u, 4.2 * u, 4 * u, (int)(s * 0.42), 0, "1", r, g, b);
+        MidText(cr, x, y + 5.6 * u, 4.2 * u, 4 * u, (int)(s * 0.42), 0, "2", r, g, b);
+        MidText(cr, x, y + 10.0 * u, 4.2 * u, 4 * u, (int)(s * 0.42), 0, "3", r, g, b);
+        cairo_move_to(cr, x + 6.4 * u, y + 3.2 * u); cairo_line_to(cr, x + 12.4 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 6.4 * u, y + 7.6 * u); cairo_line_to(cr, x + 12.4 * u, y + 7.6 * u);
+        cairo_move_to(cr, x + 6.4 * u, y + 12 * u);  cairo_line_to(cr, x + 12.4 * u, y + 12 * u);
+        cairo_stroke(cr);
+        break;
+    case I_SPACE:
+        cairo_move_to(cr, x + 7.5 * u, y + 2 * u); cairo_line_to(cr, x + 7.5 * u, y + 12.8 * u);
+        cairo_move_to(cr, x + 7.5 * u, y + 2 * u); cairo_line_to(cr, x + 4.8 * u, y + 4.6 * u);
+        cairo_move_to(cr, x + 7.5 * u, y + 2 * u); cairo_line_to(cr, x + 10.2 * u, y + 4.6 * u);
+        cairo_move_to(cr, x + 7.5 * u, y + 12.8 * u); cairo_line_to(cr, x + 4.8 * u, y + 10.4 * u);
+        cairo_move_to(cr, x + 7.5 * u, y + 12.8 * u); cairo_line_to(cr, x + 10.2 * u, y + 10.4 * u);
+        cairo_stroke(cr);
+        break;
+    case I_LINE:
+        for (int i = 0; i < 4; i++)
+        {
+            double yy = y + (3 + i * 3) * u;
+            cairo_move_to(cr, x + 2.5 * u, yy);
+            cairo_line_to(cr, x + 12.5 * u, yy);
+        }
+        cairo_stroke(cr);
+        break;
+    case I_INDENT:
+        cairo_move_to(cr, x + 2.5 * u, y + 3 * u); cairo_line_to(cr, x + 12.5 * u, y + 3 * u);
+        cairo_move_to(cr, x + 6.5 * u, y + 7.5 * u); cairo_line_to(cr, x + 12.5 * u, y + 7.5 * u);
+        cairo_move_to(cr, x + 6.5 * u, y + 12 * u); cairo_line_to(cr, x + 12.5 * u, y + 12 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 6 * u); cairo_line_to(cr, x + 5.2 * u, y + 7.5 * u);
+        cairo_line_to(cr, x + 2.6 * u, y + 9 * u);
+        cairo_stroke(cr);
+        break;
+    case I_UNDO:
+    case I_REDO:
+    {
+        if (ico == I_REDO) { cairo_save(cr); cairo_translate(cr, x + s, y); cairo_scale(cr, -1, 1); }
+        cairo_move_to(cr, x + 2.4 * u, y + 6.4 * u);
+        cairo_line_to(cr, x + 2.4 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 2.4 * u, y + 6.4 * u);
+        cairo_line_to(cr, x + 5.6 * u, y + 6.4 * u);
+        cairo_stroke(cr);
+        cairo_arc(cr, x + 8.2 * u, y + 8.6 * u, 4.2 * u, M_PI * 1.12, M_PI * 0.42);
+        cairo_stroke(cr);
+        if (ico == I_REDO) cairo_restore(cr);
+        break;
+    }
+    case I_FIND:
+        cairo_arc(cr, x + 6.6 * u, y + 6.4 * u, 4.2 * u, 0, 2 * M_PI);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 9.8 * u, y + 9.8 * u);
+        cairo_line_to(cr, x + 13 * u, y + 13 * u);
+        cairo_stroke(cr);
+        break;
+    case I_COPY:
+        cairo_rectangle(cr, x + 2.4 * u, y + 2.4 * u, 7.4 * u, 9 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 5.4 * u, y + 5.4 * u, 7.4 * u, 9 * u);
+        cairo_stroke(cr);
+        break;
+    case I_CUT:
+        cairo_arc(cr, x + 4.4 * u, y + 11 * u, 2.1 * u, 0, 2 * M_PI);
+        cairo_stroke(cr);
+        cairo_arc(cr, x + 10.6 * u, y + 11 * u, 2.1 * u, 0, 2 * M_PI);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 5.6 * u, y + 9.2 * u); cairo_line_to(cr, x + 10 * u, y + 2.4 * u);
+        cairo_move_to(cr, x + 9.4 * u, y + 9.2 * u); cairo_line_to(cr, x + 5 * u, y + 2.4 * u);
+        cairo_stroke(cr);
+        break;
+    case I_PASTE:
+        cairo_rectangle(cr, x + 3 * u, y + 3 * u, 9 * u, 10.4 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 5.4 * u, y + 1.4 * u, 4.2 * u, 3 * u);
+        cairo_stroke(cr);
+        break;
+    case I_TABLE:
+        cairo_rectangle(cr, x + 2 * u, y + 3 * u, 11 * u, 9 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 2 * u, y + 6 * u); cairo_line_to(cr, x + 13 * u, y + 6 * u);
+        cairo_move_to(cr, x + 2 * u, y + 9 * u); cairo_line_to(cr, x + 13 * u, y + 9 * u);
+        cairo_move_to(cr, x + 6 * u, y + 3 * u); cairo_line_to(cr, x + 6 * u, y + 12 * u);
+        cairo_move_to(cr, x + 10 * u, y + 3 * u); cairo_line_to(cr, x + 10 * u, y + 12 * u);
+        cairo_stroke(cr);
+        break;
+    case I_IMAGE:
+        cairo_rectangle(cr, x + 2 * u, y + 3 * u, 11 * u, 9 * u);
+        cairo_stroke(cr);
+        cairo_arc(cr, x + 5.4 * u, y + 5.8 * u, 1.1 * u, 0, 2 * M_PI);
+        cairo_fill(cr);
+        cairo_move_to(cr, x + 3.2 * u, y + 11 * u);
+        cairo_line_to(cr, x + 7 * u, y + 7.4 * u);
+        cairo_line_to(cr, x + 9.6 * u, y + 9.6 * u);
+        cairo_line_to(cr, x + 11.2 * u, y + 8.2 * u);
+        cairo_line_to(cr, x + 12.8 * u, y + 11 * u);
+        cairo_stroke(cr);
+        break;
+    case I_HEADER:
+    case I_FOOTER:
+        cairo_rectangle(cr, x + 2.4 * u, y + 5 * u, 10.2 * u, 8 * u);
+        cairo_stroke(cr);
+        if (ico == I_HEADER) FillR(cr, x + 2.4 * u, y + 2 * u, 10.2 * u, 2 * u, r, g, b);
+        else                 FillR(cr, x + 2.4 * u, y + 13.4 * u, 10.2 * u, 2 * u, r, g, b);
+        break;
+    case I_MERGE_R:
+    case I_MERGE_D:
+        cairo_rectangle(cr, x + 2 * u, y + 3 * u, 5.4 * u, 9 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 7.4 * u, y + 3 * u, 5.4 * u, 9 * u);
+        cairo_stroke(cr);
+        if (ico == I_MERGE_R)
+        {
+            cairo_move_to(cr, x + 5.4 * u, y + 7.5 * u); cairo_line_to(cr, x + 9.6 * u, y + 7.5 * u);
+            cairo_move_to(cr, x + 8.4 * u, y + 6.2 * u); cairo_line_to(cr, x + 9.6 * u, y + 7.5 * u);
+            cairo_line_to(cr, x + 8.4 * u, y + 8.8 * u);
+        }
+        else
+        {
+            cairo_move_to(cr, x + 7.5 * u, y + 5.4 * u); cairo_line_to(cr, x + 7.5 * u, y + 9.6 * u);
+            cairo_move_to(cr, x + 6.2 * u, y + 8.4 * u); cairo_line_to(cr, x + 7.5 * u, y + 9.6 * u);
+            cairo_line_to(cr, x + 8.8 * u, y + 8.4 * u);
+        }
+        cairo_stroke(cr);
+        break;
+    case I_BORDER:
+        cairo_rectangle(cr, x + 2.4 * u, y + 2.4 * u, 10.2 * u, 10.2 * u);
+        cairo_stroke(cr);
+        break;
+    case I_THEAD:
+        cairo_rectangle(cr, x + 2.4 * u, y + 3.4 * u, 10.2 * u, 8.2 * u);
+        cairo_stroke(cr);
+        FillR(cr, x + 2.4 * u, y + 3.4 * u, 10.2 * u, 2.4 * u, r, g, b);
+        break;
+    case I_PAPER:
+        cairo_rectangle(cr, x + 3.4 * u, y + 1.8 * u, 8.2 * u, 11.4 * u);
+        cairo_stroke(cr);
+        break;
+    case I_MARGIN:
+        cairo_rectangle(cr, x + 2.4 * u, y + 2.4 * u, 10.2 * u, 10.2 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 4.6 * u, y + 4.6 * u, 5.8 * u, 5.8 * u);
+        cairo_stroke(cr);
+        break;
+    case I_ZIN:
+    case I_ZOUT:
+        cairo_arc(cr, x + 6.6 * u, y + 6.4 * u, 4.2 * u, 0, 2 * M_PI);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 9.8 * u, y + 9.8 * u); cairo_line_to(cr, x + 13 * u, y + 13 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 4.6 * u, y + 6.4 * u); cairo_line_to(cr, x + 8.6 * u, y + 6.4 * u);
+        if (ico == I_ZIN)
+        {
+            cairo_move_to(cr, x + 6.6 * u, y + 4.4 * u); cairo_line_to(cr, x + 6.6 * u, y + 8.4 * u);
+        }
+        cairo_stroke(cr);
+        break;
+    case I_HELP:
+        cairo_arc(cr, x + 7.5 * u, y + 7.5 * u, 5.6 * u, 0, 2 * M_PI);
+        cairo_stroke(cr);
+        MidText(cr, x, y + 0.4 * u, s, s, (int)(s * 0.66), 1, "?", r, g, b);
+        break;
+    default:
+        cairo_rectangle(cr, x + 3 * u, y + 3 * u, 9 * u, 9 * u);
+        cairo_stroke(cr);
+        break;
+    }
+}
+
+/* ---------- 功能区排版 ---------- */
+
+static void RibAdd(int tab, int id, int x, int y, int w, int h,
+                   int kind, int icon, const char *label)
+{
+    if (g_nrib >= 64) return;
+    struct Rib *r = &g_rib[g_nrib++];
+    r->id = id; r->tab = tab; r->x = x; r->y = y; r->w = w; r->h = h;
+    r->kind = kind; r->icon = icon; r->label = label;
+}
+
+static void RibBig(int tab, int *x, int y, int id, int icon, const char *label)
+{
+    RibAdd(tab, id, *x, y, 58, 62, 0, icon, label);
+    *x += 60;
+}
+
+static void RibSmall(int tab, int x, int y, int w, int id, int icon, const char *label)
+{
+    RibAdd(tab, id, x, y, w, 24, 1, icon, label);
+}
+
+/* 2~3 行的紧凑堆叠 */
+static void RibStack2(int tab, int x, int y, int w, int id1, int ic1, const char *l1,
+                      int id2, int ic2, const char *l2)
+{
+    RibSmall(tab, x, y, w, id1, ic1, l1);
+    RibSmall(tab, x, y + 26, w, id2, ic2, l2);
+}
+
+static void RibStack3(int tab, int x, int y, int w,
+                      int id1, int ic1, const char *l1,
+                      int id2, int ic2, const char *l2,
+                      int id3, int ic3, const char *l3)
+{
+    RibSmall(tab, x, y, w, id1, ic1, l1);
+    RibSmall(tab, x, y + 23, w, id2, ic2, l2);
+    RibSmall(tab, x, y + 46, w, id3, ic3, l3);
+}
+
+static void RibField(int tab, int x, int y, int w, int id, const char *text)
+{
+    RibAdd(tab, id, x, y, w, 24, 2, 0, text);
+}
+
+static void RibGroupLabel(int x0, int x1, const char *label)
+{
+    int cx = (x0 + x1) / 2;
+    int tw = UiTextW(g_cr, 10, 0, label);
+    cairo_set_source_rgb(g_cr, CL_INK3);
+    UiText(g_cr, cx - tw / 2, TOP_H - 18, 10, 0, label);
+    cairo_set_source_rgb(g_cr, 0, 0, 0);
+}
+
+static void LayoutRibbon(void)
+{
+    g_nrib = 0;
+    int yb = TITLE_H + TABS_H + 10;
+    int x, s;
+
+    /* 文件 */
+    x = 14; s = x;
+    RibBig(TAB_FILE, &x, yb, B_NEW,  I_NEW,  "新建");
+    RibBig(TAB_FILE, &x, yb, B_OPEN, I_OPEN, "打开");
+    RibBig(TAB_FILE, &x, yb, B_SAVE, I_SAVE, "保存");
+    x += 10;
+    RibStack3(TAB_FILE, x, yb, 168,
+              X_DOCX, I_IMPORT, "导入 DOCX（只读）",
+              X_SAVEDOC, I_DOC, "另存 DOCX / DOC",
+              X_QROF, I_SAVE, "导出 QROF");
+    x += 174;
+    RibStack2(TAB_FILE, x, yb, 92, X_RTF, I_EXPORT, "导出 RTF", B_TXT, I_EXPORT, "导出 TXT");
+    x += 100;
+    RibBig(TAB_FILE, &x, yb, B_PDF,   I_PDF,   "导出 PDF");
+    RibBig(TAB_FILE, &x, yb, B_PRINT, I_PRINT, "打印");
+
+    /* 开始 */
+    x = 14;
+    RibField(TAB_HOME, x, yb, 84, B_SZUP, "小四 12pt");
+    RibStack2(TAB_HOME, x, yb + 26, 84, B_BOLD, I_BOLD, "加粗", B_UNDER, I_UNDER, "下划线");
+    x += 90;
+    RibBig(TAB_HOME, &x, yb, B_LEFT,   I_AL, "左对齐");
+    RibBig(TAB_HOME, &x, yb, B_CENTER, I_AC, "居中");
+    RibBig(TAB_HOME, &x, yb, B_RIGHT,  I_AR, "右对齐");
+    x += 6;
+    RibStack2(TAB_HOME, x, yb, 84, B_LIST, I_LIST, "项目符号", B_NUM, I_NUM, "编号");
+    x += 90;
+    RibStack3(TAB_HOME, x, yb, 92,
+              B_SPACE, I_SPACE, "段距", B_LINE, I_LINE, "行距",
+              B_INDENT, I_INDENT, "首行缩进");
+    x += 98;
+    RibBig(TAB_HOME, &x, yb, B_UNDO, I_UNDO, "撤销");
+    RibBig(TAB_HOME, &x, yb, B_REDO, I_REDO, "重做");
+    RibBig(TAB_HOME, &x, yb, B_FIND, I_FIND, "查找替换");
+    x += 6;
+    RibStack3(TAB_HOME, x, yb, 88,
+              B_COPY, I_COPY, "复制", B_CUT, I_CUT, "剪切", B_PASTE, I_PASTE, "粘贴");
+
+    /* 插入 */
+    x = 14;
+    RibBig(TAB_INS, &x, yb, B_TBL, I_TABLE, "表格");
+    RibBig(TAB_INS, &x, yb, B_IMG, I_IMAGE, "图片");
+    x += 6;
+    RibBig(TAB_INS, &x, yb, B_HDR, I_HEADER, "页眉");
+    RibBig(TAB_INS, &x, yb, B_FTR, I_FOOTER, "页脚");
+
+    /* 表格 */
+    x = 14;
+    RibBig(TAB_TBL, &x, yb, B_MERGE,  I_MERGE_R, "合并右");
+    RibBig(TAB_TBL, &x, yb, B_MERGV,  I_MERGE_D, "合并下");
+    RibBig(TAB_TBL, &x, yb, B_BORDER, I_BORDER,  "边框");
+    RibBig(TAB_TBL, &x, yb, B_THEAD,  I_THEAD,   "表头跨页");
+    x += 6;
+    RibStack2(TAB_TBL, x, yb, 96, X_BON, I_BORDER, "四边全开",
+              X_BOFF, I_BORDER, "四边全关");
+    x += 100;
+    RibStack2(TAB_TBL, x, yb, 96, X_BT, I_BORDER, "上边线切换",
+              X_BR, I_BORDER, "右边线切换");
+    x += 96;
+    RibStack2(TAB_TBL, x, yb, 96, X_BB, I_BORDER, "下边线切换",
+              X_BL, I_BORDER, "左边线切换");
+
+    /* 页面 */
+    x = 14;
+    RibBig(TAB_PAGE, &x, yb, B_PAGE, I_MARGIN, "纸张与边距");
+    x += 6;
+    RibStack2(TAB_PAGE, x, yb, 120, X_PA4, I_PAPER, "A4 210 × 297",
+              X_PLT, I_PAPER, "Letter 216 × 279");
+    x += 126;
+    RibStack3(TAB_PAGE, x, yb, 120,
+              X_MC, I_MARGIN, "常规 96 · 96",
+              X_MW, I_MARGIN, "窄 48 · 48",
+              X_MN, I_MARGIN, "宽 72 · 80");
+
+    /* 视图 */
+    x = 14;
+    RibBig(TAB_VIEW, &x, yb, B_ZIN,   I_ZIN,  "放大");
+    RibBig(TAB_VIEW, &x, yb, B_ZOUT,  I_ZOUT, "缩小");
+    RibBig(TAB_VIEW, &x, yb, B_Z100,  I_PAPER, "100%");
+    x += 6;
+    RibBig(TAB_VIEW, &x, yb, X_ABOUT, I_HELP, "关于");
+
+    /* 选项卡 */
+    int tx = 14;
+    for (int i = 0; i < TAB_N; i++)
+    {
+        g_tabR[i].id = i;
+        g_tabR[i].x = tx;
+        g_tabR[i].y = TITLE_H;
+        g_tabR[i].w = 58;
+        g_tabR[i].h = TABS_H;
+        tx += 60;
     }
 
-    for (int i = 0; i < g_nbtn; i++)
+    /* 标题栏右侧的 文档 / Qref */
+    g_swR[0].id = 0; g_swR[1].id = 1;
+}
+
+/* ---------- 三块：标题条 / 选项卡 / 功能区 ---------- */
+
+static void PaintTitleBar(void)
+{
+    cairo_t *cr = g_cr;
+    FillR(cr, 0, 0, g_w, TITLE_H, 0.984, 0.973, 0.945);
+    HLine(cr, 0, TITLE_H - 1, g_w, CL_LINE);
+
+    RoundR(cr, 12, 8, 19, 19, 5, CL_BLUE, 1);
+    MidText(cr, 12, 8, 19, 19, 12, 1, "Q", 1, 1, 1);
+
+    const char *name = "未命名";
+    char base[300];
+    if (g_path[0])
     {
-        struct Btn *b = &g_btn[i];
+        const char *sl = strrchr(g_path, '/');
+        name = sl ? sl + 1 : g_path;
+    }
+    snprintf(base, sizeof(base), "%s", name);
+    cairo_set_source_rgb(cr, CL_INK);
+    UiText(cr, 40, 9, 12, 0, base);
+
+    int nw = UiTextW(cr, 12, 0, base);
+    if (nw > 300) nw = 300;
+
+    /* 保存状态小绿点 */
+    cairo_set_source_rgb(cr, 0.431, 0.620, 0.447);
+    cairo_arc(cr, 40 + nw + 14, TITLE_H / 2.0, 1.6, 0, 2 * M_PI);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, 40 + nw + 20, 10, 10, 0, "已保存到本地");
+
+    /* 文档 / Qref 胶囊 */
+    int swx = g_w - 8 - 136;
+    if (swx > 40 + nw + 130)
+    {
+        RoundR(cr, swx, 7, 132, 20, 10, CL_SOFT, 1);
+        for (int i = 0; i < 2; i++)
+        {
+            g_swR[i].x = swx + 2 + i * 64;
+            g_swR[i].y = 9;
+            g_swR[i].w = 62;
+            g_swR[i].h = 16;
+            if (g_pageTab == i)
+                RoundR(cr, g_swR[i].x, g_swR[i].y, g_swR[i].w, g_swR[i].h, 8, 1, 1, 1, 1);
+        }
+        for (int k = 0; k < 2; k++)
+        {
+            int on = (g_pageTab == k);
+            MidText(cr, g_swR[k].x, g_swR[k].y, g_swR[k].w, g_swR[k].h, 11, on,
+                    k == 0 ? "文档" : "Qref 表格",
+                    on ? 0.106 : 0.290, on ? 0.133 : 0.318, on ? 0.173 : 0.357);
+        }
+    }
+}
+
+static void PaintTabs(void)
+{
+    cairo_t *cr = g_cr;
+    FillR(cr, 0, TITLE_H, g_w, TABS_H, 0.969, 0.957, 0.925);
+    HLine(cr, 0, TITLE_H + TABS_H - 1, g_w, CL_LINE);
+
+    for (int i = 0; i < TAB_N; i++)
+    {
+        struct Hot *b = &g_tabR[i];
+        int on = (g_tab == i);
+        if (on)
+        {
+            FillR(cr, b->x, b->y, b->w, b->h, CL_PAPER);
+            FillR(cr, b->x, b->y, b->w, 2, CL_BLUE);
+        }
+        MidText(cr, b->x, b->y + 2, b->w, b->h - 4, 12, on, TAB_LABEL[i],
+                on ? 0.118 : 0.290, on ? 0.227 : 0.318, on ? 0.420 : 0.357);
+    }
+}
+
+static void PaintRibbon(void)
+{
+    cairo_t *cr = g_cr;
+    FillR(cr, 0, TOP_H - RIBBON_H, g_w, RIBBON_H, CL_PAPER);
+    HLine(cr, 0, TOP_H - 1, g_w, CL_LINE);
+
+    for (int i = 0; i < g_nrib; i++)
+    {
+        struct Rib *r = &g_rib[i];
+        if (r->tab != g_tab) continue;
+
         int on = 0;
-        if (b->id == B_BOLD && g_doc.curBold) on = 1;
-        if (b->id == B_UNDER && g_doc.curUnder) on = 1;
-        if (b->id == B_LIST || b->id == B_NUM)
+        if (r->id == B_BOLD && g_doc.curBold) on = 1;
+        if (r->id == B_UNDER && g_doc.curUnder) on = 1;
+        int al = CurAlign();
+        if (r->id == B_LEFT && al == 0) on = 1;
+        if (r->id == B_CENTER && al == 1) on = 1;
+        if (r->id == B_RIGHT && al == 2) on = 1;
+        if (r->id == B_LIST || r->id == B_NUM)
         {
             int par, off;
             QDocLocate(&g_doc, g_doc.pos, &par, &off);
             if (par >= 0 && par < g_doc.npar)
             {
-                if (b->id == B_LIST && g_doc.paras[par].list == 1) on = 1;
-                if (b->id == B_NUM && g_doc.paras[par].list == 2) on = 1;
+                if (r->id == B_LIST && g_doc.paras[par].list == 1) on = 1;
+                if (r->id == B_NUM && g_doc.paras[par].list == 2) on = 1;
             }
         }
-        cairo_set_source_rgb(cr, on ? 0.83 : 0.99, on ? 0.89 : 0.99, on ? 0.98 : 1.0);
-        cairo_rectangle(cr, b->x, b->y, b->w, b->h);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgb(cr, 0.78, 0.80, 0.84);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
 
-        /* 取回标签 */
-        const char *lab = "";
-        switch (b->id)
+        if (on)
+            RoundR(cr, r->x, r->y, r->w, r->h, 5, 0.878, 0.910, 0.965, 1);
+
+        if (r->kind == 0)          /* 大按钮 */
         {
-        case B_NEW: lab = "新建"; break;      case B_OPEN: lab = "打开"; break;
-        case B_SAVE: lab = "保存"; break;     case B_TXT: lab = "导出TXT"; break;
-        case B_IMG: lab = "插图"; break;      case B_TBL: lab = "表格"; break;
-        case B_HDR: lab = "页眉"; break;      case B_FTR: lab = "页脚"; break;
-        case B_UNDO: lab = "撤销"; break;     case B_REDO: lab = "重做"; break;
-        case B_BOLD: lab = "B 粗"; break;     case B_UNDER: lab = "U 线"; break;
-        case B_SZDN: lab = "字-"; break;      case B_SZUP: lab = "字+"; break;
-        case B_LEFT: lab = "左"; break;       case B_CENTER: lab = "中"; break;
-        case B_RIGHT: lab = "右"; break;      case B_LINE: lab = "行距"; break;
-        case B_INDENT: lab = "缩进"; break;   case B_ZOUT: lab = "缩小"; break;
-        case B_ZIN: lab = "放大"; break;      case B_Z100: lab = "100%"; break;
-        case B_PAGE: lab = "页面"; break;      case B_LIST: lab = "列表"; break;
-        case B_NUM: lab = "编号"; break;       case B_SPACE: lab = "段距"; break;
-        case B_FIND: lab = "查找"; break;      case B_REPL: lab = "替换"; break;
-        case B_COPY: lab = "复制"; break;      case B_CUT: lab = "剪切"; break;
-        case B_PASTE: lab = "粘贴"; break;     case B_PDF: lab = "导出PDF"; break;
-        case B_PRINT: lab = "打印"; break;     case B_MERGE: lab = "合并右"; break;
-        case B_MERGV: lab = "合并下"; break;   case B_BORDER: lab = "边框"; break;
-        case B_THEAD: lab = "表头"; break;
+            DrawIco(cr, r->icon, r->x + (r->w - 26) / 2, r->y + 8, 26, CL_INK2);
+            MidText(cr, r->x, r->y + 36, r->w, 20, 10, 0, r->label, CL_INK2);
         }
-        cairo_set_source_rgb(cr, 0.13, 0.14, 0.16);
-        int tw = UiTextW(cr, 13, 0, lab);
-        UiText(cr, b->x + (b->w - tw) / 2, b->y + 4, 13, 0, lab);
+        else if (r->kind == 1)     /* 小按钮 */
+        {
+            DrawIco(cr, r->icon, r->x + 6, r->y + 5, 14, CL_INK2);
+            cairo_set_source_rgb(cr, CL_INK2);
+            UiText(cr, r->x + 24, r->y + 4, 10, 0, r->label);
+        }
+        else                       /* 字段 */
+        {
+            RoundR(cr, r->x, r->y, r->w, r->h, 4, 1, 1, 1, 1);
+            RoundR(cr, r->x, r->y, r->w, r->h, 4, 0.796, 0.780, 0.729, 0);
+            cairo_set_source_rgb(cr, CL_INK);
+            UiText(cr, r->x + 7, r->y + 4, 11, 0, r->label);
+            cairo_move_to(cr, r->x + r->w - 14, r->y + 10);
+            cairo_line_to(cr, r->x + r->w - 8, r->y + 10);
+            cairo_line_to(cr, r->x + r->w - 11, r->y + 15);
+            cairo_close_path(cr);
+            cairo_set_source_rgb(cr, CL_INK3);
+            cairo_fill(cr);
+        }
+    }
+
+    /* 分组竖线与组名 */
+    static const char *G_FILE[] = { "文件", "格式", "输出", 0 };
+    static const char *G_HOME[] = { "字体", "段落对齐", "列表与间距", "编辑", "剪贴板", 0 };
+    static const char *G_INS[]  = { "对象", "页眉与页脚", 0 };
+    static const char *G_TBL[]  = { "结构", "边框", 0 };
+    static const char *G_PAGE[] = { "页面设置", "纸张", "页边距", 0 };
+    static const char *G_VIEW[] = { "显示比例", "其他", 0 };
+    const char **gl = G_HOME;
+    if (g_tab == TAB_FILE) gl = G_FILE;
+    else if (g_tab == TAB_INS) gl = G_INS;
+    else if (g_tab == TAB_TBL) gl = G_TBL;
+    else if (g_tab == TAB_PAGE) gl = G_PAGE;
+    else if (g_tab == TAB_VIEW) gl = G_VIEW;
+
+    /* 每组的右边界 = 同组里最右的项；用简单办法：按 tab 顺序扫 */
+    int gi = 0;
+    for (int i = 0; i < g_nrib && gl[gi]; i++)
+    {
+        struct Rib *r = &g_rib[i];
+        if (r->tab != g_tab) continue;
+        int nextSameGroup = 0;
+        if (i + 1 < g_nrib)
+        {
+            struct Rib *n = &g_rib[i + 1];
+            if (n->tab == g_tab && n->x <= r->x + r->w + 4)
+                nextSameGroup = 1;
+        }
+        if (!nextSameGroup)
+        {
+            /* 组的右端 */
+            int xr = r->x + r->w;
+            const char *lab = gl[gi] ? gl[gi] : "";
+            int tw = UiTextW(cr, 10, 0, lab);
+            cairo_set_source_rgb(cr, CL_INK3);
+            UiText(cr, xr - tw, TOP_H - 18, 10, 0, lab);
+            gi++;
+            if (gl[gi])
+            {
+                cairo_set_source_rgb(cr, 0.878, 0.855, 0.808);
+                cairo_set_line_width(cr, 1);
+                cairo_move_to(cr, xr + 6.5, TITLE_H + TABS_H + 10);
+                cairo_line_to(cr, xr + 6.5, TOP_H - 28);
+                cairo_stroke(cr);
+            }
+        }
     }
 }
+
+/* ---------- 左栏缩略图 ---------- */
+
+static void PaintLeftBar(void)
+{
+    cairo_t *cr = g_cr;
+    int y0 = TOP_H, y1 = g_h - STATUS_H;
+    FillR(cr, 0, y0, LEFT_W, y1 - y0, 0.969, 0.957, 0.925);
+    cairo_set_source_rgb(cr, CL_LINE);
+    cairo_set_line_width(cr, 1);
+    cairo_move_to(cr, LEFT_W - 0.5, y0);
+    cairo_line_to(cr, LEFT_W - 0.5, y1);
+    cairo_stroke(cr);
+
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, 14, y0 + 8, 10, 0, "页面");
+
+    double pw = DocPW(), ph = DocPH();
+    double step = ph * g_scale + QPAGE_GAP;
+    int curPage = (g_scroll + 1) / (int)(step > 1 ? step : 1);
+
+    int ty = y0 + 24;
+    g_nthumb = 0;
+    for (int i = 0; i < g_L.n && ty < y1 - 40; i++)
+    {
+        double tw = LEFT_W - 40;
+        double th = tw * ph / pw;
+        double tx = 14;
+
+        g_thumbR[g_nthumb].id = i;
+        g_thumbR[g_nthumb].x = (int)tx - 4;
+        g_thumbR[g_nthumb].y = (int)ty - 3;
+        g_thumbR[g_nthumb].w = (int)tw + 8;
+        g_thumbR[g_nthumb].h = (int)th + 22;
+        g_nthumb++;
+
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.10);
+        cairo_rectangle(cr, tx + 2, ty + 2, tw, th);
+        cairo_fill(cr);
+        cairo_save(cr);
+        cairo_rectangle(cr, tx, ty, tw, th);
+        cairo_clip(cr);
+        RenderPage(cr, &g_doc, &g_L, i, tx, ty, tw / pw);
+        cairo_restore(cr);
+
+        cairo_set_source_rgb(cr, (i == curPage) ? CL_BLUE : 0.78, 0.78, 0.80);
+        cairo_set_line_width(cr, (i == curPage) ? 1.6 : 1.0);
+        cairo_rectangle(cr, tx - 0.5, ty - 0.5, tw + 1, th + 1);
+        cairo_stroke(cr);
+
+        char nb[16];
+        snprintf(nb, sizeof(nb), "%d", i + 1);
+        MidText(cr, tx, ty + th + 3, tw, 14, 10, 0, nb, CL_INK3);
+
+        ty += th + 22;
+    }
+}
+
+/* ---------- 右栏属性 ---------- */
+
+static void RbRow(int y, const char *label, const char *value)
+{
+    cairo_t *cr = g_cr;
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, g_w - RIGHT_W + 14, y + 3, 10, 0, label);
+    int vw = 108;
+    int vx = g_w - 14 - vw;
+    RoundR(cr, vx, y - 2, vw, 22, 4, 1, 1, 1, 1);
+    RoundR(cr, vx, y - 2, vw, 22, 4, 0.796, 0.780, 0.729, 0);
+    MidText(cr, vx, y - 2, vw, 22, 10, 0, value, CL_INK);
+}
+
+static void RbChips(int y, const char *const *labels, int n, int sel, int id0)
+{
+    cairo_t *cr = g_cr;
+    int x0 = g_w - RIGHT_W + 14;
+    int total = g_w - 14 - x0;
+    int gap = 4;
+    int cw = (total - (n - 1) * gap) / n;
+    for (int i = 0; i < n; i++)
+    {
+        int x = x0 + i * (cw + gap);
+        int on = (sel == i);
+        RoundR(cr, x, y, cw, 22, 4, on ? 0.118 : 1, on ? 0.227 : 1, on ? 0.420 : 1, 1);
+        RoundR(cr, x, y, cw, 22, 4, on ? 0.118 : 0.796, on ? 0.227 : 0.780,
+               on ? 0.420 : 0.729, 0);
+        MidText(cr, x, y, cw, 22, 10, on, labels[i], on ? 1 : CL_INK2);
+        if (g_nrb < 24)
+        {
+            g_rbR[g_nrb].id = id0 + i;
+            g_rbR[g_nrb].x = x; g_rbR[g_nrb].y = y;
+            g_rbR[g_nrb].w = cw; g_rbR[g_nrb].h = 22;
+            g_nrb++;
+        }
+    }
+}
+
+static void PaintRightBar(void)
+{
+    cairo_t *cr = g_cr;
+    int y0 = TOP_H, y1 = g_h - STATUS_H;
+    int rx = g_w - RIGHT_W;
+    FillR(cr, rx, y0, RIGHT_W, y1 - y0, 0.984, 0.973, 0.945);
+    cairo_set_source_rgb(cr, CL_LINE);
+    cairo_set_line_width(cr, 1);
+    cairo_move_to(cr, rx + 0.5, y0);
+    cairo_line_to(cr, rx + 0.5, y1);
+    cairo_stroke(cr);
+
+    g_nrb = 0;
+    static const char *RB_TAB[3] = { "段落", "字符", "页面" };
+    int tw = (RIGHT_W - 28) / 3;
+    for (int i = 0; i < 3; i++)
+    {
+        int on = (g_rbTab == i);
+        MidText(cr, rx + 14 + i * tw, y0 + 6, tw, 24, 10, on, RB_TAB[i],
+                on ? 0.118 : 0.478, on ? 0.227 : 0.502, on ? 0.420 : 0.537);
+        if (on)
+        {
+            cairo_set_source_rgb(cr, CL_BLUE);
+            cairo_rectangle(cr, rx + 14 + i * tw + 6, y0 + 28, tw - 12, 1.6);
+            cairo_fill(cr);
+        }
+        if (g_nrb < 24)
+        {
+            g_rbR[g_nrb].id = 200 + i;
+            g_rbR[g_nrb].x = rx + 14 + i * tw; g_rbR[g_nrb].y = y0 + 6;
+            g_rbR[g_nrb].w = tw; g_rbR[g_nrb].h = 24;
+            g_nrb++;
+        }
+    }
+    HLine(cr, rx + 14, y0 + 33, RIGHT_W - 28, CL_LINE);
+
+    int y = y0 + 46;
+    if (g_rbTab == 0)
+    {
+        char v[64];
+        QPara *p0 = (g_doc.npar > 0) ? &g_doc.paras[0] : NULL;
+        RbRow(y, "行距", "单倍");
+        y += 34;
+        if (p0) snprintf(v, sizeof(v), "%d / %d pt", p0->sb, p0->sa);
+        else    snprintf(v, sizeof(v), "0 / 0 pt");
+        RbRow(y, "段前 / 段后", v);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "对齐");
+        y += 18;
+        static const char *AL[3] = { "左", "中", "右" };
+        RbChips(y, AL, 3, CurAlign(), 110);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "列表");
+        y += 18;
+        static const char *LI[3] = { "无", "• 点", "1. 号" };
+        int lsel = 0, lpar = 0, loff = 0;
+        QDocLocate(&g_doc, g_doc.pos, &lpar, &loff);
+        if (lpar >= 0 && lpar < g_doc.npar)
+            lsel = g_doc.paras[lpar].list == 1 ? 1 : (g_doc.paras[lpar].list == 2 ? 2 : 0);
+        RbChips(y, LI, 3, lsel, 120);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "单元格边框");
+        y += 18;
+        static const char *BD[4] = { "上", "右", "下", "左" };
+        int sel = -1, cell = 0, par = 0;
+        if (CurCell(&cell))
+        {
+            int par2, off2;
+            QDocLocate(&g_doc, g_doc.pos, &par2, &off2);
+            (void)par;
+            int mask = g_doc.paras[par2].cborder[cell];
+            (void)mask;
+        }
+        RbChips(y, BD, 4, sel, 130);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "页面");
+        y += 18;
+        RbRow(y, "纸张", g_doc.pw == 816 ? "Letter" : "A4");
+        y += 34;
+        snprintf(v, sizeof(v), "%d · %d", g_doc.mt, g_doc.ml);
+        RbRow(y, "页边距", v);
+    }
+    else if (g_rbTab == 1)
+    {
+        char v[64];
+        snprintf(v, sizeof(v), "%d pt", CurPt());
+        RbRow(y, "字号", v);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "字形");
+        y += 18;
+        static const char *ST[3] = { "B", "U", "A" };
+        RbChips(y, ST, 3, g_doc.curBold ? 0 : (g_doc.curUnder ? 1 : -1), 140);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "缩放");
+        y += 18;
+        static const char *ZP[2] = { "增大字号", "减小字号" };
+        RbChips(y, ZP, 2, -1, 143);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "统计");
+        y += 18;
+        snprintf(v, sizeof(v), "%d 字", QDocTextLen(&g_doc));
+        RbRow(y, "文字字数", v);
+    }
+    else
+    {
+        char v[64];
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "纸张");
+        y += 18;
+        static const char *PP[2] = { "A4", "Letter" };
+        RbChips(y, PP, 2, g_doc.pw == 816 ? 1 : 0, 150);
+        y += 34;
+        cairo_set_source_rgb(cr, CL_INK3);
+        UiText(cr, rx + 14, y + 3, 10, 0, "页边距");
+        y += 18;
+        static const char *MM[3] = { "常规", "窄", "宽" };
+        RbChips(y, MM, 3, -1, 152);
+        y += 34;
+        RbRow(y, "上 / 左", (snprintf(v, sizeof(v), "%d · %d", g_doc.mt, g_doc.ml), v));
+        y += 34;
+        RbRow(y, "下 / 右", (snprintf(v, sizeof(v), "%d · %d", g_doc.mb, g_doc.mr), v));
+        y += 34;
+        RoundR(cr, rx + 14, y, RIGHT_W - 28, 26, 5, CL_BLUE, 1);
+        MidText(cr, rx + 14, y, RIGHT_W - 28, 26, 10, 1, "页面设置…", 1, 1, 1);
+        g_rbR[g_nrb].id = B_PAGE;
+        g_rbR[g_nrb].x = rx + 14; g_rbR[g_nrb].y = y;
+        g_rbR[g_nrb].w = RIGHT_W - 28; g_rbR[g_nrb].h = 26;
+        g_nrb++;
+    }
+}
+
+/* ---------- 状态栏 ---------- */
+
+/* ---------- 状态栏 ---------- */
+
+static void DrawStatus(void)
+{
+    cairo_t *cr = g_cr;
+    int y = g_h - STATUS_H;
+    FillR(cr, 0, y, g_w, STATUS_H, 0.984, 0.973, 0.945);
+    HLine(cr, 0, y, g_w, CL_LINE);
+
+    char left[240];
+    snprintf(left, sizeof(left), "编辑中   字数 %d · 段 %d · 表 %d",
+             QDocTextLen(&g_doc), g_doc.npar, g_doc.ntbl);
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, 14, y + 7, 10, 0, left);
+
+    int page = 1, cx = 0, cy = 0, ch = 0;
+    LayoutCaretRect(&g_L, &g_doc, g_doc.pos, &page, &cx, &cy, &ch);
+    char mid[64];
+    snprintf(mid, sizeof(mid), "第 %d 页 / 共 %d 页", page + 1, g_L.n);
+    int mw = UiTextW(cr, 10, 0, mid);
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, (g_w - mw) / 2, y + 7, 10, 0, mid);
+
+    /* 右侧缩放 */
+    int zx = g_w - 190;
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, zx, y + 7, 10, 0, "缩放");
+    cairo_set_source_rgb(cr, 0.855, 0.831, 0.776);
+    cairo_set_line_width(cr, 2);
+    cairo_move_to(cr, zx + 34, y + STATUS_H / 2.0);
+    cairo_line_to(cr, zx + 104, y + STATUS_H / 2.0);
+    cairo_stroke(cr);
+    double zp = (g_scale - 0.5) / 2.5;
+    if (zp < 0) zp = 0;
+    if (zp > 1) zp = 1;
+    cairo_set_source_rgb(cr, CL_BLUE);
+    cairo_arc(cr, zx + 34 + zp * 70, y + STATUS_H / 2.0, 4, 0, 2 * M_PI);
+    cairo_fill(cr);
+
+    char zs[16];
+    snprintf(zs, sizeof(zs), "%d%%", (int)(g_scale * 100));
+    cairo_set_source_rgb(cr, CL_INK2);
+    UiText(cr, g_w - 60, y + 7, 10, 0, zs);
+}
+
+/* ---------- Qref 入口卡 ---------- */
+
+static void PaintQrefCard(void)
+{
+    cairo_t *cr = g_cr;
+    int y0 = TOP_H, y1 = g_h - STATUS_H;
+    FillR(cr, 0, y0, g_w, y1 - y0, CL_DESK);
+
+    int cw = 520, chh = 268;
+    int cx = (g_w - cw) / 2, cy = y0 + (y1 - y0 - chh) / 2;
+    if (cy < y0 + 20) cy = y0 + 20;
+
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.10);
+    cairo_rectangle(cr, cx + 3, cy + 4, cw, chh);
+    cairo_fill(cr);
+    FillR(cr, cx, cy, cw, chh, 1, 1, 1);
+    FillR(cr, cx, cy, cw, 3, CL_BLUE);
+
+    RoundR(cr, cx + 28, cy + 30, 30, 30, 8, CL_BLUE, 1);
+    MidText(cr, cx + 28, cy + 30, 30, 30, 15, 1, "Q", 1, 1, 1);
+
+    cairo_set_source_rgb(cr, CL_INK);
+    UiText(cr, cx + 70, cy + 30, 13, 1, "Qref 纯表格");
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, cx + 70, cy + 52, 10, 0, "单独成程序，Officer 只留入口");
+
+    HLine(cr, cx + 28, cy + 86, cw - 56, CL_LINE);
+
+    cairo_set_source_rgb(cr, CL_INK2);
+    UiText(cr, cx + 28, cy + 104, 11, 0, "按你定的排期，纯表格从 Officer 里拆出来，单独一个 Qref。");
+    UiText(cr, cx + 28, cy + 128, 11, 0, "这一版保留这个开关：装上 Qref 之后，点它会直接拉起 Qref。");
+    UiText(cr, cx + 28, cy + 152, 11, 0, "表格在正文里的那套（合并、边框、表头跨页）仍然在文档里用。");
+
+    RoundR(cr, cx + 28, cy + 196, 120, 32, 6, CL_BLUE, 1);
+    MidText(cr, cx + 28, cy + 196, 120, 32, 11, 1, "切回文档", 1, 1, 1);
+    g_qrefX = cx + 28;
+    g_qrefY = cy + 196;
+}
+
 
 static void DrawSelection(void)
 {
@@ -873,43 +1766,6 @@ static void DrawCaret(void)
     cairo_fill(g_cr);
 }
 
-static void DrawStatus(void)
-{
-    cairo_t *cr = g_cr;
-    int y = g_h - STATUS_H;
-    cairo_set_source_rgb(cr, 0.965, 0.968, 0.976);
-    cairo_rectangle(cr, 0, y, g_w, STATUS_H);
-    cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.86, 0.87, 0.89);
-    cairo_move_to(cr, 0, y + 0.5);
-    cairo_line_to(cr, g_w, y + 0.5);
-    cairo_stroke(cr);
-
-    int page = 1, x = 0, cy = 0, chh = 0;
-    LayoutCaretRect(&g_L, &g_doc, g_doc.pos, &page, &x, &cy, &chh);
-
-    page += 1;   /* LayoutCaretRect 给的是 0 基页号 */
-    char s[400];
-    if (g_path[0])
-    {
-        const char *base = strrchr(g_path, '/');
-        snprintf(s, sizeof(s), "第 %d / %d 页   ·   %d 字   ·   %s   ·   %d%%", page, g_L.n,
-                 QDocTextLen(&g_doc), base ? base + 1 : g_path, (int)(g_scale * 100));
-    }
-    else
-        snprintf(s, sizeof(s), "第 %d / %d 页   ·   %d 字   ·   未命名.qrof   ·   %d%%", page, g_L.n,
-                 QDocTextLen(&g_doc), (int)(g_scale * 100));
-    cairo_set_source_rgb(cr, 0.30, 0.32, 0.36);
-    UiText(cr, 10, y + 5, 12, 0, s);
-
-    if (g_msg[0])
-    {
-        int w = UiTextW(cr, 12, 0, g_msg);
-        cairo_set_source_rgb(cr, 0.16, 0.36, 0.60);
-        UiText(cr, g_w - w - 12, y + 5, 12, 0, g_msg);
-    }
-}
-
 static void DrawPrompt(void)
 {
     cairo_t *cr = g_cr;
@@ -965,22 +1821,51 @@ static void DrawAll(void)
     if (!g_cr) return;
     cairo_t *cr = g_cr;
 
-    cairo_set_source_rgb(cr, 1, 1, 1);
-    cairo_rectangle(cr, 0, 0, g_w, g_h);
-    cairo_fill(cr);
+    FillR(cr, 0, 0, g_w, g_h, CL_DESK);
 
-    /* 页面区：先裁到页面区域，再画 */
-    cairo_save(cr);
-    cairo_rectangle(cr, 0, TOOL_H, g_w, g_h - TOOL_H - STATUS_H);
-    cairo_clip(cr);
-    int viewH = g_h - TOOL_H - STATUS_H;
-    RenderView(cr, &g_doc, &g_L, g_scale, g_scroll - TOOL_H, g_w, viewH + TOOL_H);
-    DrawSelection();
-    DrawCaret();
-    cairo_restore(cr);
+    if (g_pageTab == 1)
+    {
+        PaintQrefCard();
+    }
+    else
+    {
+        cairo_save(cr);
+        cairo_rectangle(cr, LEFT_W, TOP_H, g_w - LEFT_W - RIGHT_W, g_h - TOP_H - STATUS_H);
+        cairo_clip(cr);
+        FillR(cr, LEFT_W, TOP_H, g_w - LEFT_W - RIGHT_W, g_h - TOP_H - STATUS_H, CL_DESK);
 
-    DrawToolbar();
+        double step = DocPH() * g_scale + QPAGE_GAP;
+        double ox = PageOx();
+        for (int i = 0; i < g_L.n; i++)
+        {
+            double oy = PageOy(i);
+            double ph = DocPH() * g_scale;
+            if (oy > g_h - STATUS_H) break;
+            if (oy + ph < TOP_H) continue;
+            cairo_set_source_rgba(cr, 0, 0, 0, 0.10);
+            cairo_rectangle(cr, ox + 3, oy + 4, DocPW() * g_scale, ph);
+            cairo_fill(cr);
+            cairo_set_source_rgb(cr, 0.780, 0.773, 0.749);
+            cairo_set_line_width(cr, 1);
+            cairo_rectangle(cr, ox - 0.5, oy - 0.5, DocPW() * g_scale + 1, ph + 1);
+            cairo_stroke(cr);
+            RenderPage(cr, &g_doc, &g_L, i, ox, oy, g_scale);
+        }
+        (void)step;
+        DrawSelection();
+        DrawCaret();
+        cairo_restore(cr);
+
+        PaintLeftBar();
+        PaintRightBar();
+    }
+
+    LayoutRibbon();
+    PaintTitleBar();
+    PaintTabs();
+    PaintRibbon();
     DrawStatus();
+
     if (g_promptId) DrawPrompt();
 
     cairo_surface_flush(g_surf);
@@ -991,8 +1876,9 @@ static void DrawAll(void)
 
 static void HitAt(int vx, int vy, int resetAnchor)
 {
-    if (vy < TOOL_H || vy > g_h - STATUS_H) return;
-    double docY = vy - TOOL_H + g_scroll;
+    if (vy < TOP_H || vy > g_h - STATUS_H) return;
+    if (vx < LEFT_W || vx >= g_w - RIGHT_W) return;
+    double docY = vy - TOP_H - 22 + g_scroll;
     double step = DocPH() * g_scale + QPAGE_GAP;
     int page = (int)(docY / step);
     if (page < 0) page = 0;
@@ -1367,10 +2253,78 @@ static void DragCol(int sx)
     Relayout();
 }
 
+/* 单边/整圈边框切换：mask bit0 上 bit1 右 bit2 下 bit3 左 */
+static void DoBorderMask(int mask)
+{
+    int cell;
+    int par = CurCell(&cell);
+    if (par < 0) { Say("光标不在表格里"); return; }
+    UndoPush();
+    QPara *q = &g_doc.paras[par];
+    if (mask == 15)
+        QDocTableBorder(&g_doc, par, cell, 15, ((q->cborder[cell] & 15) == 15) ? 0 : 1);
+    else
+        QDocTableBorder(&g_doc, par, cell, mask, (q->cborder[cell] & mask) ? 0 : 1);
+    Relayout();
+    Say("边框已切换");
+}
+
 static void RunButton(int id)
 {
     switch (id)
     {
+    case X_DOCX:
+        g_promptId = B_OPEN;
+        g_promptTitle = "导入 DOCX（只读）";
+        g_promptHint = "输入 .docx 路径，导进来只能看，改完存 QROF";
+        DefaultPath(g_promptBuf, sizeof(g_promptBuf));
+        g_promptLen = (int)strlen(g_promptBuf);
+        break;
+    case X_SAVEDOC:
+        Say("DOCX / DOC 另存排到 1.0 最后，这一版只出 QROF");
+        break;
+    case X_QROF: {
+        g_promptId = B_SAVE;
+        g_promptTitle = "导出 QROF";
+        g_promptHint = "输入 .qrof 路径，没写扩展名会自动补";
+        if (g_path[0]) snprintf(g_promptBuf, sizeof(g_promptBuf), "%s", g_path);
+        else DefaultPath(g_promptBuf, sizeof(g_promptBuf));
+        g_promptLen = (int)strlen(g_promptBuf);
+        break;
+    }
+    case X_RTF:
+        Say("RTF 走的是 Windows 的 richedit，Linux 这边只出 QROF / TXT / PDF");
+        break;
+    case X_PA4:
+        UndoPush(); QDocPageSetup(&g_doc, 0, g_doc.ml, g_doc.mt, g_doc.mr, g_doc.mb);
+        Relayout(); Say("纸张改为 A4");
+        break;
+    case X_PLT:
+        UndoPush(); QDocPageSetup(&g_doc, 1, g_doc.ml, g_doc.mt, g_doc.mr, g_doc.mb);
+        Relayout(); Say("纸张改为 Letter");
+        break;
+    case X_MC:
+        UndoPush(); QDocPageSetup(&g_doc, g_doc.pw == 816 ? 1 : 0, 96, 96, 96, 96);
+        Relayout(); Say("页边距：常规 96");
+        break;
+    case X_MW:
+        UndoPush(); QDocPageSetup(&g_doc, g_doc.pw == 816 ? 1 : 0, 48, 48, 48, 48);
+        Relayout(); Say("页边距：窄 48");
+        break;
+    case X_MN:
+        UndoPush(); QDocPageSetup(&g_doc, g_doc.pw == 816 ? 1 : 0, 72, 72, 80, 80);
+        Relayout(); Say("页边距：宽 72 · 80");
+        break;
+    case X_BON:  DoBorderMask(15); break;
+    case X_BOFF: DoBorderMask(15); break;
+    case X_BT:   DoBorderMask(1);  break;
+    case X_BR:   DoBorderMask(2);  break;
+    case X_BB:   DoBorderMask(4);  break;
+    case X_BL:   DoBorderMask(8);  break;
+    case X_QREF: g_pageTab = 1; break;
+    case X_ABOUT:
+        Say("Quiddre Officer " APP_VER "  ·  © 2026 Quiddre (LZM). All Rights Reserved.");
+        break;
     case B_NEW: DoNew(); break;
     case B_OPEN:
         g_promptId = B_OPEN;
@@ -1865,19 +2819,84 @@ int main(int argc, char **argv)
                         g_promptId = 0;          /* 点框外 = 取消 */
                     continue;
                 }
-                if (ev.xbutton.y < TOOL_H)
                 {
-                    for (int i = 0; i < g_nbtn; i++)
-                        if (ev.xbutton.x >= g_btn[i].x && ev.xbutton.x < g_btn[i].x + g_btn[i].w &&
-                            ev.xbutton.y >= g_btn[i].y && ev.xbutton.y < g_btn[i].y + g_btn[i].h)
-                        {
-                            if (getenv("QDBG")) fprintf(stderr, "btn id=%d at %d,%d (%d,%d %dx%d)\n", g_btn[i].id, ev.xbutton.x, ev.xbutton.y, g_btn[i].x, g_btn[i].y, g_btn[i].w, g_btn[i].h);
-                            RunButton(g_btn[i].id);
-                            break;
-                        }
-                }
-                else
-                {
+                    int mx = ev.xbutton.x, my = ev.xbutton.y;
+
+                    /* 标题条：文档 / Qref 胶囊 */
+                    if (my < TITLE_H)
+                    {
+                        for (int i = 0; i < 2; i++)
+                            if (mx >= g_swR[i].x && mx < g_swR[i].x + g_swR[i].w &&
+                                my >= g_swR[i].y && my < g_swR[i].y + g_swR[i].h)
+                            {
+                                g_pageTab = i;
+                                break;
+                            }
+                        break;
+                    }
+                    /* 选项卡 */
+                    if (my < TITLE_H + TABS_H)
+                    {
+                        for (int i = 0; i < TAB_N; i++)
+                            if (mx >= g_tabR[i].x && mx < g_tabR[i].x + g_tabR[i].w)
+                            {
+                                g_tab = i;
+                                break;
+                            }
+                        break;
+                    }
+                    /* 功能区 */
+                    if (my < TOP_H)
+                    {
+                        for (int i = 0; i < g_nrib; i++)
+                            if (g_rib[i].tab == g_tab &&
+                                mx >= g_rib[i].x && mx < g_rib[i].x + g_rib[i].w &&
+                                my >= g_rib[i].y && my < g_rib[i].y + g_rib[i].h)
+                            {
+                                if (getenv("QDBG"))
+                                    fprintf(stderr, "rib id=%d\n", g_rib[i].id);
+                                RunButton(g_rib[i].id);
+                                break;
+                            }
+                        break;
+                    }
+                    /* Qref 占位卡 */
+                    if (g_pageTab == 1)
+                    {
+                        if (mx >= g_qrefX && mx < g_qrefX + 120 &&
+                            my >= g_qrefY && my < g_qrefY + 32)
+                            g_pageTab = 0;
+                        break;
+                    }
+                    /* 左栏缩略图：跳到那一页 */
+                    if (mx < LEFT_W)
+                    {
+                        double step = DocPH() * g_scale + QPAGE_GAP;
+                        for (int i = 0; i < g_nthumb; i++)
+                            if (mx >= g_thumbR[i].x && mx < g_thumbR[i].x + g_thumbR[i].w &&
+                                my >= g_thumbR[i].y && my < g_thumbR[i].y + g_thumbR[i].h)
+                            {
+                                g_scroll = (int)(i * step);
+                                break;
+                            }
+                        break;
+                    }
+                    /* 右栏 */
+                    if (mx >= g_w - RIGHT_W)
+                    {
+                        for (int i = 0; i < g_nrb; i++)
+                            if (mx >= g_rbR[i].x && mx < g_rbR[i].x + g_rbR[i].w &&
+                                my >= g_rbR[i].y && my < g_rbR[i].y + g_rbR[i].h)
+                            {
+                                int id = g_rbR[i].id;
+                                if (id >= 200 && id <= 202) g_rbTab = id - 200;
+                                else RunButton(id);
+                                break;
+                            }
+                        break;
+                    }
+
+                    /* 正文 */
                     if (ev.xbutton.button == 4) { g_scroll -= 60; if (g_scroll < 0) g_scroll = 0; }
                     else if (ev.xbutton.button == 5) { g_scroll += 60; Relayout(); }
                     else
