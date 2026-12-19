@@ -5,6 +5,7 @@
  *   2 = .qrof 文档
  *   3 = .qref 表格
  *   4 = .qrsl 幻灯片
+ *   2/3 也复用于 .md / .csv / .tsv（0.9.7 起）
  * register.bat 里的 DefaultIcon 就是按这些 ID 挂的，别改号。
  */
 1 ICON "build\\icon.ico"
@@ -13,8 +14,8 @@
 4 ICON "build\\qrsl.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,9,4,0
- PRODUCTVERSION 0,9,4,0
+ FILEVERSION 0,9,7,0
+ PRODUCTVERSION 0,9,7,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -27,11 +28,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Quiddre"
             VALUE "FileDescription", "Quiddre Officer"
-            VALUE "FileVersion", "0.9.4"
+            VALUE "FileVersion", "0.9.7"
             VALUE "InternalName", "QuiddreOfficer"
             VALUE "OriginalFilename", "QuiddreOfficer.exe"
             VALUE "ProductName", "Quiddre Officer"
-            VALUE "ProductVersion", "0.9.4"
+            VALUE "ProductVersion", "0.9.7"
             VALUE "LegalCopyright", "© 2026 Quiddre (LZM). All Rights Reserved."
         END
     END

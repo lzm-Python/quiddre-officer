@@ -25,9 +25,11 @@
 #include "qref.h"
 #include "qsl.h"
 #include "oofile.h"
+#include "md.h"
+#include "csv.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.6"
+#define APP_VER    L"0.9.7"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2647,10 +2649,12 @@ static void DoOpen(void)
                             L"Word 文档 (*.docx)\0*.docx\0"
                             L"Excel 工作簿 (*.xlsx)\0*.xlsx\0"
                             L"PowerPoint (*.pptx)\0*.pptx\0"
+                            L"Markdown (*.md)\0*.md;*.markdown\0"
+                            L"CSV / TSV (*.csv;*.tsv)\0*.csv;*.tsv\0"
                             L"RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / RTF 可以，老 .doc 和 .ppt 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / MD / CSV / RTF 可以，老 .doc 和 .ppt 还不支持。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -2928,6 +2932,21 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
+    if (EndsWithI(path, L".csv") || EndsWithI(path, L".tsv"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!QCsvLoad(&tmp, path, QCsvSepFor(path))) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        return TRUE;
+    }
+
     if (EndsWithI(path, L".xlsx"))
     {
         QRef tmp;
@@ -2963,6 +2982,11 @@ static BOOL LoadAny(const wchar_t *path)
     /* 打开新文件不压撤销栈：否则一按 Ctrl+Z 就把文档撤成空白 */
     if (EndsWithI(path, L".rtf"))        ok = ImportRtf(path);
     else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
+    {
+        QDocClear(&g_doc);
+        ok = MdLoad(&g_doc, path) ? TRUE : FALSE;
+    }
     else                                 ok = QrofLoad(&g_doc, path);
 
     if (ok)

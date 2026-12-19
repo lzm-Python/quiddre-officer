@@ -34,7 +34,7 @@ if exist "build\icon.ico" (
   echo [!] build\icon.ico missing, building without icon resources
 )
 
-gcc -O2 -municode -mwindows -Wall -Wextra -DUNICODE -D_UNICODE src\main.c src\qdoc.c src\qref.c src\qsl.c src\layout.c src\docx.c src\oozip.c src\ooxml.c src\oodocx.c src\ooxlsx.c src\oopptx.c src\oofile.c build\app.res -o QuiddreOfficer.exe -lgdi32 -luser32 -lcomdlg32 -lshell32 -limm32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32
+gcc -O2 -municode -mwindows -Wall -Wextra -DUNICODE -D_UNICODE src\main.c src\qdoc.c src\qref.c src\qsl.c src\layout.c src\docx.c src\oozip.c src\ooxml.c src\oodocx.c src\ooxlsx.c src\oopptx.c src\oofile.c src\md.c src\csv.c build\app.res -o QuiddreOfficer.exe -lgdi32 -luser32 -lcomdlg32 -lshell32 -limm32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32
 if errorlevel 1 (
   echo [x] link failed
   exit /b 1

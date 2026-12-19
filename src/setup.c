@@ -152,14 +152,42 @@ static void DelTree(HKEY root, const wchar_t *key)
 static void RegisterAssoc(void)
 {
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 8], icon[MAX_PATH + 8];
+    wchar_t iconDoc[MAX_PATH + 8], iconSheet[MAX_PATH + 8], iconSlide[MAX_PATH + 8];
     Join(exe, g_dir, PROG_EXE);
     wsprintfW(cmd, L"\"%s\" \"%%1\"", exe);
     wsprintfW(icon, L"%s,1", exe);
+    wsprintfW(iconDoc, L"%s,2", exe);
+    wsprintfW(iconSheet, L"%s,3", exe);
+    wsprintfW(iconSlide, L"%s,4", exe);
 
+    /* 自有格式：文档 / 表格 / 幻灯片 */
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.qrof", NULL, L"Quiddre.Officer.Doc");
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Doc", NULL, L"Quiddre Officer 文档");
-    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Doc\\DefaultIcon", NULL, icon);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Doc\\DefaultIcon", NULL, iconDoc);
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Doc\\shell\\open\\command", NULL, cmd);
+
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.qref", NULL, L"Quiddre.Officer.Sheet");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Sheet", NULL, L"Quiddre Officer 表格");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Sheet\\DefaultIcon", NULL, iconSheet);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Sheet\\shell\\open\\command", NULL, cmd);
+
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.qrsl", NULL, L"Quiddre.Officer.Slide");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Slide", NULL, L"Quiddre Officer 幻灯片");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Slide\\DefaultIcon", NULL, iconSlide);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Slide\\shell\\open\\command", NULL, cmd);
+
+    /* 0.9.7：Markdown 与 CSV / TSV */
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.md", NULL, L"Quiddre.Officer.Md");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.markdown", NULL, L"Quiddre.Officer.Md");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md", NULL, L"Markdown 文档");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md\\DefaultIcon", NULL, iconDoc);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md\\shell\\open\\command", NULL, cmd);
+
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.csv", NULL, L"Quiddre.Officer.Csv");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.tsv", NULL, L"Quiddre.Officer.Csv");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv", NULL, L"CSV / TSV 表格");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv\\DefaultIcon", NULL, iconSheet);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv\\shell\\open\\command", NULL, cmd);
 
     SetStr(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer",
            L"DisplayName", APP_NAME);
