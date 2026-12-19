@@ -298,6 +298,9 @@ int OOPptxImport(QSl *d, const char *path)
                                 wchar_t wbuf[2048];
                                 U8ToW(text, wbuf, 1024);
                                 QSlSetText(d, page, bi, wbuf);
+                                /* 原 sp 留着：文字没改就整段贴回，字体/字号/颜色/项目符号都不丢 */
+                                if (spe > sp)
+                                    QSlSetBoxRaw(d, page, bi, sp, (int)(spe + 7 - sp));
                             }
                         }
                         sp = spe + 7;
@@ -347,6 +350,24 @@ int OOPptxImport(QSl *d, const char *path)
                             }
                         }
                         pc = pce + 8;
+                    }
+
+                    /* 图表 / SmartArt / 组合形状 / 表格：原文整段留着，不参与编辑也不丢 */
+                    const char *gfx = sx;
+                    while ((gfx = strstr(gfx, "<p:graphicFrame>")) != NULL)
+                    {
+                        const char *ge = strstr(gfx, "</p:graphicFrame>");
+                        if (!ge) break;
+                        QSlAddExtra(d, page, gfx, (int)(ge + 17 - gfx));
+                        gfx = ge + 17;
+                    }
+                    const char *gsp = sx;
+                    while ((gsp = strstr(gsp, "<p:grpSp>")) != NULL)
+                    {
+                        const char *gse = strstr(gsp, "</p:grpSp>");
+                        if (!gse) break;
+                        QSlAddExtra(d, page, gsp, (int)(gse + 9 - gsp));
+                        gsp = gse + 9;
                     }
 
                     page++;
@@ -475,6 +496,12 @@ static void BuildSlide(const QSl *d, int page, SX *x, int *mediaCount, SX *slide
     for (int i = 0; i < pg->nb; i++)
     {
         const QSlBox *b = &pg->b[i];
+        /* 占位符：文字没动过就把原 sp 原样贴回（字号/字体/颜色/项目符号都保住） */
+        if (b->raw && b->rawLen > 0 && b->rawHash == QSlTextHash(b->t))
+        {
+            SXs(x, b->raw);
+            continue;
+        }
         if (b->kind == 1 && b->imgLen > 0)
         {
             int kind = OOImgExt(b->img, b->imgLen);
@@ -532,6 +559,10 @@ static void BuildSlide(const QSl *d, int page, SX *x, int *mediaCount, SX *slide
         }
         SXs(x, "</p:txBody></p:sp>");
     }
+
+    /* 原样保留的片段：图表 / SmartArt / 组合 */
+    for (int k = 0; k < pg->nex; k++)
+        if (pg->ex[k].xml && pg->ex[k].len > 0) SXs(x, pg->ex[k].xml);
 
     SXs(x, "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>");
 }
@@ -609,6 +640,40 @@ int OOPptxExport(const QSl *d, const char *path, const OOZip *base)
         SXs(&srels, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
                     "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
                     "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>");
+
+        /* 原有 slide rels 里除版式/图片之外的关系（图表、超链接、媒体…）要留着，
+           否则原样贴回的 graphicFrame 会指向不存在的 rId */
+        char oldRelPath[96];
+        snprintf(oldRelPath, sizeof(oldRelPath), "ppt/slides/_rels/slide%d.xml.rels", page + 1);
+        int orn = 0;
+        const char *oldr = OOZipText(&z, oldRelPath, &orn);
+        if (oldr && orn > 0)
+        {
+            const char *rp = oldr;
+            while ((rp = strstr(rp, "<Relationship ")) != NULL)
+            {
+                const char *re = strstr(rp, "/>");
+                if (!re) break;
+                char body[900];
+                int bl = (int)(re - rp);
+                if (bl > 0 && bl < (int)sizeof(body))
+                {
+                    memcpy(body, rp, (size_t)bl);
+                    body[bl] = 0;
+                    char typ[400];
+                    typ[0] = 0;
+                    AttrS(body, "Type=", typ, sizeof(typ));
+                    const char *tail = strrchr(typ, '/');
+                    const char *t2 = tail ? tail + 1 : typ;
+                    if (strcmp(t2, "slideLayout") != 0 && strcmp(t2, "image") != 0)
+                    {
+                        char one[2] = { 0, 0 };
+                        for (const char *q = rp; q <= re + 1; q++) { one[0] = *q; SXs(&srels, one); }
+                    }
+                }
+                rp = re + 2;
+            }
+        }
         int ridNext = 100;
         BuildSlide(d, page, &slide, &mediaCount, &srels, &ridNext);
         SXs(&srels, "</Relationships>");

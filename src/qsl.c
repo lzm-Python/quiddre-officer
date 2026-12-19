@@ -119,6 +119,7 @@ static void BoxInit(QSlBox *b, int x, int y, int w, int h, int pt, int bold, int
     b->pt = pt; b->bold = bold; b->align = align;
     b->kind = 0; b->img = NULL; b->imgLen = 0;
     b->t = NULL; b->len = 0; b->cap = 0;
+    b->raw = NULL; b->rawLen = 0; b->rawHash = 0;
     b->t = WcsDup(L"", 0);
 }
 
@@ -130,6 +131,10 @@ static void BoxFree(QSlBox *b)
     free(b->img);
     b->img = NULL;
     b->imgLen = 0;
+    free(b->raw);
+    b->raw = NULL;
+    b->rawLen = 0;
+    b->rawHash = 0;
 }
 
 void QSlInit(QSl *d)
@@ -157,11 +162,63 @@ void QSlFree(QSl *d)
 {
     if (!d->p) return;
     for (int i = 0; i < d->np; i++)
+    {
         for (int j = 0; j < d->p[i].nb; j++)
             BoxFree(&d->p[i].b[j]);
+        for (int k = 0; k < d->p[i].nex; k++) free(d->p[i].ex[k].xml);
+    }
     free(d->p);
     d->p = NULL;
     d->np = d->cap = 0;
+}
+
+/* ---------- 外来形状原样保留 ---------- */
+
+unsigned int QSlTextHash(const wchar_t *t)
+{
+    unsigned int h = 2166136261u;
+    if (t)
+        for (int i = 0; t[i]; i++)
+        {
+            h ^= (unsigned int)(t[i] & 0xFFFF);
+            h *= 16777619u;
+        }
+    return h;
+}
+
+int QSlSetBoxRaw(QSl *d, int page, int box, const char *xml, int len)
+{
+    if (!d || page < 0 || page >= d->np || box < 0 || box >= d->p[page].nb) return 0;
+    QSlBox *b = &d->p[page].b[box];
+    free(b->raw);
+    b->raw = NULL;
+    b->rawLen = 0;
+    if (xml && len > 0)
+    {
+        b->raw = (char *)malloc((size_t)len + 1);
+        if (!b->raw) return 0;
+        memcpy(b->raw, xml, (size_t)len);
+        b->raw[len] = 0;
+        b->rawLen = len;
+    }
+    b->rawHash = QSlTextHash(b->t);
+    return 1;
+}
+
+int QSlAddExtra(QSl *d, int page, const char *xml, int len)
+{
+    if (!d || page < 0 || page >= d->np || !xml || len <= 0) return -1;
+    QSlPage *pg = &d->p[page];
+    if (pg->nex >= QSL_MAXEXTRA) return -1;
+    char *p = (char *)malloc((size_t)len + 1);
+    if (!p) return -1;
+    memcpy(p, xml, (size_t)len);
+    p[len] = 0;
+    pg->ex[pg->nex].xml = p;
+    pg->ex[pg->nex].len = len;
+    pg->nex++;
+    d->dirty = 1;
+    return pg->nex - 1;
 }
 
 /* ---------- 页 ---------- */
@@ -199,6 +256,7 @@ int QSlDelPage(QSl *d, int at)
 {
     if (d->np <= 1 || at < 0 || at >= d->np) return -1;
     for (int j = 0; j < d->p[at].nb; j++) BoxFree(&d->p[at].b[j]);
+    for (int k = 0; k < d->p[at].nex; k++) free(d->p[at].ex[k].xml);
     memmove(&d->p[at], &d->p[at + 1], (size_t)(d->np - at - 1) * sizeof(QSlPage));
     d->np--;
     if (d->cur >= d->np) d->cur = d->np - 1;
@@ -500,7 +558,7 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
 #endif
     if (!f) return 0;
 
-    fputs("QRSL 2\r\n", f);
+    fputs("QRSL 3\r\n", f);
     fprintf(f, "size=%d,%d\r\n", d->w, d->h);
     fprintf(f, "pages=%d\r\n", d->np);
 
@@ -525,6 +583,17 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
                 PutEsc(f, b->t, b->len);
                 fputs("\r\n", f);
             }
+            if (b->raw && b->rawLen > 0)
+            {
+                fprintf(f, "X=%d\r\n", b->rawLen);
+                PutB64(f, (const unsigned char *)b->raw, b->rawLen);
+            }
+        }
+        for (int k = 0; k < pg->nex; k++)
+        {
+            if (!pg->ex[k].xml || pg->ex[k].len <= 0) continue;
+            fprintf(f, "EXTRA %d\r\n", pg->ex[k].len);
+            PutB64(f, (const unsigned char *)pg->ex[k].xml, pg->ex[k].len);
         }
     }
     fclose(f);
@@ -554,7 +623,8 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
     int ok = 0;
     QSlPage *pg = NULL;
 
-    /* 图片块：I=<字节数> 后面跟若干行 base64，攒够 4*ceil(n/3) 个字符就解码 */
+    /* base64 数据块：I=（图片）/ X=（占位符原文）/ EXTRA（图表等片段）共用一套收集 */
+    int     pendKind = 0;      /* 0 无 1 图片 2 原文 3 片段 */
     QSlBox *imgBox = NULL;
     char   *imgTxt = NULL;
     int     imgChars = 0, imgPos = 0;
@@ -580,17 +650,47 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
             {
                 int rawLen = 0;
                 unsigned char *raw = B64Dec(imgTxt, imgChars, &rawLen);
-                if (raw && rawLen > 0 && imgBox)
+                if (raw && rawLen > 0)
                 {
-                    free(imgBox->img);
-                    imgBox->img = raw;
-                    imgBox->imgLen = rawLen;
-                    imgBox->kind = 1;
+                    if (pendKind == 1 && imgBox)
+                    {
+                        free(imgBox->img);
+                        imgBox->img = raw;
+                        imgBox->imgLen = rawLen;
+                        imgBox->kind = 1;
+                        raw = NULL;
+                    }
+                    else if (pendKind == 2 && imgBox)
+                    {
+                        char *z = (char *)realloc(raw, (size_t)rawLen + 1);
+                        if (z)
+                        {
+                            z[rawLen] = 0;
+                            free(imgBox->raw);
+                            imgBox->raw = z;
+                            imgBox->rawLen = rawLen;
+                            imgBox->rawHash = QSlTextHash(imgBox->t);
+                            raw = NULL;
+                        }
+                    }
+                    else if (pendKind == 3 && pg && pg->nex < QSL_MAXEXTRA)
+                    {
+                        char *z = (char *)realloc(raw, (size_t)rawLen + 1);
+                        if (z)
+                        {
+                            z[rawLen] = 0;
+                            pg->ex[pg->nex].xml = z;
+                            pg->ex[pg->nex].len = rawLen;
+                            pg->nex++;
+                            raw = NULL;
+                        }
+                    }
                 }
-                else free(raw);
+                free(raw);
                 free(imgTxt);
                 imgTxt = NULL;
                 imgBox = NULL;
+                pendKind = 0;
                 imgChars = imgPos = 0;
             }
             continue;
@@ -599,7 +699,8 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
         if (first)
         {
             first = 0;
-            if (strncmp(line, "QRSL 1", 6) != 0 && strncmp(line, "QRSL 2", 6) != 0) { ok = 0; break; }
+            if (strncmp(line, "QRSL 1", 6) != 0 && strncmp(line, "QRSL 2", 6) != 0 &&
+                strncmp(line, "QRSL 3", 6) != 0) { ok = 0; break; }
             ok = 1;
             continue;
         }
@@ -656,7 +757,34 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
                 imgTxt = (char *)malloc((size_t)imgChars + 1);
                 imgBox = &pg->b[pg->nb - 1];
                 imgPos = 0;
-                if (!imgTxt) { imgChars = 0; imgBox = NULL; }
+                pendKind = 1;
+                if (!imgTxt) { imgChars = 0; imgBox = NULL; pendKind = 0; }
+            }
+        }
+        else if (strncmp(line, "X=", 2) == 0 && pg && pg->nb > 0)
+        {
+            int bytes = atoi(line + 2);
+            if (bytes > 0)
+            {
+                imgChars = ((bytes + 2) / 3) * 4;
+                imgTxt = (char *)malloc((size_t)imgChars + 1);
+                imgBox = &pg->b[pg->nb - 1];
+                imgPos = 0;
+                pendKind = 2;
+                if (!imgTxt) { imgChars = 0; imgBox = NULL; pendKind = 0; }
+            }
+        }
+        else if (strncmp(line, "EXTRA ", 6) == 0 && pg)
+        {
+            int bytes = atoi(line + 6);
+            if (bytes > 0)
+            {
+                imgChars = ((bytes + 2) / 3) * 4;
+                imgTxt = (char *)malloc((size_t)imgChars + 1);
+                imgBox = NULL;
+                imgPos = 0;
+                pendKind = 3;
+                if (!imgTxt) { imgChars = 0; pendKind = 0; }
             }
         }
         else if (strncmp(line, "T=", 2) == 0 && pg && pg->nb > 0)

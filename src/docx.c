@@ -426,6 +426,10 @@ typedef struct {
     unsigned char *zip;   /* 整个 zip 内容，取 media 用 */
     int zsz;
     int extW, extH;   /* 最近一个 <wp:extent> 的像素尺寸 */
+    /* 表格行里读到的图片：先在 row 里占一个 QIMG_CH，行收尾时再贴回 run */
+    unsigned char *pimg[16];
+    int pimgLen[16], pimgW[16], pimgH[16];
+    int npimg;
 } Ctx;
 
 /* ---------- rels：r:id -> 包内部件路径 ---------- */
@@ -469,11 +473,10 @@ static void ReadRels(unsigned char *zip, int zsz)
     free(x);
 }
 
-/* 图片 run：独占一段（前面的文字还没结束就先断段），字节与尺寸都从包里取 */
+/* 图片 run：段落里独占一段（表格里一行就是一段，不能再拆，直接塞进当前格末尾） */
 static void AppendImageRel(Ctx *c, const char *rid)
 {
     QDoc *d = c->d;
-    if (c->tbl >= 0) return;                    /* 表格格内图片暂不进模型 */
     const char *tg = NULL;
     for (int i = 0; i < g_nrel; i++)
         if (!strcmp(g_rel[i].id, rid)) { tg = g_rel[i].target; break; }
@@ -489,6 +492,21 @@ static void AppendImageRel(Ctx *c, const char *rid)
 
     int w = c->extW > 0 ? c->extW : 200;
     int h = c->extH > 0 ? c->extH : 150;
+
+    if (c->tbl >= 0)
+    {
+        /* 表格里：正文缓冲是 c->row，段落 run 会被整行重写，
+         * 所以这里只放一个占位字符，图片本体挂到 Ctx 上，FlushRow 时贴回 */
+        if (c->rowLen >= 4000 || c->npimg >= 16) { free(img); return; }
+        c->row[c->rowLen++] = QIMG_CH;
+        c->rowDirty = 1;
+        c->pimg[c->npimg] = img;
+        c->pimgLen[c->npimg] = in;
+        c->pimgW[c->npimg] = w;
+        c->pimgH[c->npimg] = h;
+        c->npimg++;
+        return;
+    }
 
     if (d->paras[d->npar - 1].len > 0) { d->pos = d->anchor = QDocTotal(d); QDocSplitPara(d); }
     QPara *qp = &d->paras[d->npar - 1];
@@ -580,6 +598,90 @@ static void AppendAt(QDoc *d, int par, const wchar_t *s, int n)
     for (int i = 0; i < n; i++) QDocAppendChar(d, s[i]);
 }
 
+/* 列表：numId → 1 项目符号 / 2 编号（读 numbering.xml 判断 numFmt） */
+static int g_numb[4096];
+
+static void ReadNumbering(unsigned char *zip, int zsz)
+{
+    static unsigned char absB[4096];
+    memset(g_numb, 0, sizeof(g_numb));
+    memset(absB, 0, sizeof(absB));
+
+    int n = 0;
+    unsigned char *x = ZipGet(zip, zsz, "word/numbering.xml", &n);
+    if (!x || n <= 0) { free(x); return; }
+    const char *s = (const char *)x;
+    const char *p = s;
+
+    /* 第一遍：abstractNum 里有没有 bullet */
+    while ((p = strstr(p, "<w:abstractNum ")) != NULL)
+    {
+        char body[320], v[32];
+        int e = (int)(strchr(p, '>') ? (strchr(p, '>') - p) : 0);
+        if (e <= 0 || e >= (int)sizeof(body)) { p += 14; continue; }
+        memcpy(body, p, (size_t)e + 1);
+        body[e + 1] = 0;
+        int aid = -1;
+        if (XmAttr(body, e + 1, "w:abstractNumId", v, sizeof(v))) aid = atoi(v);
+        const char *end = strstr(p, "</w:abstractNum>");
+        if (aid >= 0 && aid < 4096 && end)
+        {
+            const char *f = p;
+            while ((f = strstr(f, "<w:numFmt")) != NULL && f < end)
+            {
+                char b2[220], v2[32];
+                const char *g2 = strchr(f, '>');
+                int e2 = g2 ? (int)(g2 - f) : 0;
+                if (e2 > 0 && e2 < (int)sizeof(b2) - 1)
+                {
+                    memcpy(b2, f, (size_t)e2 + 1);
+                    b2[e2 + 1] = 0;
+                    if (XmAttr(b2, e2 + 1, "w:val", v2, sizeof(v2)) && !strcmp(v2, "bullet"))
+                    {
+                        absB[aid] = 1;
+                        break;
+                    }
+                }
+                f++;
+            }
+        }
+        p += 14;
+    }
+
+    /* 第二遍：num → abstractNumId */
+    p = s;
+    while ((p = strstr(p, "<w:num ")) != NULL)
+    {
+        char body[320], v[32];
+        int e = (int)(strchr(p, '>') ? (strchr(p, '>') - p) : 0);
+        if (e <= 0 || e >= (int)sizeof(body)) { p += 7; continue; }
+        memcpy(body, p, (size_t)e + 1);
+        body[e + 1] = 0;
+        int nid = -1;
+        if (XmAttr(body, e + 1, "w:numId", v, sizeof(v))) nid = atoi(v);
+        const char *end = strstr(p, "</w:num>");
+        const char *ab = strstr(p, "<w:abstractNumId");
+        if (nid > 0 && nid < 4096 && ab && (!end || ab < end))
+        {
+            char b2[220], v2[32];
+            const char *g2 = strchr(ab, '>');
+            int e2 = g2 ? (int)(g2 - ab) : 0;
+            if (e2 > 0 && e2 < (int)sizeof(b2) - 1)
+            {
+                memcpy(b2, ab, (size_t)e2 + 1);
+                b2[e2 + 1] = 0;
+                if (XmAttr(b2, e2 + 1, "w:val", v2, sizeof(v2)))
+                {
+                    int aid = atoi(v2);
+                    g_numb[nid] = (aid >= 0 && aid < 4096 && absB[aid]) ? 1 : 2;
+                }
+            }
+        }
+        p += 7;
+    }
+    free(x);
+}
+
 static void AppendText(Ctx *c, const char *s, int n)
 {
     int wn = 0;
@@ -666,6 +768,76 @@ static void TableRow(Ctx *c)
     d->tbls[c->tbl].rows = c->rows;
 }
 
+/* 把段落里 QIMG_CH 占位换成真正的图片 run（表格单行插图用） */
+static void AttachRowImages(QDoc *d, int par, Ctx *c)
+{
+    if (c->npimg <= 0) return;
+    if (par < 0 || par >= d->npar) { for (int i = 0; i < c->npimg; i++) free(c->pimg[i]); c->npimg = 0; return; }
+    QPara *qp = &d->paras[par];
+    int cnt = 0;
+    for (int i = 0; i < qp->nrun; i++)
+        if (qp->runs[i].kind == 0 && qp->runs[i].text)
+            for (int j = 0; j < qp->runs[i].len; j++)
+                if (qp->runs[i].text[j] == QIMG_CH) cnt++;
+    if (cnt <= 0) { for (int i = 0; i < c->npimg; i++) free(c->pimg[i]); c->npimg = 0; return; }
+    if (cnt > c->npimg) cnt = c->npimg;
+
+    QRun *nr = (QRun *)malloc(sizeof(QRun) * (size_t)(qp->nrun + cnt + 2));
+    if (!nr) { for (int i = 0; i < c->npimg; i++) free(c->pimg[i]); c->npimg = 0; return; }
+
+    int nn = 0, pi = 0;
+    for (int i = 0; i < qp->nrun; i++)
+    {
+        QRun *r = &qp->runs[i];
+        if (r->kind != 0 || !r->text) { nr[nn++] = *r; continue; }
+        int st = 0;
+        for (int j = 0; j <= r->len; j++)
+        {
+            if (j != r->len && r->text[j] != QIMG_CH) continue;
+            int seg = j - st;
+            if (seg > 0)
+            {
+                QRun t = *r;
+                t.text = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(seg + 1));
+                if (t.text)
+                {
+                    memcpy(t.text, r->text + st, sizeof(wchar_t) * (size_t)seg);
+                    t.text[seg] = 0;
+                    t.len = seg;
+                    t.cap = seg + 1;
+                    nr[nn++] = t;
+                }
+            }
+            if (j < r->len && pi < cnt)
+            {
+                QRun t;
+                memset(&t, 0, sizeof(t));
+                t.text = (wchar_t *)malloc(sizeof(wchar_t) * 2);
+                if (t.text) { t.text[0] = QIMG_CH; t.text[1] = 0; }
+                t.len = 1;
+                t.cap = 2;
+                t.size = r->size;
+                t.kind = 1;
+                t.img = c->pimg[pi];
+                t.imglen = c->pimgLen[pi];
+                t.imgW = c->pimgW[pi];
+                t.imgH = c->pimgH[pi];
+                nr[nn++] = t;
+                pi++;
+            }
+            st = j + 1;
+        }
+        free(r->text);
+    }
+    free(qp->runs);
+    qp->runs = nr;
+    qp->nrun = nn;
+    qp->caprun = nn + 2;
+
+    for (int i = pi; i < c->npimg; i++) free(c->pimg[i]);
+    c->npimg = 0;
+}
+
 /* 一行收尾：把缓冲写进表格行段落，格数不足就补齐分隔符 */
 static void FlushRow(Ctx *c)
 {
@@ -685,6 +857,7 @@ static void FlushRow(Ctx *c)
     while (sep < need && c->rowLen < 4000) { c->row[c->rowLen++] = QCELL_CH; sep++; }
 
     QDocRowSetText(d, c->curPar, c->row, c->rowLen);
+    AttachRowImages(d, c->curPar, c);
     c->rowLen = 0;
     c->rowDirty = 0;
     c->skipCell = 0;
@@ -788,6 +961,17 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
             {
                 c.align = 0;
                 if (!inTable) NewPara(&c);
+            }
+            else if (!strcmp(name, "w:numId"))
+            {
+                char body[256], v[32];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "w:val", v, sizeof(v)) && c.tbl < 0)
+                {
+                    int id = atoi(v);
+                    if (id > 0 && id < 4096 && d->npar > 0)
+                        d->paras[d->npar - 1].list = g_numb[id] ? g_numb[id] : 2;
+                }
             }
             else if (!strcmp(name, "w:jc"))
             {
@@ -899,6 +1083,7 @@ int QDocxLoad(QDoc *d, const wchar_t *path)
 
     int xn = 0;
     ReadRels(zip, (int)sz);
+    ReadNumbering(zip, (int)sz);
     unsigned char *xml = ZipGet(zip, (int)sz, "word/document.xml", &xn);
     if (!xml || xn <= 0) { free(xml); free(zip); return 0; }
 

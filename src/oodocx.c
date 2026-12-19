@@ -182,9 +182,14 @@ static void PutRuns(SX *x, const QPara *p, const DCh *c, int from, int to,
 /* 段落属性 */
 static void PutPPr(SX *x, const QPara *p)
 {
-    int any = (p->align || p->line || p->indent || p->sb || p->sa);
+    int any = (p->align || p->line || p->indent || p->sb || p->sa || p->list);
     if (!any) return;
     SXs(x, "<w:pPr>");
+    if (p->list)
+    {
+        SXf(x, "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"%d\"/></w:numPr>", p->list == 1 ? 1001 : 1002);
+        SXs(x, "<w:ind w:left=\"720\" w:hanging=\"360\"/>");
+    }
     if (p->line == 1) SXs(x, "<w:spacing w:line=\"360\" w:lineRule=\"auto\"/>");
     else if (p->line == 2) SXs(x, "<w:spacing w:line=\"480\" w:lineRule=\"auto\"/>");
     if (p->sb || p->sa)
@@ -350,6 +355,22 @@ static const char *RELS_ROOT =
     "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>"
     "</Relationships>";
 
+/* 列表定义：1001 项目符号，1002 编号（QDoc.list 1/2 直接对上） */
+static const char *NUMBERING =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+    "<w:abstractNum w:abstractNumId=\"1001\"><w:multiLevelType w:val=\"singleLevel\"/>"
+    "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\xEF\x82\xB7\"/>"
+    "<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>"
+    "<w:rPr><w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\"/></w:rPr></w:lvl></w:abstractNum>"
+    "<w:abstractNum w:abstractNumId=\"1002\"><w:multiLevelType w:val=\"singleLevel\"/>"
+    "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/>"
+    "<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>"
+    "<w:num w:numId=\"1001\"><w:abstractNumId w:val=\"1001\"/></w:num>"
+    "<w:num w:numId=\"1002\"><w:abstractNumId w:val=\"1002\"/></w:num>"
+    "</w:numbering>";
+
+#define RID_NUMBERING 800
 static const char *STYLES_MIN =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
     "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
@@ -380,6 +401,27 @@ static void BuildHeaderFooter(const wchar_t *text, int isHeader, SX *x)
     SXwEsc(x, text, -1);
     SXs(x, "</w:t></w:r></w:p>");
     SXs(x, isHeader ? "</w:hdr>" : "</w:ftr>");
+}
+
+/* 往已有 [Content_Types].xml 的 </Types> 前补一条 Override */
+static void CTAddOverride(OOZip *z, const char *part, const char *ctype)
+{
+    int n = 0;
+    const char *s = OOZipText(z, "[Content_Types].xml", &n);
+    if (!s || n <= 0) return;
+    if (strstr(s, part)) return;
+    const char *e = strstr(s, "</Types>");
+    if (!e) return;
+    char ins[420];
+    snprintf(ins, sizeof(ins), "<Override PartName=\"%s\" ContentType=\"%s\"/>", part, ctype);
+    int pre = (int)(e - s), post = n - pre, il = (int)strlen(ins);
+    char *buf = (char *)malloc((size_t)n + (size_t)il + 8);
+    if (!buf) return;
+    memcpy(buf, s, (size_t)pre);
+    memcpy(buf + pre, ins, (size_t)il);
+    memcpy(buf + pre + il, e, (size_t)post);
+    OOZipSet(z, "[Content_Types].xml", buf, pre + il + post);
+    free(buf);
 }
 
 int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
@@ -450,11 +492,20 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
     if (OOZipFind(&z, "word/styles.xml") < 0)
         OOZipSet(&z, "word/styles.xml", STYLES_MIN, (int)strlen(STYLES_MIN));
 
+    /* 列表：文档里有项目符号/编号段落才补 numbering.xml */
+    int needNum = 0;
+    for (int i = 0; i < d->npar; i++)
+        if (d->paras[i].list) { needNum = 1; break; }
+    if (needNum)
+        OOZipSet(&z, "word/numbering.xml", NUMBERING, (int)strlen(NUMBERING));
+
     /* [Content_Types].xml：原包有就补 <Default> 图片类型，没有就写全套 */
     if (OOZipFind(&z, "[Content_Types].xml") < 0)
         OOZipSet(&z, "[Content_Types].xml", CT_DOC, (int)strlen(CT_DOC));
     if (OOZipFind(&z, "_rels/.rels") < 0)
         OOZipSet(&z, "_rels/.rels", RELS_ROOT, (int)strlen(RELS_ROOT));
+    if (needNum)
+        CTAddOverride(&z, "/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
 
     /* document.xml.rels：
        原包的其余关系（页眉脚、超链接、批注、旧图……）一律原样抄过来，
@@ -487,7 +538,7 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
             int drop = 0;
             if (AttrOf(body, "Id", id, sizeof(id)))
             {
-                if (!strcmp(id, "rId1") || !strcmp(id, "rId4") || !strcmp(id, "rId5")) drop = 1;
+                if (!strcmp(id, "rId1") || !strcmp(id, "rId4") || !strcmp(id, "rId5") || !strcmp(id, "rId800")) drop = 1;
                 int v = atoi(id[3] ? id + 3 : "0");
                 if (!strncmp(id, "rId", 3) && v >= IMG_RID_BASE) drop = 1;
             }
@@ -497,15 +548,33 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
     }
 
     SXs(&rels, "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>");
+    if (needNum)
+        SXf(&rels, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>", RID_NUMBERING);
     if (d->header[0] || g_keepHdr)
         SXs(&rels, "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>");
     if (d->footer[0] || g_keepFtr)
         SXs(&rels, "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>");
 
-    /* 图片：旧 media 原样留着（可能还被页眉、脚注引用），新图另起 qimgN 名字 */
+    /* 图片：字节跟原包某张 media 完全一样的，直接复用那张（不另存 qimgN，体积不翻倍） */
     for (int mi = 0; mi < g_nmed; mi++)
     {
         const QRun *r = &d->paras[g_med[mi].par].runs[g_med[mi].run];
+        const char *hit = NULL;
+        for (int e2 = 0; e2 < z.n; e2++)
+        {
+            if (!z.e[e2].name || !z.e[e2].keep) continue;
+            if (strncmp(z.e[e2].name, "word/media/", 11) != 0) continue;
+            if (z.e[e2].len != r->imglen || !z.e[e2].data) continue;
+            if (memcmp(z.e[e2].data, r->img, (size_t)r->imglen) != 0) continue;
+            hit = z.e[e2].name + 5;          /* 去掉 "word/" */
+            break;
+        }
+        if (hit)
+        {
+            SXf(&rels, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"%s\"/>",
+                IMG_RID_BASE + mi, hit);
+            continue;
+        }
         int kind = OOImgExt(r->img, r->imglen);
         const char *suf = OOImgSuffix(kind);
         char name[64];

@@ -13,6 +13,7 @@
 
 #define QSL_MAXBOX  64
 #define QSL_MAXPAGE 256
+#define QSL_MAXEXTRA 8
 
 #ifdef _WIN32
 #define QSL_PATH wchar_t
@@ -30,11 +31,22 @@ typedef struct {
     int imgLen;
     wchar_t *t;
     int len, cap;
+    char *raw;           /* 外来占位符形状的原始 XML（bullets/字体/颜色等都靠它） */
+    int rawLen;
+    unsigned int rawHash;/* 导入时文字指纹：文字没改动就把 raw 原样贴回 */
 } QSlBox;
+
+/* 页面上原样保留、不参与编辑的片段：图表 / SmartArt / 组合形状 / 表格 */
+typedef struct {
+    char *xml;
+    int len;
+} QSlExtra;
 
 typedef struct {
     QSlBox b[QSL_MAXBOX];
     int nb;
+    QSlExtra ex[QSL_MAXEXTRA];
+    int nex;
 } QSlPage;
 
 typedef struct {
@@ -74,8 +86,13 @@ int  QSlSetImage(QSl *d, int page, int box, const unsigned char *bytes, int len)
 int  QSlBoxIsImage(const QSl *d, int page, int box);
 const unsigned char *QSlBoxImage(const QSl *d, int page, int box, int *len);
 
+/* ---- 外来形状原样保留 ---- */
+int  QSlAddExtra(QSl *d, int page, const char *xml, int len);       /* 图表/组合/表格片段 */
+int  QSlSetBoxRaw(QSl *d, int page, int box, const char *xml, int len);  /* 占位符原文 */
+unsigned int QSlTextHash(const wchar_t *t);                         /* 文字指纹 */
+
 /* ---- 存储 ---- */
-int  QSlSave(const QSl *d, const QSL_PATH *path);      /* QRSL 2，UTF-8 文本（读兼容 1） */
+int  QSlSave(const QSl *d, const QSL_PATH *path);      /* QRSL 3，UTF-8 文本（读兼容 1/2） */
 int  QSlLoad(QSl *d, const QSL_PATH *path);
 
 #endif

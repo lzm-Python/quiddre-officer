@@ -30,10 +30,18 @@ typedef struct {
 } QRefCellT;
 
 typedef struct {
+    int r1, c1, r2, c2;   /* 合并区左上 / 右下（含端点，0 基） */
+} QRefMerge;
+
+#define QREF_MAXMERGE 64
+
+typedef struct {
     int rows, cols;
     QRefCellT *c;                 /* rows*cols，行优先 */
     int cw[QREF_MAXCOL];         /* 列宽 px */
     int *rh;                     /* 每行行高 px，NULL = 全部 QREF_ROWH */
+    QRefMerge mg[QREF_MAXMERGE]; /* 合并单元格区 */
+    int nmg;
     int cr, cc, ce;              /* 当前格行列 + 格内光标 */
     int dirty;
 } QRef;
@@ -68,8 +76,14 @@ int  QRefDelRow(QRef *s, int at);
 int  QRefDelCol(QRef *s, int at);
 void QRefClearAll(QRef *s);         /* 只清文字，不动行列数 */
 
+/* ---- 合并单元格 ---- */
+int  QRefAddMerge(QRef *s, int r1, int c1, int r2, int c2);   /* 规范化并去重，返回合并数 */
+int  QRefMergeAt(const QRef *s, int r, int c, int *r1, int *c1, int *r2, int *c2); /* 命中返回 1 */
+void QRefDelMerge(QRef *s, int r, int c);                      /* 拆掉盖住该格的合并 */
+int  QRefMergeCount(const QRef *s);
+
 /* ---- 存储 ---- */
-int  QRefSave(const QRef *s, const QREF_PATH *path);   /* QREF 2，UTF-8（读兼容 1） */
+int  QRefSave(const QRef *s, const QREF_PATH *path);   /* QREF 3，UTF-8（读兼容 1/2） */
 int  QRefLoad(QRef *s, const QREF_PATH *path);
 int  QRefTxtSave(const QRef *s, const QREF_PATH *path);/* TSV，给 Excel/WPS 吃 */
 

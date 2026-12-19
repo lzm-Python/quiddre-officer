@@ -29,7 +29,7 @@
 #include "oofile.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.5"
+#define APP_VER  "0.9.6"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -4496,7 +4496,13 @@ int main(int argc, char **argv)
                  ButtonReleaseMask | PointerMotionMask | StructureNotifyMask | FocusChangeMask);
     XStoreName(g_dpy, g_win, APP_NAME " " APP_VER);
     XMapWindow(g_dpy, g_win);
-    XSetInputFocus(g_dpy, g_win, RevertToParent, CurrentTime);
+    {
+        /* 无窗口管理器（纯 Xvfb / 精简会话）时窗口尚未 viewable，强设焦点会 BadMatch 崩溃 */
+        XWindowAttributes _wa;
+        XSync(g_dpy, False);
+        if (XGetWindowAttributes(g_dpy, g_win, &_wa) && _wa.map_state == IsViewable)
+            XSetInputFocus(g_dpy, g_win, RevertToParent, CurrentTime);
+    }
 
     /* 中文输入法 */
     XSetLocaleModifiers("");

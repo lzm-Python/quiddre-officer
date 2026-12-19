@@ -189,8 +189,173 @@ static int LoadShared(const OOZip *z, char ***out)
     return n;
 }
 
-int OOXlsxImport(QRef *s, const char *path)
+/* 相对 target 解析成包内部件路径（处理 ../） */
+static void ResolvePart(const char *baseDir, const char *target, char *out, int cap)
 {
+    if (target[0] == '/') { snprintf(out, (size_t)cap, "%s", target + 1); return; }
+    char seg[24][80];
+    int np = 0;
+    char buf[600];
+    snprintf(buf, sizeof(buf), "%s/%s", baseDir, target);
+    char *p = buf;
+    while (*p && np < 24)
+    {
+        char *q = p;
+        while (*q && *q != '/') q++;
+        int n = (int)(q - p);
+        if (n == 0) { p = (*q) ? q + 1 : q; continue; }
+        if (n == 2 && p[0] == '.' && p[1] == '.') { if (np > 0) np--; }
+        else if (!(n == 1 && p[0] == '.'))
+        {
+            if (n > 79) n = 79;
+            memcpy(seg[np], p, (size_t)n);
+            seg[np][n] = 0;
+            np++;
+        }
+        p = (*q) ? q + 1 : q;
+    }
+    out[0] = 0;
+    for (int i = 0; i < np; i++)
+    {
+        if (i) strncat(out, "/", (size_t)cap - strlen(out) - 1);
+        strncat(out, seg[i], (size_t)cap - strlen(out) - 1);
+    }
+}
+
+static int XmlChildInt(const char *s, const char *end, const char *tag)
+{
+    char open[40];
+    /* 前缀 xdr: 有与无两种写法都要认 */
+    snprintf(open, sizeof(open), "<xdr:%s>", tag);
+    const char *p = strstr(s, open);
+    if (!p || (end && p >= end)) snprintf(open, sizeof(open), "<%s>", tag);
+    else return atoi(p + strlen(open));
+    p = strstr(s, open);
+    if (!p || (end && p >= end)) return -1;
+    return atoi(p + strlen(open));
+}
+
+/* 读 sheet 的 drawing 部件，把图挂到对应格 */
+static void XlsxReadImages(QRef *s, const OOZip *z, const char *sheetName)
+{
+    if (!sheetName || !*sheetName) return;
+
+    char dir[200];
+    snprintf(dir, sizeof(dir), "%s", sheetName);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return;
+    *slash = 0;                        /* dir = xl/worksheets */
+    const char *leaf = slash + 1;
+
+    char relPath[400];
+    snprintf(relPath, sizeof(relPath), "%s/_rels/%s.rels", dir, leaf);
+    int rn = 0;
+    const char *rels = OOZipText(z, relPath, &rn);
+    if (!rels) return;
+
+    for (const char *p = rels; (p = strstr(p, "<Relationship ")) != NULL; p += 14)
+    {
+        const char *e = strstr(p, "/>");
+        if (!e) break;
+        char body[900];
+        int bl = (int)(e - p);
+        if (bl <= 0 || bl >= (int)sizeof(body)) continue;
+        memcpy(body, p, (size_t)bl);
+        body[bl] = 0;
+        char typ[400], tgt[300];
+        typ[0] = tgt[0] = 0;
+        AttrS(body, "Type=", typ, sizeof(typ));
+        AttrS(body, "Target=", tgt, sizeof(tgt));
+        const char *tail = strrchr(typ, '/');
+        if (!tail || strcmp(tail + 1, "drawing") != 0 || !tgt[0]) continue;
+
+        char dpart[400];
+        ResolvePart(dir, tgt, dpart, sizeof(dpart));
+        int dn = 0;
+        const char *dxml = OOZipText(z, dpart, &dn);
+        if (!dxml) continue;
+
+        /* drawing 自己的 rels */
+        char ddir[300], dleaf[120];
+        snprintf(ddir, sizeof(ddir), "%s", dpart);
+        char *ds = strrchr(ddir, '/');
+        if (!ds) continue;
+        *ds = 0;
+        snprintf(dleaf, sizeof(dleaf), "%s", ds + 1);
+        char drelPath[500];
+        snprintf(drelPath, sizeof(drelPath), "%s/_rels/%s.rels", ddir, dleaf);
+        int drn = 0;
+        const char *drels = OOZipText(z, drelPath, &drn);
+        if (!drels) continue;
+
+        /* 逐个 anchor：from 的 col/row + blip 的 r:embed */
+        const char *a = dxml;
+        while ((a = strstr(a, "Anchor>")) != NULL)
+        {
+            /* 回退到 anchor 起点 */
+            const char *start = a;
+            while (start > dxml && start[-1] != '<') start--;
+            const char *end = strstr(a, "</xdr:oneCellAnchor>");
+            const char *end2 = strstr(a, "</xdr:twoCellAnchor>");
+            if (!end || (end2 && end2 < end)) end = end2;
+            end2 = strstr(a, "</oneCellAnchor>");
+            if (!end || (end2 && end2 < end)) end = end2;
+            end2 = strstr(a, "</twoCellAnchor>");
+            if (!end || (end2 && end2 < end)) end = end2;
+            if (!end) { a = a + 7; continue; }
+
+            int col = XmlChildInt(start, end, "col");
+            int row = XmlChildInt(start, end, "row");
+            const char *bl2 = strstr(start, "<a:blip");
+            if (col >= 0 && row >= 0 && bl2 && bl2 < end)
+            {
+                char rid[64];
+                rid[0] = 0;
+                const char *bg = strchr(bl2, '>');
+                char btag[400];
+                int btl = bg ? (int)(bg - bl2) : 0;
+                if (btl > 0 && btl < (int)sizeof(btag))
+                {
+                    memcpy(btag, bl2, (size_t)btl);
+                    btag[btl] = 0;
+                    AttrS(btag, "r:embed=", rid, sizeof(rid));
+                }
+                if (rid[0])
+                {
+                    /* 在 drawing rels 里找 target */
+                    for (const char *q = drels; (q = strstr(q, "<Relationship ")) != NULL; q += 14)
+                    {
+                        const char *qe = strstr(q, "/>");
+                        if (!qe) break;
+                        char b2[900];
+                        int l2 = (int)(qe - q);
+                        if (l2 <= 0 || l2 >= (int)sizeof(b2)) continue;
+                        memcpy(b2, q, (size_t)l2);
+                        b2[l2] = 0;
+                        char idv[64], tv[300];
+                        idv[0] = 0;
+                        AttrS(b2, "Id=", idv, sizeof(idv));
+                        if (strcmp(idv, rid) != 0) continue;
+                        AttrS(b2, "Target=", tv, sizeof(tv));
+                        if (!tv[0]) break;
+                        char mpart[400];
+                        ResolvePart(ddir, tv, mpart, sizeof(mpart));
+                        int mn = 0;
+                        unsigned char *mb = OOZipGet(z, mpart, &mn);
+                        if (mb && mn > 0 && row < s->rows && col < s->cols)
+                            QRefSetCellImage(s, row, col, mb, mn);
+                        free(mb);
+                        break;
+                    }
+                }
+            }
+            a = end + 1;
+        }
+        break;   /* 只认第一个 drawing */
+    }
+}
+
+int OOXlsxImport(QRef *s, const char *path){
     OOZip z;
     if (!OOZipRead(&z, path)) return 0;
 
@@ -331,11 +496,149 @@ int OOXlsxImport(QRef *s, const char *path)
 
     for (int i = 0; i < nshared; i++) free(shared[i]);
     free(shared);
+
+    /* 合并单元格：<mergeCells><mergeCell ref="A1:B2"/>… */
+    for (const char *p = xml; (p = strstr(p, "<mergeCell ")) != NULL; p += 11)
+    {
+        char ref[40];
+        AttrS(p, "ref=", ref, sizeof(ref));
+        char *colon = strchr(ref, ':');
+        if (!colon) continue;
+        *colon = 0;
+        int r1 = 0, c1 = ColOfRef(ref);
+        {
+            const char *d = ref;
+            while (*d && (*d < '0' || *d > '9')) d++;
+            r1 = atoi(d);
+        }
+        int r2 = 0, c2 = ColOfRef(colon + 1);
+        {
+            const char *d = colon + 1;
+            while (*d && (*d < '0' || *d > '9')) d++;
+            r2 = atoi(d);
+        }
+        if (r1 >= 1 && r2 >= 1)
+            QRefAddMerge(s, r1 - 1, c1, r2 - 1, c2);
+    }
+
+    XlsxReadImages(s, &z, sheetName);
+
     OOZipFree(&z);
     return 1;
 }
 
 /* ---------------- 写 ---------------- */
+
+static void SXcat(SX *b, const char *s, int n)
+{
+    if (b->n + n + 1 > b->cap)
+    {
+        int cap = b->cap ? b->cap : 256;
+        while (cap < b->n + n + 1) cap *= 2;
+        char *p = (char *)realloc(b->p, (size_t)cap);
+        if (!p) return;
+        b->p = p;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, (size_t)n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+/* 图片字节 → 扩展名 */
+static const char *BytesExt(const unsigned char *b, int n){
+    if (n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "png";
+    if (n >= 3 && b[0] == 0xFF && b[1] == 0xD8) return "jpeg";
+    if (n >= 4 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return "gif";
+    if (n >= 2 && b[0] == 'B' && b[1] == 'M') return "bmp";
+    return "png";
+}
+
+/* 在 [Content_Types].xml 里补一个 Override（已存在就不动） */
+static void CTXAddOverride(OOZip *z, const char *part, const char *ctype)
+{
+    int n = 0;
+    unsigned char *x = OOZipGet(z, "[Content_Types].xml", &n);
+    if (!x || n <= 0) { free(x); return; }
+    char *s = (char *)x;
+    if (s && strstr(s, part)) { free(x); return; }
+    const char *end = s ? strstr(s, "</Types>") : NULL;
+    if (!end) { free(x); return; }
+    SX o;
+    SXInit(&o);
+    SXcat(&o, s, (int)(end - s));
+    SXf(&o, "<Override PartName=\"%s\" ContentType=\"%s\"/>", part, ctype);
+    SXs(&o, s + (end - s));
+    OOZipSet(z, "[Content_Types].xml", o.p, o.n);
+    SXFree(&o);
+    free(x);
+}
+
+/* 在 [Content_Types].xml 里补一个 Default 扩展名 */
+static void CTXAddDefault(OOZip *z, const char *ext, const char *ctype)
+{
+    int n = 0;
+    unsigned char *x = OOZipGet(z, "[Content_Types].xml", &n);
+    if (!x || n <= 0) { free(x); return; }
+    char *s = (char *)x;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "Extension=\"%s\"", ext);
+    if (s && strstr(s, pat)) { free(x); return; }
+    const char *end = s ? strstr(s, "</Types>") : NULL;
+    if (!end) { free(x); return; }
+    SX o;
+    SXInit(&o);
+    SXcat(&o, s, (int)(end - s));
+    SXf(&o, "<Default Extension=\"%s\" ContentType=\"%s\"/>", ext, ctype);
+    SXs(&o, s + (end - s));
+    OOZipSet(z, "[Content_Types].xml", o.p, o.n);
+    SXFree(&o);
+    free(x);
+}
+
+/* 改一个 rels 文件：先删同 Id 的旧条目，再在 </Relationships> 前插新条目 */
+static void RelsUpsert(OOZip *z, const char *relsPath, const char *id, const char *type, const char *target)
+{
+    int n = 0;
+    unsigned char *x = OOZipGet(z, relsPath, &n);
+    char *s = (x && n > 0) ? (char *)x : NULL;
+    const char *tslash = strrchr(type, '/');
+    const char *tail = tslash ? tslash + 1 : type;
+    SX o;
+    SXInit(&o);
+    SXs(&o, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+    if (s)
+    {
+        const char *p = s;
+        while ((p = strstr(p, "<Relationship ")) != NULL)
+        {
+            const char *e = strstr(p, "/>");
+            if (!e) break;
+            char body[900];
+            int bl = (int)(e - p);
+            if (bl > 0 && bl < (int)sizeof(body))
+            {
+                memcpy(body, p, (size_t)bl);
+                body[bl] = 0;
+                char idv[64], tv[400];
+                idv[0] = 0;
+                AttrS(body, "Id=", idv, sizeof(idv));
+                AttrS(body, "Type=", tv, sizeof(tv));
+                const char *vsl = strrchr(tv, '/');
+                const char *vtail = vsl ? vsl + 1 : tv;
+                if (strcmp(idv, id) != 0 && strcmp(vtail, tail) != 0)
+                    SXcat(&o, p, (int)(e + 2 - p));
+            }
+            p = e + 2;
+        }
+    }
+    SXf(&o, "<Relationship Id=\"%s\" Type=\"%s\" Target=\"%s\"/>", id, type, target);
+    SXs(&o, "</Relationships>");
+    OOZipSet(z, relsPath, o.p, o.n);
+    SXFree(&o);
+    free(x);
+}
 
 static const char *CT_XLSX =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
@@ -393,7 +696,7 @@ static void ColName(int c, char *out)
     out[n] = 0;
 }
 
-static void BuildSheet(const QRef *s, SX *x)
+static void BuildSheet(const QRef *s, SX *x, int hasDrawing)
 {
     SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
     SXs(x, "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
@@ -436,7 +739,161 @@ static void BuildSheet(const QRef *s, SX *x)
         }
         SXs(x, "</row>");
     }
-    SXs(x, "</sheetData></worksheet>");
+    SXs(x, "</sheetData>");
+
+    /* 合并单元格：必须在 sheetData 之后 */
+    if (s->nmg > 0)
+    {
+        SXf(x, "<mergeCells count=\"%d\">", s->nmg);
+        for (int i = 0; i < s->nmg; i++)
+        {
+            char a[8], b[8];
+            ColName(s->mg[i].c1, a);
+            ColName(s->mg[i].c2, b);
+            SXf(x, "<mergeCell ref=\"%s%d:%s%d\"/>", a, s->mg[i].r1 + 1, b, s->mg[i].r2 + 1);
+        }
+        SXs(x, "</mergeCells>");
+    }
+    if (hasDrawing) SXs(x, "<drawing r:id=\"rId100\"/>");
+    SXs(x, "</worksheet>");
+}
+
+/* 从图片字节读像素宽高（PNG / JPEG / GIF / BMP），失败给 0 */
+static void ImgSize(const unsigned char *b, int n, int *w, int *h)
+{
+    *w = 0; *h = 0;
+    if (!b || n < 24) return;
+    if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G')
+    {
+        *w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
+        *h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
+        return;
+    }
+    if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F')
+    {
+        *w = b[6] | (b[7] << 8);
+        *h = b[8] | (b[9] << 8);
+        return;
+    }
+    if (b[0] == 'B' && b[1] == 'M')
+    {
+        *w = b[18] | (b[19] << 8) | (b[20] << 16) | (b[21] << 24);
+        *h = b[22] | (b[23] << 8) | (b[24] << 16) | (b[25] << 24);
+        if (*h < 0) *h = -*h;
+        return;
+    }
+    if (b[0] == 0xFF && b[1] == 0xD8)
+    {
+        int i = 2;
+        while (i + 9 < n)
+        {
+            if (b[i] != 0xFF) { i++; continue; }
+            unsigned char m = b[i + 1];
+            if (m == 0xC0 || m == 0xC1 || m == 0xC2 || m == 0xC3)
+            {
+                *h = (b[i + 5] << 8) | b[i + 6];
+                *w = (b[i + 7] << 8) | b[i + 8];
+                return;
+            }
+            int len = (b[i + 2] << 8) | b[i + 3];
+            if (len < 2) return;
+            i += 2 + len;
+        }
+    }
+}
+
+/* 生成 xl/drawings/drawing1.xml 与 rels，并把 media 塞进包里；返回放了几张图 */
+static int BuildDrawing(OOZip *z, const QRef *s)
+{
+    int nimg = 0;
+    for (int r = 0; r < s->rows; r++)
+        for (int c = 0; c < s->cols; c++)
+        {
+            const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
+            if (x->img && x->imgLen > 0) nimg++;
+        }
+    if (nimg <= 0) return 0;
+
+    SX d, rel;
+    SXInit(&d);
+    SXInit(&rel);
+    SXs(&d, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+            "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\""
+            " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
+            " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
+    SXs(&rel, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+              "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+
+    int idx = 0;
+    for (int r = 0; r < s->rows; r++)
+        for (int c = 0; c < s->cols; c++)
+        {
+            const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
+            if (!x->img || x->imgLen <= 0) continue;
+            idx++;
+            int pw = 0, ph = 0;
+            ImgSize(x->img, x->imgLen, &pw, &ph);
+            if (pw <= 0) pw = 120;
+            if (ph <= 0) ph = 90;
+            long long cx = (long long)pw * 9525LL;
+            long long cy = (long long)ph * 9525LL;
+            char media[64];
+            char reuse[240];
+            reuse[0] = 0;
+            /* 原包里已有同样字节的 media 就复用，不再存一份 */
+            for (int k = 0; k < z->n; k++)
+            {
+                if (strncmp(z->e[k].name, "xl/media/", 9) != 0) continue;
+                if (z->e[k].len != x->imgLen || !z->e[k].data) continue;
+                if (memcmp(z->e[k].data, x->img, (size_t)x->imgLen) != 0) continue;
+                snprintf(reuse, sizeof(reuse), "../media/%s", z->e[k].name + 9);
+                break;
+            }
+
+            SXf(&d, "<xdr:oneCellAnchor><xdr:from><xdr:col>%d</xdr:col><xdr:colOff>0</xdr:colOff>"
+                    "<xdr:row>%d</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
+                    "<xdr:ext cx=\"%lld\" cy=\"%lld\"/>"
+                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"%d\" name=\"Picture %d\"/><xdr:cNvPicPr/></xdr:nvPicPr>"
+                    "<xdr:blipFill><a:blip r:embed=\"rId%d\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>"
+                    "<xdr:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"
+                    "<xdr:clientData/></xdr:oneCellAnchor>",
+                 c, r, cx, cy, idx, idx, idx);
+
+            if (reuse[0])
+            {
+                SXf(&rel, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\""
+                          " Target=\"%s\"/>", idx, reuse);
+            }
+            else
+            {
+                snprintf(media, sizeof(media), "qimg%d.%s", idx, BytesExt(x->img, x->imgLen));
+                SXf(&rel, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\""
+                          " Target=\"../media/%s\"/>", idx, media);
+                char part[64];
+                snprintf(part, sizeof(part), "xl/media/%s", media);
+                OOZipSet(z, part, x->img, x->imgLen);
+
+                const char *ext = BytesExt(x->img, x->imgLen);
+                if (!strcmp(ext, "png")) CTXAddDefault(z, "png", "image/png");
+                else if (!strcmp(ext, "jpeg")) CTXAddDefault(z, "jpeg", "image/jpeg");
+                else if (!strcmp(ext, "gif")) CTXAddDefault(z, "gif", "image/gif");
+                else if (!strcmp(ext, "bmp")) CTXAddDefault(z, "bmp", "image/bmp");
+            }
+        }
+    SXs(&d, "</xdr:wsDr>");
+    SXs(&rel, "</Relationships>");
+
+    OOZipSet(z, "xl/drawings/drawing1.xml", d.p, d.n);
+    OOZipSet(z, "xl/drawings/_rels/drawing1.xml.rels", rel.p, rel.n);
+    SXFree(&d);
+    SXFree(&rel);
+
+    CTXAddOverride(z, "/xl/drawings/drawing1.xml",
+                   "application/vnd.openxmlformats-officedocument.drawing+xml");
+    RelsUpsert(z, "xl/worksheets/_rels/sheet1.xml.rels", "rId100",
+               "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
+               "../drawings/drawing1.xml");
+    return nimg;
 }
 
 int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
@@ -458,9 +915,18 @@ int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
 
     SX sheet;
     SXInit(&sheet);
-    BuildSheet(s, &sheet);
+    int nimg = 0;
+    for (int r = 0; r < s->rows; r++)
+        for (int c = 0; c < s->cols; c++)
+        {
+            const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
+            if (x->img && x->imgLen > 0) nimg++;
+        }
+    BuildSheet(s, &sheet, nimg > 0);
     OOZipSet(&z, "xl/worksheets/sheet1.xml", sheet.p, sheet.n);
     SXFree(&sheet);
+
+    if (nimg > 0) BuildDrawing(&z, s);
 
     if (OOZipFind(&z, "xl/workbook.xml") < 0)
         OOZipSet(&z, "xl/workbook.xml", WB_XML, (int)strlen(WB_XML));
@@ -478,3 +944,4 @@ int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
     free(z.e);
     return ok;
 }
+

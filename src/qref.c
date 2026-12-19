@@ -10,6 +10,11 @@
 
 /* ---------- 小工具 ---------- */
 
+static void MergesAddRow(QRef *s, int at);
+static void MergesDelRow(QRef *s, int at);
+static void MergesAddCol(QRef *s, int at);
+static void MergesDelCol(QRef *s, int at);
+
 static wchar_t *WcsDupN(const wchar_t *s, int n)
 {
     wchar_t *p = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t));
@@ -130,6 +135,7 @@ void QRefReset(QRef *s, int rows, int cols)
     AllocGrid(s, rows, cols);
     for (int i = 0; i < cols; i++) s->cw[i] = keepw[i] ? keepw[i] : QREF_DEFCOLW;
     s->cr = s->cc = s->ce = 0;
+    s->nmg = 0;
     s->dirty = 0;
 }
 
@@ -261,6 +267,7 @@ int QRefAddRow(QRef *s, int at)
         }
         else { free(s->rh); s->rh = NULL; }
     }
+    MergesAddRow(s, at);
     s->dirty = 1;
     return at + 1;
 }
@@ -287,6 +294,7 @@ int QRefAddCol(QRef *s, int at)
     free(s->c);
     s->c = g;
     s->cols = nc;
+    MergesAddCol(s, at);
     s->dirty = 1;
     return at + 1;
 }
@@ -324,6 +332,7 @@ int QRefDelRow(QRef *s, int at)
     }
     if (s->cr >= s->rows) s->cr = s->rows - 1;
     if (s->ce > QRefCellLen(s, s->cr, s->cc)) s->ce = QRefCellLen(s, s->cr, s->cc);
+    MergesDelRow(s, at);
     s->dirty = 1;
     return 0;
 }
@@ -351,6 +360,7 @@ int QRefDelCol(QRef *s, int at)
     s->cols = nc;
     if (s->cc >= s->cols) s->cc = s->cols - 1;
     if (s->ce > QRefCellLen(s, s->cr, s->cc)) s->ce = QRefCellLen(s, s->cr, s->cc);
+    MergesDelCol(s, at);
     s->dirty = 1;
     return 0;
 }
@@ -359,6 +369,117 @@ void QRefClearAll(QRef *s)
 {
     for (int i = 0; i < s->rows * s->cols; i++) QRefSetCell(s, i / s->cols, i % s->cols, L"");
     s->dirty = 1;
+}
+
+/* ---------- 合并单元格 ---------- */
+
+int QRefMergeCount(const QRef *s) { return s ? s->nmg : 0; }
+
+int QRefMergeAt(const QRef *s, int r, int c, int *r1, int *c1, int *r2, int *c2)
+{
+    if (!s) return 0;
+    for (int i = 0; i < s->nmg; i++)
+    {
+        const QRefMerge *m = &s->mg[i];
+        if (r >= m->r1 && r <= m->r2 && c >= m->c1 && c <= m->c2)
+        {
+            if (r1) *r1 = m->r1;
+            if (c1) *c1 = m->c1;
+            if (r2) *r2 = m->r2;
+            if (c2) *c2 = m->c2;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void QRefDelMerge(QRef *s, int r, int c)
+{
+    if (!s) return;
+    for (int i = 0; i < s->nmg; i++)
+    {
+        QRefMerge *m = &s->mg[i];
+        if (r >= m->r1 && r <= m->r2 && c >= m->c1 && c <= m->c2)
+        {
+            memmove(&s->mg[i], &s->mg[i + 1], (size_t)(s->nmg - i - 1) * sizeof(QRefMerge));
+            s->nmg--;
+            s->dirty = 1;
+            return;
+        }
+    }
+}
+
+int QRefAddMerge(QRef *s, int r1, int c1, int r2, int c2)
+{
+    if (!s) return 0;
+    if (r1 > r2) { int t = r1; r1 = r2; r2 = t; }
+    if (c1 > c2) { int t = c1; c1 = c2; c2 = t; }
+    if (r1 < 0) r1 = 0;
+    if (c1 < 0) c1 = 0;
+    if (r2 >= s->rows) r2 = s->rows - 1;
+    if (c2 >= s->cols) c2 = s->cols - 1;
+    if (r1 >= r2 && c1 >= c2) return s->nmg;      /* 单格无需合并 */
+    for (int i = 0; i < s->nmg; i++)
+        if (s->mg[i].r1 == r1 && s->mg[i].c1 == c1 && s->mg[i].r2 == r2 && s->mg[i].c2 == c2)
+            return s->nmg;
+    if (s->nmg >= QREF_MAXMERGE) return s->nmg;
+    s->mg[s->nmg].r1 = r1;
+    s->mg[s->nmg].c1 = c1;
+    s->mg[s->nmg].r2 = r2;
+    s->mg[s->nmg].c2 = c2;
+    s->nmg++;
+    s->dirty = 1;
+    return s->nmg;
+}
+
+/* 增删行列时搬动合并区坐标 */
+static void MergesAddRow(QRef *s, int at)
+{
+    for (int i = 0; i < s->nmg; i++)
+    {
+        QRefMerge *m = &s->mg[i];
+        if (m->r1 > at) m->r1++;
+        if (m->r2 >= at) m->r2++;
+    }
+}
+static void MergesDelRow(QRef *s, int at)
+{
+    int i = 0;
+    while (i < s->nmg)
+    {
+        QRefMerge *m = &s->mg[i];
+        if (m->r1 == m->r2)                       /* 单行区的行被删 → 合并作废 */
+        {
+            if (m->r1 == at) { memmove(&s->mg[i], &s->mg[i + 1], (size_t)(s->nmg - i - 1) * sizeof(QRefMerge)); s->nmg--; continue; }
+            i++;
+            continue;
+        }
+        if (m->r1 > at) m->r1--;
+        if (m->r2 >= at) m->r2--;
+        if (m->r2 <= m->r1) { memmove(&s->mg[i], &s->mg[i + 1], (size_t)(s->nmg - i - 1) * sizeof(QRefMerge)); s->nmg--; continue; }
+        i++;
+    }
+}
+static void MergesAddCol(QRef *s, int at)
+{
+    for (int i = 0; i < s->nmg; i++)
+    {
+        QRefMerge *m = &s->mg[i];
+        if (m->c1 > at) m->c1++;
+        if (m->c2 >= at) m->c2++;
+    }
+}
+static void MergesDelCol(QRef *s, int at)
+{
+    int i = 0;
+    while (i < s->nmg)
+    {
+        QRefMerge *m = &s->mg[i];
+        if (m->c1 > at) m->c1--;
+        if (m->c2 >= at) m->c2--;
+        if (m->c2 <= m->c1) { memmove(&s->mg[i], &s->mg[i + 1], (size_t)(s->nmg - i - 1) * sizeof(QRefMerge)); s->nmg--; continue; }
+        i++;
+    }
 }
 
 /* ---------- UTF-8 ---------- */
@@ -555,7 +676,7 @@ int QRefSave(const QRef *s, const QREF_PATH *path)
     memset(&b, 0, sizeof(b));
     char line[128];
 
-    BufStr(&b, "QREF 2\r\n");
+    BufStr(&b, "QREF 3\r\n");
     sprintf(line, "rows=%d cols=%d\r\n", s->rows, s->cols);
     BufStr(&b, line);
 
@@ -576,6 +697,12 @@ int QRefSave(const QRef *s, const QREF_PATH *path)
             BufStr(&b, line);
         }
         BufStr(&b, "\r\n");
+    }
+    /* 合并区：MERGE r1,c1,r2,c2（0 基，含端点），写在头部，空行之前 */
+    for (int i = 0; i < s->nmg; i++)
+    {
+        sprintf(line, "MERGE %d,%d,%d,%d\r\n", s->mg[i].r1, s->mg[i].c1, s->mg[i].r2, s->mg[i].c2);
+        BufStr(&b, line);
     }
     BufStr(&b, "\r\n");
 
@@ -635,6 +762,8 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
     int rows = 0, cols = 0, widths[QREF_MAXCOL];
     int *heights = NULL, nh = 0;
     for (int i = 0; i < QREF_MAXCOL; i++) widths[i] = 0;
+    QRefMerge mgT[QREF_MAXMERGE];
+    int nmgT = 0;
 
     /* 逐行扫头部，直到空行 */
     int i = off;
@@ -673,6 +802,16 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
                 if (p < endp) p++;
             }
         }
+        else if (strncmp(raw + i, "MERGE ", 6) == 0 && n > 6)
+        {
+            int a = 0, b2 = 0, c2 = 0, d2 = 0;
+            if (sscanf(raw + i + 6, "%d,%d,%d,%d", &a, &b2, &c2, &d2) == 4 && nmgT < QREF_MAXMERGE)
+            {
+                mgT[nmgT].r1 = a; mgT[nmgT].c1 = b2;
+                mgT[nmgT].r2 = c2; mgT[nmgT].c2 = d2;
+                nmgT++;
+            }
+        }
         i = e;
         while (i < len && (raw[i] == '\r' || raw[i] == '\n')) { i++; if (raw[i - 1] == '\n') break; }
     }
@@ -683,6 +822,8 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
 
     QRefReset(s, rows, cols);
     for (int c = 0; c < cols; c++) if (widths[c] >= 24) s->cw[c] = widths[c];
+    for (int i = 0; i < nmgT; i++)
+        QRefAddMerge(s, mgT[i].r1, mgT[i].c1, mgT[i].r2, mgT[i].c2);
     if (heights)
     {
         for (int r = 0; r < rows && r < nh; r++)

@@ -6,6 +6,20 @@
 
 ## 当前状态
 
+**0.9.6 — 0.9.5 的六条限制全补上（Windows / Linux 同一版号）**
+
+只补限制，不加新面板。Excel / Word / PPT 三路都做一次「读进来不丢、存回去还在」。
+
+- docx 图片不再存两份：写回时先扫包里 `word/media/`，字节完全相同的图片直接复用原条目（rels 指回 `image1.png`），不再额外塞 `qimgN`。
+- docx 表格格内的图片能读能写：`<w:tbl>` 里的 `<w:drawing>` 读进模型，回写时按「文字段 + 图片 run」重组进单元格，图片不再丢。实测 2×2 表格里的图往返后 `inline_shapes=1`、media 只有一张。
+- docx 列表真写 `numbering.xml`：项目符号走 `numId 1001`（Symbol `·`）、编号走 `1002`（decimal），带 `<w:ind w:left="720" w:hanging="360"/>`；回读解析 `w:numId`，列表段落不再是普通段落。
+- xlsx 合并单元格：`QREF 3` 新增 `MERGE r1,c1,r2,c2` 段（0 基含端点，上限 64 区），导入读 `<mergeCell ref>`、导出写 `<mergeCells count>`；增删行列时合并区跟着平移、单行区被删就作废。`QREF 2` 仍可读。
+- xlsx 单元格内嵌图片：导入沿 `sheet1.xml.rels → drawing1.xml → a:blip → media` 取图（`xdr:` 带前缀与 openpyxl 无前缀两种写法都认）；导出生成 `oneCellAnchor` + `xl/drawings/`，图片同样按字节去重。
+- pptx 占位符样式 / 图表 / SmartArt 不再被压平：`QRSL 3` 给每个框存原始 `<p:sp>` 片段（`X=` + base64）与文字指纹，导出时文字没改就整段贴回原 XML，图表框（`p:graphicFrame`）与组合（`p:grpSp`）整段存 `EXTRA`；每页重建 rels 时把 `chart` / `oleObject` 等非版式非图片关系原样抄回，所以柱状图数据与 28pt 加粗红字都保住了。
+- Linux 外壳补一个崩溃点：无窗口管理器的精简会话（纯 Xvfb）下 `XSetInputFocus` 会 `BadMatch` 直接退出，现在等窗口 viewable 再设焦点。
+- 仍然不做：`.doc` / `.xls` / `.ppt` 老二进制格式（要独立的 OLE 复合文档解析器，另开一版）。
+- 体积：Windows exe 826,609 B（0.9.5 是 806,739 B）、Setup 1,126,657 B、portable 547,195 B；Linux 二进制 322,368 B、tar.gz 364,157 B、deb 272,276 B。
+
 **0.9.5 — 真开真存 docx / xlsx / pptx（Windows / Linux 同一版号）**
 
 这一版开始，三种 Office 文件不再是「导进来另存成自研格式」，而是直接改、直接存回原格式。
@@ -17,7 +31,7 @@
 - `ppt/slides/slideN.xml` + `presentation.xml`：每页文本框（位置尺寸 / 字号 / 加粗 / 对齐 / 多行）与图片框（`p:pic` + `media`），画布按 16:9 换算 EMU。
 - Windows：文档模式「打开 DOCX 可编辑 / 导出 DOCX / 导出 QROF」，表格模式加「导出 XLSX」，幻灯片模式加「导出 PPTX」；有文件名时 `Ctrl+S` 直接覆盖，没文件名才弹框。
 - Linux：`DoOpenPath` 按扩展名分派，`Ctrl+S` 回写 docx / xlsx / pptx，同样留 `.bak`。
-- 已知限制：`.doc` / `.xls` / `.ppt` 老二进制格式不读；docx 列表不写 `numbering.xml`（回读成普通段落）；表格格内的图片（`<w:tbl>` 里的 drawing）读不进模型，回写会丢；xlsx 合并单元格与单元格图片、pptx 占位符样式 / 图表 / SmartArt 暂不支持；docx 里同一张图会在包里留两份（原 `image1` + 新 `qimg1`）。
+- 已知限制（0.9.6 已全部补上，见上）：`.doc` / `.xls` / `.ppt` 老二进制格式不读；docx 列表不写 `numbering.xml`（回读成普通段落）；表格格内的图片（`<w:tbl>` 里的 drawing）读不进模型，回写会丢；xlsx 合并单元格与单元格图片、pptx 占位符样式 / 图表 / SmartArt 暂不支持；docx 里同一张图会在包里留两份（原 `image1` + 新 `qimg1`）。
 
 **0.9.4 — 三个格式各有图标 + 表格/幻灯片能插图（Windows / Linux 同一版号）**
 
