@@ -21,7 +21,7 @@
 #include <string.h>
 
 #define APP_NAME  L"Quiddre Officer"
-#define APP_VER   L"0.9.7.1"
+#define APP_VER   L"0.9.8"
 #define PROG_EXE  L"QuiddreOfficer.exe"
 #define MAGIC     "QOINST01"
 #define FOOT      16
@@ -149,11 +149,86 @@ static void DelTree(HKEY root, const wchar_t *key)
     RegDeleteTreeW(root, key);
 }
 
+static int ReadStr(HKEY root, const wchar_t *sub, const wchar_t *val, wchar_t *out, int cap)
+{
+    HKEY k;
+    out[0] = 0;
+    if (RegOpenKeyExW(root, sub, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    DWORD cb = (DWORD)(cap * sizeof(wchar_t)), type = 0;
+    int ok = (RegQueryValueExW(k, val, NULL, &type, (BYTE *)out, &cb) == ERROR_SUCCESS && type == REG_SZ);
+    RegCloseKey(k);
+    if (ok) out[cap - 1] = 0;
+    return ok;
+}
+
+/* 图标外壳：把 .docx 的默认 ProgID 换成我们自己的类，
+   类里放我们的图标 + 沿用原程序的打开命令 —— 图标变了，双击还是 Office / WPS。 */
+static void IconShim(const wchar_t *ext, const wchar_t *prog, const wchar_t *icon, const wchar_t *fallback)
+{
+    wchar_t cur[256] = L"", cmd[1024] = L"", path[256], bp[300], cls[256];
+
+    ReadStr(HKEY_CLASSES_ROOT, ext, NULL, cur, 256);
+    if (cur[0] && _wcsicmp(cur, prog))
+    {
+        wsprintfW(bp, L"Software\\Quiddre\\Officer\\Backup\\%s.prog", ext + 1);
+        SetStr(HKEY_CURRENT_USER, bp, NULL, cur);
+
+        wsprintfW(path, L"%s\\shell\\open\\command", cur);
+        if (ReadStr(HKEY_CLASSES_ROOT, path, NULL, cmd, 1024) && cmd[0])
+        {
+            wsprintfW(bp, L"Software\\Quiddre\\Officer\\Backup\\%s.cmd", ext + 1);
+            SetStr(HKEY_CURRENT_USER, bp, NULL, cmd);
+        }
+    }
+
+    wsprintfW(bp, L"Software\\Quiddre\\Officer\\Backup\\%s.cmd", ext + 1);
+    if (!ReadStr(HKEY_CURRENT_USER, bp, NULL, cmd, 1024)) cmd[0] = 0;
+
+    wsprintfW(cls, L"Software\\Classes\\%s", prog);
+    SetStr(HKEY_CURRENT_USER, cls, NULL, L"Quiddre Officer 文件");
+    wsprintfW(path, L"%s\\DefaultIcon", cls);
+    SetStr(HKEY_CURRENT_USER, path, NULL, icon);
+    wsprintfW(path, L"%s\\shell\\open\\command", cls);
+    SetStr(HKEY_CURRENT_USER, path, NULL, cmd[0] ? cmd : fallback);
+
+    wsprintfW(path, L"Software\\Classes\\%s", ext);
+    SetStr(HKEY_CURRENT_USER, path, NULL, prog);
+}
+
+static void IconUnshim(const wchar_t *ext, const wchar_t *prog)
+{
+    wchar_t cur[256] = L"", bp[300], path[256];
+
+    wsprintfW(path, L"Software\\Classes\\%s", ext);
+    if (ReadStr(HKEY_CURRENT_USER, path, NULL, cur, 256) && !_wcsicmp(cur, prog))
+    {
+        wsprintfW(bp, L"Software\\Quiddre\\Officer\\Backup\\%s.prog", ext + 1);
+        if (ReadStr(HKEY_CURRENT_USER, bp, NULL, cur, 256) && cur[0])
+        {
+            wsprintfW(path, L"Software\\Classes\\%s", ext);
+            SetStr(HKEY_CURRENT_USER, path, NULL, cur);
+        }
+        else
+        {
+            wsprintfW(path, L"Software\\Classes\\%s", ext);
+            DelTree(HKEY_CURRENT_USER, path);
+        }
+    }
+
+    wsprintfW(path, L"Software\\Classes\\%s", prog);
+    DelTree(HKEY_CURRENT_USER, path);
+    wsprintfW(bp, L"Software\\Quiddre\\Officer\\Backup\\%s.prog", ext + 1);
+    DelTree(HKEY_CURRENT_USER, bp);
+    wsprintfW(bp, L"Software\\Quiddre\\Officer\\Backup\\%s.cmd", ext + 1);
+    DelTree(HKEY_CURRENT_USER, bp);
+}
+
 static void RegisterAssoc(void)
 {
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 8], icon[MAX_PATH + 8];
     wchar_t iconDoc[MAX_PATH + 8], iconSheet[MAX_PATH + 8], iconSlide[MAX_PATH + 8];
     wchar_t iconMd[MAX_PATH + 8], iconCsv[MAX_PATH + 8], iconTsv[MAX_PATH + 8];
+    wchar_t iconDocx[MAX_PATH + 8], iconXlsx[MAX_PATH + 8], iconPptx[MAX_PATH + 8];
     Join(exe, g_dir, PROG_EXE);
     wsprintfW(cmd, L"\"%s\" \"%%1\"", exe);
     wsprintfW(icon, L"%s,1", exe);
@@ -163,6 +238,9 @@ static void RegisterAssoc(void)
     wsprintfW(iconMd, L"%s,5", exe);
     wsprintfW(iconCsv, L"%s,6", exe);
     wsprintfW(iconTsv, L"%s,7", exe);
+    wsprintfW(iconDocx, L"%s,8", exe);
+    wsprintfW(iconXlsx, L"%s,9", exe);
+    wsprintfW(iconPptx, L"%s,10", exe);
 
     /* 自有格式：文档 / 表格 / 幻灯片 */
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.qrof", NULL, L"Quiddre.Officer.Doc");
@@ -197,6 +275,11 @@ static void RegisterAssoc(void)
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv\\DefaultIcon", NULL, iconTsv);
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv\\shell\\open\\command", NULL, cmd);
 
+    /* 0.9.8：OOXML 三件套换图标（8 / 9 / 10），双击仍交给 Office / WPS */
+    IconShim(L".docx", L"Quiddre.Officer.Docx", iconDocx, cmd);
+    IconShim(L".xlsx", L"Quiddre.Officer.Xlsx", iconXlsx, cmd);
+    IconShim(L".pptx", L"Quiddre.Officer.Pptx", iconPptx, cmd);
+
     SetStr(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer",
            L"DisplayName", APP_NAME);
     SetStr(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer",
@@ -225,6 +308,9 @@ static void UnregisterAssoc(void)
     DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv");
     DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.tsv");
     DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv");
+    IconUnshim(L".docx", L"Quiddre.Officer.Docx");
+    IconUnshim(L".xlsx", L"Quiddre.Officer.Xlsx");
+    IconUnshim(L".pptx", L"Quiddre.Officer.Pptx");
     DelTree(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer");
 }
 

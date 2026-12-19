@@ -373,3 +373,40 @@ int MulDiv(int a, int b, int c)
     long long v = (long long)a * (long long)b;
     return (int)(v >= 0 ? (v + c / 2) / c : -((-v + c / 2) / c));
 }
+
+/* ---- 0.9.8：RTF / PDF 用到的几个小 API ---- */
+DWORD GetTempPathW(DWORD n, wchar_t *buf)
+{
+    const wchar_t *p = L"/tmp/";
+    if (!buf || n < 6) return 0;
+    int i = 0;
+    while (p[i]) { buf[i] = p[i]; i++; }
+    buf[i] = 0;
+    return (DWORD)i;
+}
+
+BOOL DeleteFileW(const wchar_t *path)
+{
+    char *p = w2u(path);
+    if (!p) return FALSE;
+    int r = unlink(p);
+    free(p);
+    return r == 0 ? TRUE : FALSE;
+}
+
+wchar_t *lstrcpyW(wchar_t *d, const wchar_t *s) { return wcscpy(d, s); }
+wchar_t *lstrcatW(wchar_t *d, const wchar_t *s) { return wcscat(d, s); }
+wchar_t *lstrcpynW(wchar_t *d, const wchar_t *s, int n)
+{
+    if (n <= 0) return d;
+    wcsncpy(d, s, (size_t)n - 1);
+    d[n - 1] = 0;
+    return d;
+}
+char *lstrcpynA(char *d, const char *s, int n)
+{
+    if (n <= 0) return d;
+    strncpy(d, s, (size_t)n - 1);
+    d[n - 1] = 0;
+    return d;
+}

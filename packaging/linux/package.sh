@@ -22,7 +22,7 @@ fi
 [ -f docs/qref-icon.png ] && cp docs/qref-icon.png "$DIST/qref-256.png"
 [ -f docs/qrsl-icon.png ] && cp docs/qrsl-icon.png "$DIST/qrsl-256.png"
 # 0.9.7：md / csv / tsv 各自一套图标（256 进包）
-for t in md csv tsv; do
+for t in md csv tsv docx xlsx pptx; do
     [ -f "$PKG/icons/quiddre-officer-$t-256.png" ] \
         && cp "$PKG/icons/quiddre-officer-$t-256.png" "$DIST/$t-256.png"
 done
@@ -35,7 +35,7 @@ cp "$DIST/qrof-256.png" "$G/"
 cp "$PKG/qrof.xml" "$PKG/install.sh" "$PKG/uninstall.sh" "$PKG/quiddre-officer.desktop.in" "$G/"
 [ -f "$DIST/qref-256.png" ] && cp "$DIST/qref-256.png" "$G/qref-256.png"
 [ -f "$DIST/qrsl-256.png" ] && cp "$DIST/qrsl-256.png" "$G/qrsl-256.png"
-for t in md csv tsv; do
+for t in md csv tsv docx xlsx pptx; do
     [ -f "$DIST/$t-256.png" ] && cp "$DIST/$t-256.png" "$G/"
 done
 cp "$PKG/README-Linux.txt" "$G/" 2>/dev/null || true
@@ -55,7 +55,7 @@ ln -sf /opt/quiddre-officer/quiddre-officer "$D/usr/bin/quiddre-officer"
 install -m644 "$DIST/qrof-256.png" "$D/usr/share/icons/hicolor/256x256/apps/quiddre-officer.png"
 [ -f "$DIST/qref-256.png" ] && install -m644 "$DIST/qref-256.png" "$D/usr/share/icons/hicolor/256x256/apps/quiddre-officer-qref.png"
 [ -f "$DIST/qrsl-256.png" ] && install -m644 "$DIST/qrsl-256.png" "$D/usr/share/icons/hicolor/256x256/apps/quiddre-officer-qrsl.png"
-for t in md csv tsv; do
+for t in md csv tsv docx xlsx pptx; do
     [ -f "$DIST/$t-256.png" ] \
         && install -m644 "$DIST/$t-256.png" "$D/usr/share/icons/hicolor/256x256/apps/quiddre-officer-$t.png"
 done

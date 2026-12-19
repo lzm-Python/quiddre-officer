@@ -19,7 +19,7 @@ ln -sf "$APPDIR/quiddre-officer" "$BIN/quiddre-officer"
 cp "$HERE/qrof-256.png" "$PREFIX/share/icons/hicolor/256x256/apps/quiddre-officer.png"
 [ -f "$HERE/qref-256.png" ] && cp "$HERE/qref-256.png" "$PREFIX/share/icons/hicolor/256x256/apps/quiddre-officer-qref.png"
 [ -f "$HERE/qrsl-256.png" ] && cp "$HERE/qrsl-256.png" "$PREFIX/share/icons/hicolor/256x256/apps/quiddre-officer-qrsl.png"
-for t in md csv tsv; do
+for t in md csv tsv docx xlsx pptx; do
     [ -f "$HERE/$t-256.png" ] && cp "$HERE/$t-256.png" "$PREFIX/share/icons/hicolor/256x256/apps/quiddre-officer-$t.png"
 done
 cp "$HERE/qrof.xml" "$PREFIX/share/mime/packages/quiddre-officer.xml"

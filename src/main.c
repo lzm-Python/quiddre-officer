@@ -27,9 +27,11 @@
 #include "oofile.h"
 #include "md.h"
 #include "csv.h"
+#include "rtf.h"
+#include "pdf.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.7.1"
+#define APP_VER    L"0.9.8"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2651,10 +2653,10 @@ static void DoOpen(void)
                             L"PowerPoint (*.pptx)\0*.pptx\0"
                             L"Markdown (*.md)\0*.md;*.markdown\0"
                             L"CSV / TSV (*.csv;*.tsv)\0*.csv;*.tsv\0"
-                            L"RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
+                            L"RTF 文档 (*.rtf)\0*.rtf\0PDF 文档 (*.pdf)\0*.pdf\0所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / MD / CSV / RTF 可以，老 .doc 和 .ppt 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / MD / CSV / TSV / RTF / PDF 可以，老 .doc 和 .ppt 还不支持。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -2677,7 +2679,7 @@ static void DoSave(void)
     lstrcpynW(path, g_file, MAX_PATH);
     if (!g_file[0])
     {
-        const wchar_t *filter = L"Word 文档 (*.docx)\0*.docx\0Quiddre 文档 (*.qrof)\0*.qrof\0";
+        const wchar_t *filter = L"Word 文档 (*.docx)\0*.docx\0Quiddre 文档 (*.qrof)\0*.qrof\0RTF 文档 (*.rtf)\0*.rtf\0";
         if (!PickPath(TRUE, filter, L"qrof", path)) return;
     }
     if (!OFDocSave(&g_doc, path))
@@ -2894,7 +2896,7 @@ static void DoExportRtf(void)
 {
     wchar_t path[MAX_PATH] = L"未命名.rtf";
     if (!PickPath(TRUE, L"RTF 文档 (*.rtf)\0*.rtf\0", L"rtf", path)) return;
-    if (!ExportRtf(path)) MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
+    if (!RtfSave(&g_doc, path)) MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
 }
 
 static BOOL LoadAny(const wchar_t *path)
@@ -2980,7 +2982,13 @@ static BOOL LoadAny(const wchar_t *path)
     }
 
     /* 打开新文件不压撤销栈：否则一按 Ctrl+Z 就把文档撤成空白 */
-    if (EndsWithI(path, L".rtf"))        ok = ImportRtf(path);
+    if (EndsWithI(path, L".rtf"))
+    {
+        QDocClear(&g_doc);
+        ok = RtfLoad(&g_doc, path) ? TRUE : FALSE;
+        if (!ok) ok = ImportRtf(path);          /* 新解析器失败时退回旧的 RichEdit 通道 */
+    }
+    else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
     {

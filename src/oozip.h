@@ -54,6 +54,10 @@ int   OOWriteAll(const char *path, const void *data, int len);
 #define OO_DOCX 1
 #define OO_XLSX 2
 #define OO_PPTX 3
+#define OO_MD   4
+#define OO_CSV  5
+#define OO_RTF  6
+#define OO_PDF  7
 
 #ifdef __cplusplus
 }

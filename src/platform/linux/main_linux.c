@@ -29,9 +29,11 @@
 #include "oofile.h"
 #include "md.h"
 #include "csv.h"
+#include "rtf.h"
+#include "pdf.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.7.1"
+#define APP_VER  "0.9.8"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -632,13 +634,22 @@ static void DoOpenPath(const char *path)
             isDocx = 1;
     }
     int isMd = ExtIs(path, ".md") || ExtIs(path, ".markdown");
-    int ok = isMd ? MdLoad(&nd, wp) : (isDocx ? QDocxLoad(&nd, wp) : QrofLoad(&nd, wp));
+    int isRtf = ExtIs(path, ".rtf");
+    int isPdf = ExtIs(path, ".pdf");
+    int ok;
+    if (isMd) ok = MdLoad(&nd, wp);
+    else if (isDocx) ok = QDocxLoad(&nd, wp);
+    else if (isRtf) ok = RtfLoad(&nd, wp);
+    else if (isPdf) ok = PdfLoad(&nd, wp);
+    else ok = QrofLoad(&nd, wp);
     if (!ok)
     {
         QDocFree(&nd);
         Say(isMd ? "这个 Markdown 读不出来（文件可能是空的）"
                   : (isDocx ? "DOCX 读不出来（只支持 .docx，老 .doc 不支持）"
-                            : "打不开这个文件（只认 QROF 3 / QROF 4）"));
+                            : (isRtf ? "RTF 读不出来（试过新解析器和旧通道都不行）"
+                                     : (isPdf ? "PDF 读不出来（可能是加密 PDF 或扫描件）"
+                                              : "打不开这个文件（只认 QROF 3 / QROF 4）"))));
         return;
     }
     if (g_pageTab == 1) SheetMode(0);
@@ -651,7 +662,11 @@ static void DoOpenPath(const char *path)
     QDocSyncCaretFmt(&g_doc);
     Relayout();
     g_scroll = 0;
-    Say(isMd ? "已打开 Markdown，Ctrl+S 存回 .md" : (isDocx ? "已导入 DOCX，保存时会存成 QROF" : "已打开"));
+    Say(isMd ? "已打开 Markdown，Ctrl+S 存回 .md"
+              : (isDocx ? "已导入 DOCX，保存时会存成 QROF"
+                        : (isRtf ? "已打开 RTF，Ctrl+S 存回 .rtf"
+                                 : (isPdf ? "已导入 PDF（重排成可编辑文字），保存时选格式"
+                                          : "已打开"))));
 }
 
 static void DoSavePath(const char *path0)
@@ -665,6 +680,14 @@ static void DoSavePath(const char *path0)
         if (!MdSave(&g_doc, wp)) { Say("Markdown 写不进去，看看路径"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
         Say("已存回 Markdown（.md）");
+        return;
+    }
+    if (ExtIs(path, ".rtf"))
+    {
+        U2W(path, wp, 1024);
+        if (!RtfSave(&g_doc, wp)) { Say("RTF 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回 RTF（.rtf）");
         return;
     }
     if (ExtIs(path, ".docx"))

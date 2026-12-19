@@ -30,6 +30,7 @@ typedef const char    *LPCSTR;
 #endif
 
 #define INVALID_HANDLE_VALUE (-1)
+#define INVALID_FILE_SIZE ((DWORD)0xFFFFFFFFu)
 #define CP_UTF8 65001
 #define CP_936  936      /* GBK：读中文 CSV 用，实现在 shim.c 里走 iconv */
 
@@ -52,6 +53,12 @@ BOOL   ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, void *ov);
 BOOL   WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *put, void *ov);
 DWORD  GetFileSize(HANDLE h, DWORD *high);
 BOOL   CloseHandle(HANDLE h);
+DWORD  GetTempPathW(DWORD n, wchar_t *buf);
+BOOL   DeleteFileW(const wchar_t *path);
+wchar_t *lstrcpyW(wchar_t *d, const wchar_t *s);
+wchar_t *lstrcatW(wchar_t *d, const wchar_t *s);
+wchar_t *lstrcpynW(wchar_t *d, const wchar_t *s, int n);
+char    *lstrcpynA(char *d, const char *s, int n);
 
 /* ---- 编码转换 ---- */
 int WideCharToMultiByte(unsigned cp, DWORD flags, const wchar_t *src, int slen,

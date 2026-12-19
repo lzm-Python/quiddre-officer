@@ -6,6 +6,18 @@
 
 ## 当前状态
 
+**0.9.8 — RTF 能读能写、PDF 能导进来改字、Office 三件套各有自己的图标（Windows / Linux 同一版号）**
+
+四件事，一件没省。
+
+- RTF 双向：新写 `src/rtf.c`（约 700 行）。写侧吐 `{\rtf1\ansi\ansicpg936\deff0\uc1`，宋体 fonttbl，段落属性（对齐 / 行距 / 首行缩进 / 段前段后 / 列表）、字符属性（字号 / 加粗 / 下划线）、真表格（`\trowd` + `\cellx` + 四边 `\clbrdrt` 等）、图片（按文件头判 `pngblip` / `jpegblip`）、页眉页脚、分页符都落得下去。读侧是递归下降的组解析器，`\'xx` 按 `ansicpg936` 双字节解、`\uN` 直读，表格靠 `\trowd` / `\cellx` / `\cell` / `\row` 边读边建，`\pict` 的十六进制流落到临时文件再走 `QDocInsertImage`。Word / WPS 导出的常见子集吃得下，自家写的能原样读回——往返自洽。
+- PDF 导入（重排式，不是看图）：新写 `src/pdf.c`（约 1600 行），不引任何第三方库。自带 RFC1951 inflate（stored / fixed / dynamic 三种块）、ASCII85、ASCIIHex；按 token 扫 `N G obj` 并跳过 `stream…endstream` 二进制体；解析 `ToUnicode` 的 `beginbfchar` / `beginbfrange` 建码位映射（中文 PDF 靠这个出字）；内容流解释 `BT/ET/Tf/Tm/Td/TD/T*/TL/Tj/'/"/TJ/Do/q/Q/cm`，`cm` 按矩阵连乘维护 CTM、`q/Q` 压栈弹栈，所以打印机导出的那种「先翻 y 轴再排版」的 PDF 文字顺序不再倒；按设备坐标还原行、一行一段，页内图片（DCTDecode 直接落 `.jpg`，Flate 按 DeviceRGB / Gray / CMYK 拼 24 位 BMP）一并抽出来。加密 PDF 直接如实拒绝，不猜。
+- `.docx` / `.xlsx` / `.pptx` 三张专属图标：沿用 md 那套母版（米白纸页 + 右上折角 + 深蓝 Q 压右下 + 白分离边），纸页上半深蓝块内反白符号按用户定的来——`.docx` 是 W 加一条短底线、`.xlsx` 是两笔交叉的 X 下方压一枚 3×3 小表格、`.pptx` 是 P 下方一枚 16:9 细线小幻灯片框。Windows 资源 ID 8/9/10（九档 16→256）。
+- 图标只换壳、不改打开方式：`setup.c` 与 `register.bat` 先读 `.docx` 现役 ProgID 并备份，再建 `Quiddre.Officer.Docx|Xlsx|Pptx` 三个类，`DefaultIcon` 指本程序 `,-8/-9/-10`，`shell\open\command` 用整键 `reg copy` 从原 ProgID 抄过来——桌面图标变成我们的，双击仍交给 WPS / Office，卸载还原原 ProgID 并删壳，可以完整退回。
+- Linux：`Makefile.linux` 加 `rtf.o` / `pdf.o`，`DoOpenPath` 接 `.rtf`（`RtfLoad`）与 `.pdf`（`PdfLoad`），`DoSavePath` 接 `.rtf` 回写；平台垫层补 `GetTempPathW` / `DeleteFileW` / `lstrcpyW` / `lstrcatW` / `lstrcpynW` / `lstrcpynA` / `INVALID_FILE_SIZE`。三套 256px 图标进 hicolor，`qrof.xml` 重声明三个 OOXML MIME 的 icon（不设默认程序，双击行为不动）。
+- 已知限制：PDF 只做重排式的文字与图片，不做扫描件 OCR、不做表格识别（表格会被拉成一行一段）；PDF 不能存回 PDF，改完另存 QROF / DOCX / RTF；RTF 不认 Word 的域代码与样式表，只取内联格式。
+- 体积：Windows exe 1,432,072 B（0.9.7.1 是 1,108,825 B，三张九档 ico 约 300 KB）；Setup 2,115,377 B、portable 1,122,681 B；Linux 二进制 386,648 B、tar.gz 769,639 B、deb 643,118 B。
+
 **0.9.7.1 — `.md` / `.csv` / `.tsv` 各有自己的文件图标（Windows / Linux 同一版号）**
 
 上一版三种格式蹭文档/表格图标，双胞胎看不出来。这一版各给一张。

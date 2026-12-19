@@ -37,4 +37,19 @@
     <glob pattern="*.tsv"/>
     <icon name="quiddre-officer-tsv"/>
   </mime-type>
+  <mime-type type="application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    <comment>Word 文档</comment>
+    <glob pattern="*.docx"/>
+    <icon name="quiddre-officer-docx"/>
+  </mime-type>
+  <mime-type type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+    <comment>Excel 表格</comment>
+    <glob pattern="*.xlsx"/>
+    <icon name="quiddre-officer-xlsx"/>
+  </mime-type>
+  <mime-type type="application/vnd.openxmlformats-officedocument.presentationml.presentation">
+    <comment>PowerPoint 幻灯片</comment>
+    <glob pattern="*.pptx"/>
+    <icon name="quiddre-officer-pptx"/>
+  </mime-type>
 </mime-info>

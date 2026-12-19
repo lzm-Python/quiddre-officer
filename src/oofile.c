@@ -7,6 +7,10 @@
  *   覆盖写之前先复制一份 .bak。
  */
 #include "oofile.h"
+#include "md.h"
+#include "csv.h"
+#include "rtf.h"
+#include "pdf.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -52,6 +56,10 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".docx")) return OO_DOCX;
     if (EndsI(path, L".xlsx")) return OO_XLSX;
     if (EndsI(path, L".pptx")) return OO_PPTX;
+    if (EndsI(path, L".md") || EndsI(path, L".markdown")) return OO_MD;
+    if (EndsI(path, L".csv") || EndsI(path, L".tsv")) return OO_CSV;
+    if (EndsI(path, L".rtf")) return OO_RTF;
+    if (EndsI(path, L".pdf")) return OO_PDF;
     return OO_NONE;
 }
 
@@ -160,8 +168,10 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
     if (k == OO_DOCX) return ExportDoc(d, path);
-    if (k == OO_XLSX) return 0;          /* 文档模型写不了表格，交给调用方拦 */
-    if (k == OO_PPTX) return 0;
+    if (k == OO_MD) return MdSave(d, path);
+    if (k == OO_RTF) return RtfSave(d, path);
+    if (k == OO_XLSX || k == OO_CSV) return 0;   /* 文档模型写不了表格，交给调用方拦 */
+    if (k == OO_PPTX || k == OO_PDF) return 0;
     return QrofSave((QDoc *)d, path) ? 1 : 0;
 }
 
@@ -169,7 +179,8 @@ int OFSheetSave(const QRef *s, const wchar_t *path)
 {
     int k = OFKind(path);
     if (k == OO_XLSX) return ExportSheet(s, path);
-    if (k == OO_DOCX || k == OO_PPTX) return 0;
+    if (k == OO_CSV) return QCsvSave(s, path, QCsvSepFor(path), 1);
+    if (k == OO_DOCX || k == OO_PPTX || k == OO_MD || k == OO_RTF || k == OO_PDF) return 0;
     return QRefSave((QRef *)s, path) ? 1 : 0;
 }
 
@@ -177,6 +188,6 @@ int OFDeckSave(const QSl *d, const wchar_t *path)
 {
     int k = OFKind(path);
     if (k == OO_PPTX) return ExportDeck(d, path);
-    if (k == OO_DOCX || k == OO_XLSX) return 0;
+    if (k == OO_DOCX || k == OO_XLSX || k == OO_RTF || k == OO_PDF) return 0;
     return QSlSave((QSl *)d, path) ? 1 : 0;
 }
