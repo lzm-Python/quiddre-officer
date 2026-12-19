@@ -6,6 +6,15 @@
 
 ## 当前状态
 
+**0.9.7.1 — `.md` / `.csv` / `.tsv` 各有自己的文件图标（Windows / Linux 同一版号）**
+
+上一版三种格式蹭文档/表格图标，双胞胎看不出来。这一版各给一张。
+
+- 三张图标同一母版体系：米白纸页 + 右上折角 + 深蓝大 Q 压右下、Q 与纸页之间留白分离边。纸页上半一枚深蓝圆角块，块内反白符号——`.md` 是 M 加一条短底线、`.csv` 是两个上下错开的逗号、`.tsv` 是右向粗箭头紧贴粗竖线。16px 下靠"一块实色 + 反白符号"仍能一眼分出三者。
+- Windows：资源新增 ID 5/6/7（九档 16→256）。`register.bat` 与安装器把 `.md` / `.markdown` 指 5、`.csv` 指 6、`.tsv` 指 7；`.tsv` 不再蹭 CSV 关联，拆成独立的 `Quiddre.TsvSheet` 类。`unregister.bat` 与安装器卸载也逐条清干净（顺带补齐了以前漏删的 `.qref` / `.qrsl` / `.md` 等项）。
+- Linux：三套 256px 图标进 hicolor 主题；`qrof.xml` 直接重声明 `text/markdown` / `text/csv` / `text/tab-separated-values` 三个标准类型的 icon，`gio info` 查到的首选图标就是 `quiddre-officer-md|csv|tsv`；`install.sh` 用 `xdg-mime default` 把三种标准类型指到本程序，双击就是我们的。
+- 体积：Windows exe 1,108,825 B、Setup 1,789,368 B、portable 821,087 B（三张九档 ico 约占 260 KB，Setup 里只嵌程序图标所以不受影响）；Linux 二进制 343,672 B、tar.gz 549,793 B、deb 445,986 B。
+
 **0.9.7 — CSV / TSV / Markdown 三路通吃（Windows / Linux 同一版号）**
 
 「看 MD 只能干瞪眼」这条解决了：`.md` 双击进文档视图，标题、粗体、列表、引用、代码块、表格、图片都排出来，改完 `Ctrl+S` 存回原文件。CSV / TSV 走表格视图，进出都是真的表格。
@@ -14,9 +23,9 @@
 - `.md` 写：标题按字号还原 `#`~`####`，粗体还原 `**`，列表还原 `- ` / `1. 2. 3.`，引用还原 `> `，表格还原管道表，图片还原 `![图](qimgN)` 占位说明。
 - `.csv` / `.tsv` 读：先探 BOM，再严格校验 UTF-8，不合法就按 GBK（936）解——所以 Excel / WPS 存的中文 CSV 直接能开。引号包裹、引号内换行、`""` 转义都认；两遍扫描先量行列再填格，末尾换行不会多出一行，引号里的逗号不算分隔。
 - `.csv` / `.tsv` 写：一律 UTF-8 带 BOM（Excel / WPS 双击不乱码），格里有分隔符 / 引号 / 换行才加引号并把 `"` 翻倍。
-- 文件关联（Windows）：安装器与 `register.bat` 一起写 `.qrof` / `.qref` / `.qrsl` / `.md` / `.markdown` / `.csv` / `.tsv` 七条，图标复用资源 ID 2（纸页 Q）与 3（表格 Q）；`unregister.bat` 逐条删干净。安装器自身不再嵌四个文件图标，只留程序图标，Setup 体积少约 0.7 MB。
+- 文件关联（Windows）：安装器与 `register.bat` 一起写 `.qrof` / `.qref` / `.qrsl` / `.md` / `.markdown` / `.csv` / `.tsv` 七条，图标当时复用资源 ID 2（纸页 Q）与 3（表格 Q），0.9.7.1 起改为各用 #5 / #6 / #7；`unregister.bat` 逐条删干净。安装器自身不再嵌四个文件图标，只留程序图标，Setup 体积少约 0.7 MB。
 - Linux：`DoOpenPath` 按扩展名分派到 `MdLoad` / `QCsvLoad`，`Ctrl+S` 回写原文件；平台垫层补 `CP_936` 走 iconv，`GB18030 → WCHAR_T` 逐字节容错，坏字节记 `U+FFFD` 不断链。
-- 已知限制：Markdown 不认嵌套列表与脚注、不用 `*斜*`（模型无斜体位，只去标记）；表格前后会多一个空段；`.md` 还没有独立文件图标（暂用文档图标）。
+- 已知限制：Markdown 不认嵌套列表与脚注、不用 `*斜*`（模型无斜体位，只去标记）；表格前后会多一个空段。
 - 体积：Windows exe 844,121 B（0.9.6 是 826,609 B）、Setup 1,523,640 B、portable 558,004 B；Linux 二进制 343,672 B、tar.gz 383,723 B、deb 281,992 B。
 
 **0.9.6 — 0.9.5 的六条限制全补上（Windows / Linux 同一版号）**

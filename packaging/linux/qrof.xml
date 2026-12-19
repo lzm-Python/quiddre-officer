@@ -18,4 +18,23 @@
     <glob pattern="*.qrsl"/>
     <icon name="quiddre-officer-qrsl"/>
   </mime-type>
+  <mime-type type="text/markdown">
+    <comment>Markdown 文档</comment>
+    <comment xml:lang="zh_CN">Markdown 文档</comment>
+    <glob pattern="*.md"/>
+    <glob pattern="*.markdown"/>
+    <icon name="quiddre-officer-md"/>
+  </mime-type>
+  <mime-type type="text/csv">
+    <comment>CSV 表格</comment>
+    <comment xml:lang="zh_CN">CSV 表格</comment>
+    <glob pattern="*.csv"/>
+    <icon name="quiddre-officer-csv"/>
+  </mime-type>
+  <mime-type type="text/tab-separated-values">
+    <comment>TSV 表格</comment>
+    <comment xml:lang="zh_CN">TSV 表格</comment>
+    <glob pattern="*.tsv"/>
+    <icon name="quiddre-officer-tsv"/>
+  </mime-type>
 </mime-info>

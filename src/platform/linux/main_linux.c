@@ -31,7 +31,7 @@
 #include "csv.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.7"
+#define APP_VER  "0.9.7.1"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,

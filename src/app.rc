@@ -1,21 +1,24 @@
-﻿#include <windows.h>
+#include <windows.h>
 
 /* 资源 ID 约定：
  *   1 = 程序图标（Quiddre Officer 本体）
  *   2 = .qrof 文档
  *   3 = .qref 表格
  *   4 = .qrsl 幻灯片
- *   2/3 也复用于 .md / .csv / .tsv（0.9.7 起）
+ *   5/.md  6/.csv  7/.tsv（0.9.7 起三种各有独立图标）
  * register.bat 里的 DefaultIcon 就是按这些 ID 挂的，别改号。
  */
 1 ICON "build\\icon.ico"
 2 ICON "build\\qrof.ico"
 3 ICON "build\\qref.ico"
 4 ICON "build\\qrsl.ico"
+5 ICON "build\\md.ico"
+6 ICON "build\\csv.ico"
+7 ICON "build\\tsv.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,9,7,0
- PRODUCTVERSION 0,9,7,0
+ FILEVERSION 0,9,7,1
+ PRODUCTVERSION 0,9,7,1
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -28,11 +31,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Quiddre"
             VALUE "FileDescription", "Quiddre Officer"
-            VALUE "FileVersion", "0.9.7"
+            VALUE "FileVersion", "0.9.7.1"
             VALUE "InternalName", "QuiddreOfficer"
             VALUE "OriginalFilename", "QuiddreOfficer.exe"
             VALUE "ProductName", "Quiddre Officer"
-            VALUE "ProductVersion", "0.9.7"
+            VALUE "ProductVersion", "0.9.7.1"
             VALUE "LegalCopyright", "© 2026 Quiddre (LZM). All Rights Reserved."
         END
     END

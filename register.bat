@@ -17,18 +17,18 @@ if errorlevel 1 goto fail
 call :link ".qrsl" "Quiddre.QrslDeck" "QRSL Slides" 4
 if errorlevel 1 goto fail
 
-rem 0.9.7: markdown / csv / tsv (md reuses doc icon #2, csv/tsv reuse sheet icon #3)
-call :link ".md" "Quiddre.Markdown" "Markdown Document" 2
+rem 0.9.7: markdown / csv / tsv, each with its own icon (#5 / #6 / #7)
+call :link ".md" "Quiddre.Markdown" "Markdown Document" 5
 if errorlevel 1 goto fail
-call :link ".markdown" "Quiddre.Markdown" "Markdown Document" 2
+call :link ".markdown" "Quiddre.Markdown" "Markdown Document" 5
 if errorlevel 1 goto fail
-call :link ".csv" "Quiddre.CsvSheet" "CSV Table" 3
+call :link ".csv" "Quiddre.CsvSheet" "CSV Table" 6
 if errorlevel 1 goto fail
-call :link ".tsv" "Quiddre.CsvSheet" "TSV Table" 3
+call :link ".tsv" "Quiddre.TsvSheet" "TSV Table" 7
 if errorlevel 1 goto fail
 
 echo [ok] .qrof / .qref / .qrsl / .md / .csv / .tsv are now linked to Quiddre Officer
-echo      icons: QuiddreOfficer.exe icon resources #2 / #3 / #4
+echo      icons: QuiddreOfficer.exe icon resources #5 (md) / #6 (csv) / #7 (tsv)
 ie4uinit.exe -show >nul 2>&1
 popd
 pause

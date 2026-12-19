@@ -7,5 +7,5 @@ Comment=国产轻量办公：QROF 文档 / QREF 表格 / QRSL 幻灯片
 Exec=@BIN@ %f
 Icon=@ICON@
 Terminal=false
-MimeType=application/x-qrof;application/x-qref;application/x-qrsl;
+MimeType=application/x-qrof;application/x-qref;application/x-qrsl;text/markdown;text/csv;text/tab-separated-values;
 Categories=Office;WordProcessor;Spreadsheet;Presentation;

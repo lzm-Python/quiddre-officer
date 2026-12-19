@@ -21,7 +21,7 @@
 #include <string.h>
 
 #define APP_NAME  L"Quiddre Officer"
-#define APP_VER   L"0.9.0"
+#define APP_VER   L"0.9.7.1"
 #define PROG_EXE  L"QuiddreOfficer.exe"
 #define MAGIC     "QOINST01"
 #define FOOT      16
@@ -153,12 +153,16 @@ static void RegisterAssoc(void)
 {
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 8], icon[MAX_PATH + 8];
     wchar_t iconDoc[MAX_PATH + 8], iconSheet[MAX_PATH + 8], iconSlide[MAX_PATH + 8];
+    wchar_t iconMd[MAX_PATH + 8], iconCsv[MAX_PATH + 8], iconTsv[MAX_PATH + 8];
     Join(exe, g_dir, PROG_EXE);
     wsprintfW(cmd, L"\"%s\" \"%%1\"", exe);
     wsprintfW(icon, L"%s,1", exe);
     wsprintfW(iconDoc, L"%s,2", exe);
     wsprintfW(iconSheet, L"%s,3", exe);
     wsprintfW(iconSlide, L"%s,4", exe);
+    wsprintfW(iconMd, L"%s,5", exe);
+    wsprintfW(iconCsv, L"%s,6", exe);
+    wsprintfW(iconTsv, L"%s,7", exe);
 
     /* 自有格式：文档 / 表格 / 幻灯片 */
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.qrof", NULL, L"Quiddre.Officer.Doc");
@@ -176,18 +180,22 @@ static void RegisterAssoc(void)
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Slide\\DefaultIcon", NULL, iconSlide);
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Slide\\shell\\open\\command", NULL, cmd);
 
-    /* 0.9.7：Markdown 与 CSV / TSV */
+    /* 0.9.7：Markdown 与 CSV / TSV，各用自己的图标（5 / 6 / 7） */
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.md", NULL, L"Quiddre.Officer.Md");
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.markdown", NULL, L"Quiddre.Officer.Md");
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md", NULL, L"Markdown 文档");
-    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md\\DefaultIcon", NULL, iconDoc);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md\\DefaultIcon", NULL, iconMd);
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md\\shell\\open\\command", NULL, cmd);
 
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.csv", NULL, L"Quiddre.Officer.Csv");
-    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.tsv", NULL, L"Quiddre.Officer.Csv");
-    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv", NULL, L"CSV / TSV 表格");
-    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv\\DefaultIcon", NULL, iconSheet);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv", NULL, L"CSV 表格");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv\\DefaultIcon", NULL, iconCsv);
     SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv\\shell\\open\\command", NULL, cmd);
+
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.tsv", NULL, L"Quiddre.Officer.Tsv");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv", NULL, L"TSV 表格");
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv\\DefaultIcon", NULL, iconTsv);
+    SetStr(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv\\shell\\open\\command", NULL, cmd);
 
     SetStr(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer",
            L"DisplayName", APP_NAME);
@@ -206,6 +214,17 @@ static void UnregisterAssoc(void)
 {
     DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.qrof");
     DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Doc");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.qref");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Sheet");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.qrsl");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Slide");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.md");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.markdown");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Md");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.csv");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Csv");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\.tsv");
+    DelTree(HKEY_CURRENT_USER, L"Software\\Classes\\Quiddre.Officer.Tsv");
     DelTree(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer");
 }
 

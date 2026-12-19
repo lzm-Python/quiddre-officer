@@ -8,6 +8,7 @@ reg delete "HKCU\Software\Classes\.qref" /f >nul 2>&1
 reg delete "HKCU\Software\Classes\.qrsl" /f >nul 2>&1
 reg delete "HKCU\Software\Classes\Quiddre.Markdown" /f >nul 2>&1
 reg delete "HKCU\Software\Classes\Quiddre.CsvSheet" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\Quiddre.TsvSheet" /f >nul 2>&1
 reg delete "HKCU\Software\Classes\.md" /f >nul 2>&1
 reg delete "HKCU\Software\Classes\.markdown" /f >nul 2>&1
 reg delete "HKCU\Software\Classes\.csv" /f >nul 2>&1
