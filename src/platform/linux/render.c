@@ -283,6 +283,12 @@ static cairo_surface_t *LoadImg(const unsigned char *p, int n)
     return NULL;
 }
 
+/* 对外：内存图片 -> cairo 表面（0.9.4 幻灯片/表格插图用） */
+cairo_surface_t *QImgLoad(const unsigned char *p, int n)
+{
+    return LoadImg(p, n);
+}
+
 /* 页眉页脚字段 */
 static void FmtField(const wchar_t *src, wchar_t *out, int cap, int page, int total)
 {

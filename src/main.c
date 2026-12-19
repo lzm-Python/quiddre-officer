@@ -26,7 +26,7 @@
 #include "qsl.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.3"
+#define APP_VER    L"0.9.4"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -144,6 +144,13 @@ enum {
 #define ID_SL_AL    1084
 #define ID_SL_AC    1085
 #define ID_SL_AR    1086
+#define ID_SL_IMG   1087
+#define ID_SL_DELIMG 1088
+#define ID_SL_FIT   1089
+#define ID_SL_IMGBIG 1090
+#define ID_SL_IMGSML 1091
+#define ID_SH_IMG   1092
+#define ID_SH_DELIMG 1093
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -283,6 +290,7 @@ static void SlMoveH(int dir);
 static void SlMoveV(int dir);
 static void SlHomeEnd(int end);
 static int  SlKey(WPARAM vk, BOOL shift, BOOL ctrl);
+static unsigned char *SlReadFileBytes(const wchar_t *path, int *outLen);
 
 static void UndoPush(void)
 {
@@ -1290,6 +1298,11 @@ static void LayoutRibbon(void)
             { IC_EXPORT, L"导出 TXT", ID_SH_TXT } });
         x += 114;
         RibGroup(TAB_TBL, s, x - 6, L"整表");
+
+        x += 8; s = x;
+        RibBig(TAB_TBL, &x, yb, IC_IMAGE, L"插入图片", ID_SH_IMG);
+        RibBig(TAB_TBL, &x, yb, IC_BORDER, L"删图片",  ID_SH_DELIMG);
+        RibGroup(TAB_TBL, s, x - 6, L"格内图片");
     }
     else
     {
@@ -1305,6 +1318,12 @@ static void LayoutRibbon(void)
             { IC_BORDER, L"删文本框",   ID_SL_DELBOX } });
         x += 114;
         RibGroup(TAB_TBL, s, x - 6, L"文本框");
+
+        x += 8; s = x;
+        RibBig(TAB_TBL, &x, yb, IC_IMAGE, L"插入图片", ID_SL_IMG);
+        RibBig(TAB_TBL, &x, yb, IC_PAGE,  L"铺满画布", ID_SL_FIT);
+        RibBig(TAB_TBL, &x, yb, IC_BORDER, L"删图片",  ID_SL_DELIMG);
+        RibGroup(TAB_TBL, s, x - 6, L"图片");
     }
 
     if (!sh && !sl)
@@ -1807,9 +1826,12 @@ static void PaintStatus(HDC dc, int width, int bottom)
     if (g_pageTab == 2)
     {
         int nb = (g_deck.np > 0) ? g_deck.p[g_deck.cur].nb : 0;
+        int isPic = (nb > 0 && g_deck.cb < nb &&
+                     QSlBoxIsImage(&g_deck, g_deck.cur, g_deck.cb)) ? 1 : 0;
         wchar_t sl0[220];
-        wsprintfW(sl0, L"QRSL 幻灯片    %d / %d 页  ·  第 %d / %d 个文本框  ·  %s",
+        wsprintfW(sl0, L"QRSL 幻灯片    %d / %d 页  ·  第 %d / %d 个%s框  ·  %s",
                   g_deck.cur + 1, g_deck.np, g_deck.cb + 1, nb,
+                  isPic ? L"图片" : L"文本",
                   g_deck.dirty ? L"未保存" : L"已保存");
         DrawLabel(dc, g_fontTiny, C_INK2, sl0, 14, top, 700, STATUS_H,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1904,7 +1926,56 @@ static int ShColX(int c)
     return x;
 }
 
-static int ShRowY(int r) { return ShBodyT() - g_sheetScroll + r * QREF_ROWH; }
+/* 行可能因为格里有图片而变高，所以行顶要么累加、要么按行高查表 */
+static int ShRowTop(int r)          /* 内容坐标，不含滚动 */
+{
+    if (r <= 0) return 0;
+    if (r > g_sheet.rows) r = g_sheet.rows;
+    if (!g_sheet.rh) return r * QREF_ROWH;
+    int y = 0;
+    for (int i = 0; i < r; i++) y += QRefRowH(&g_sheet, i);
+    return y;
+}
+
+static int ShRowY(int r) { return ShBodyT() - g_sheetScroll + ShRowTop(r); }
+
+/* 表格视图里的格内图片缓存：格子指针 + 字节指针做键 */
+typedef struct { const unsigned char *p; int n; IWICBitmapSource *src; int w, h; } ShImgSlot;
+static ShImgSlot g_shImg[24];
+static int       g_shImgn = 0;
+
+static void ShImgClear(void)
+{
+    for (int i = 0; i < g_shImgn; i++)
+        if (g_shImg[i].src) g_shImg[i].src->lpVtbl->Release(g_shImg[i].src);
+    g_shImgn = 0;
+}
+
+static IWICBitmapSource *ShImgGet(const unsigned char *p, int n, int *w, int *h)
+{
+    if (!p || n <= 0) return NULL;
+    for (int i = 0; i < g_shImgn; i++)
+        if (g_shImg[i].p == p && g_shImg[i].n == n)
+        {
+            if (w) *w = g_shImg[i].w;
+            if (h) *h = g_shImg[i].h;
+            return g_shImg[i].src;
+        }
+    if (g_shImgn == (int)(sizeof(g_shImg) / sizeof(g_shImg[0]))) ShImgClear();
+    int iw = 0, ih = 0;
+    IWICBitmapSource *src = ImgDecode(p, n, &iw, &ih);
+    if (!src) return NULL;
+    g_shImg[g_shImgn].p = p;
+    g_shImg[g_shImgn].n = n;
+    g_shImg[g_shImgn].src = src;
+    g_shImg[g_shImgn].w = iw;
+    g_shImg[g_shImgn].h = ih;
+    g_shImgn++;
+    if (w) *w = iw;
+    if (h) *h = ih;
+    return src;
+}
+
 
 static void ShColName(int c, wchar_t *out)
 {
@@ -1940,9 +2011,9 @@ static void ShEnsureVisible(void)
     if (ux - g_sheetScrollX < 0) g_sheetScrollX = ux;
     else if (ux - g_sheetScrollX + w > vw) g_sheetScrollX = ux + w - vw;
 
-    int uy = g_sheet.cr * QREF_ROWH;
+    int uy = ShRowTop(g_sheet.cr), uh = QRefRowH(&g_sheet, g_sheet.cr);
     if (uy - g_sheetScroll < 0) g_sheetScroll = uy;
-    else if (uy - g_sheetScroll + QREF_ROWH > vh) g_sheetScroll = uy + QREF_ROWH - vh;
+    else if (uy - g_sheetScroll + uh > vh) g_sheetScroll = uy + uh - vh;
 
     if (g_sheetScroll < 0) g_sheetScroll = 0;
     if (g_sheetScrollX < 0) g_sheetScrollX = 0;
@@ -1958,34 +2029,63 @@ static void DrawSheet(HDC dc, int width, int bottom)
     /* 表体 */
     int saved = SaveDC(dc);
     IntersectClipRect(dc, bl, bt, br, bb);
-    for (int r = 0; r < g_sheet.rows; r++)
     {
-        int y = ShRowY(r);
-        if (y > bb) break;
-        if (y + QREF_ROWH < bt) continue;
-        for (int c = 0; c < g_sheet.cols; c++)
+        int y = ShBodyT() - g_sheetScroll;
+        for (int r = 0; r < g_sheet.rows; r++)
         {
-            int x = ShColX(c), w = ShColW(c);
-            if (x > br) break;
-            if (x + w < bl) continue;
-            int cur = (r == g_sheet.cr && c == g_sheet.cc);
-            FillBox(dc, x, y, w, QREF_ROWH, cur ? C_WASH : C_WHITE);
-            const wchar_t *t = QRefCell(&g_sheet, r, c);
-            if (t[0])
+            int rh = QRefRowH(&g_sheet, r);
+            if (y > bb) break;
+            if (y + rh < bt) { y += rh; continue; }
+            for (int c = 0; c < g_sheet.cols; c++)
             {
-                int s2 = SaveDC(dc);
-                IntersectClipRect(dc, x + 1, y, x + w - 1, y + QREF_ROWH);
-                DrawLabel(dc, g_fontDoc, C_INK, t, x + 5, y, w - 8, QREF_ROWH,
-                          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                RestoreDC(dc, s2);
+                int x = ShColX(c), w = ShColW(c);
+                if (x > br) break;
+                if (x + w < bl) continue;
+                int cur = (r == g_sheet.cr && c == g_sheet.cc);
+                FillBox(dc, x, y, w, rh, cur ? C_WASH : C_WHITE);
+                const wchar_t *t = QRefCell(&g_sheet, r, c);
+                if (t[0])
+                {
+                    int s2 = SaveDC(dc);
+                    IntersectClipRect(dc, x + 1, y, x + w - 1, y + rh);
+                    DrawLabel(dc, g_fontDoc, C_INK, t, x + 5, y, w - 8, rh,
+                              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    RestoreDC(dc, s2);
+                }
+                /* 格内图片：等比塞进格子，水平居中、垂直居中 */
+                int il = 0;
+                const unsigned char *ib = QRefCellImagePtr(&g_sheet, r, c, &il);
+                if (ib && il > 0)
+                {
+                    int iw = 0, ih = 0;
+                    IWICBitmapSource *src = ShImgGet(ib, il, &iw, &ih);
+                    int pad = 3;
+                    int aw = w - pad * 2, ah = rh - pad * 2;
+                    if (src && aw > 2 && ah > 2 && iw > 0 && ih > 0)
+                    {
+                        double sc = (double)aw / iw, sy = (double)ah / ih;
+                        if (sy < sc) sc = sy;
+                        int dw = (int)(iw * sc), dh = (int)(ih * sc);
+                        if (dw < 1) dw = 1;
+                        if (dh < 1) dh = 1;
+                        int s3 = SaveDC(dc);
+                        IntersectClipRect(dc, x + 1, y + 1, x + w - 1, y + rh - 1);
+                        ImgBlit(dc, x + (w - dw) / 2, y + (rh - dh) / 2, dw, dh, src, iw, ih);
+                        RestoreDC(dc, s3);
+                    }
+                }
             }
+            y += rh;
         }
     }
-    for (int r = 0; r <= g_sheet.rows; r++)
+    /* 横线按行高累加 */
     {
-        int y = ShRowY(r);
-        if (y < bt || y > bb) continue;
-        FillBox(dc, bl, y, br - bl, 1, RGB(228, 223, 211));
+        int y = ShBodyT() - g_sheetScroll;
+        for (int r = 0; r <= g_sheet.rows; r++)
+        {
+            if (y >= bt && y <= bb) FillBox(dc, bl, y, br - bl, 1, RGB(228, 223, 211));
+            if (r < g_sheet.rows) y += QRefRowH(&g_sheet, r);
+        }
     }
     for (int c = 0; c <= g_sheet.cols; c++)
     {
@@ -1996,15 +2096,15 @@ static void DrawSheet(HDC dc, int width, int bottom)
     RestoreDC(dc, saved);
 
     /* 当前格 + 光标 */
-    int cx = ShColX(g_sheet.cc), cy = ShRowY(g_sheet.cr);
+    int cx = ShColX(g_sheet.cc), cy = ShRowY(g_sheet.cr), cH = QRefRowH(&g_sheet, g_sheet.cr);
     if (cx >= bl - 2 && cx < br && cy >= bt - 2 && cy < bb)
     {
-        RECT r = { cx, cy, cx + ShColW(g_sheet.cc), cy + QREF_ROWH };
+        RECT r = { cx, cy, cx + ShColW(g_sheet.cc), cy + cH };
         Frame(dc, r, C_BLUE);
         if (GetFocus() == g_main && g_caretOn)
         {
             int px = ShTextW(dc, QRefCell(&g_sheet, g_sheet.cr, g_sheet.cc), g_sheet.ce);
-            FillBox(dc, cx + 5 + px, cy + 4, 1, QREF_ROWH - 8, C_BLUE);
+            FillBox(dc, cx + 5 + px, cy + 4, 1, cH - 8, C_BLUE);
         }
     }
 
@@ -2029,14 +2129,14 @@ static void DrawSheet(HDC dc, int width, int bottom)
     }
     for (int r = 0; r < g_sheet.rows; r++)
     {
-        int y = ShRowY(r);
-        if (y + QREF_ROWH < bt || y > bb) continue;
+        int y = ShRowY(r), rh = QRefRowH(&g_sheet, r);
+        if (y + rh < bt || y > bb) continue;
         int cur = (r == g_sheet.cr);
-        if (cur) FillBox(dc, SH_PAD, y, SH_HDRW, QREF_ROWH, C_WASH);
+        if (cur) FillBox(dc, SH_PAD, y, SH_HDRW, rh, C_WASH);
         wchar_t nm[12];
         wsprintfW(nm, L"%d", r + 1);
         DrawLabel(dc, g_fontTiny, cur ? C_BLUE : C_INK2, nm,
-                  SH_PAD, y, SH_HDRW - 8, QREF_ROWH,
+                  SH_PAD, y, SH_HDRW - 8, rh,
                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         FillBox(dc, SH_PAD, y, SH_HDRW, 1, RGB(228, 223, 211));
     }
@@ -2060,7 +2160,18 @@ static BOOL ShHit(int mx, int my, int *rr, int *cc)
     if (mx < ShBodyL() || my < ShBodyT()) return 0;
     if (mx >= ShBodyR(rc.right) || my >= ShBodyB(rc.bottom)) return 0;
 
-    int r = (my - ShBodyT() + g_sheetScroll) / QREF_ROWH;
+    /* 行高不固定：从内容顶往下累加找行 */
+    int r = -1;
+    {
+        int cy = my - ShBodyT() + g_sheetScroll;
+        int acc = 0;
+        for (int i = 0; i < g_sheet.rows; i++)
+        {
+            int rh = QRefRowH(&g_sheet, i);
+            if (cy >= acc && cy < acc + rh) { r = i; break; }
+            acc += rh;
+        }
+    }
     int acc = ShBodyL() - g_sheetScrollX;
     int c = -1;
     for (int i = 0; i < g_sheet.cols; i++)
@@ -2094,8 +2205,41 @@ static void ShAfterEdit(void)
 {
     if (g_sheet.ce > QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
         g_sheet.ce = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+    ShImgClear();                 /* 格子内容动了，缓存的解码图作废 */
     ShEnsureVisible();
     InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void ShInsertImageFile(const wchar_t *path)
+{
+    int n = 0;
+    unsigned char *raw = SlReadFileBytes(path, &n);
+    if (!raw)
+    {
+        MessageBoxW(g_main, L"这张图片读不进来（文件太大或格式不支持）。",
+                    L"Quiddre Officer", MB_ICONWARNING);
+        return;
+    }
+    if (!QRefSetCellImage(&g_sheet, g_sheet.cr, g_sheet.cc, raw, n))
+    {
+        MessageBoxW(g_main, L"这一格放不下这张图片。", L"Quiddre Officer", MB_ICONWARNING);
+        free(raw);
+        return;
+    }
+    /* 行自动长高：按列宽等比算，图片整张能看见 */
+    int iw = 0, ih = 0;
+    IWICBitmapSource *src = ImgDecode(raw, n, &iw, &ih);
+    if (src) src->lpVtbl->Release(src);
+    if (iw > 0 && ih > 0)
+    {
+        int aw = ShColW(g_sheet.cc) - 8;
+        if (aw < 40) aw = 40;
+        int want = (int)((double)aw * ih / iw) + 8;
+        if (want > 600) want = 600;
+        QRefSetRowH(&g_sheet, g_sheet.cr, want);
+    }
+    free(raw);
+    ShAfterEdit();
 }
 
 static void ShMove(int dr, int dc)
@@ -2341,6 +2485,7 @@ static void SetTitle(void)
 
 static void SheetMode(int on)
 {
+    ShImgClear();
     if (on)
     {
         if (!g_sheetInited) { QRefInit(&g_sheet); g_sheetInited = 1; }
@@ -2380,7 +2525,7 @@ static void SheetOpen(void)
     if (!QRefLoad(&tmp, path))
     {
         QRefFree(&tmp);
-        MessageBoxW(g_main, L"这个 .qref 读不出来。\n\n只认 QREF 1 格式；文件坏了或不是 Qref 存的都会这样。",
+        MessageBoxW(g_main, L"这个 .qref 读不出来。\n\n只认 QREF 格式；文件坏了或不是 Qref 存的都会这样。",
                     APP_NAME, MB_ICONWARNING);
         return;
     }
@@ -3916,8 +4061,39 @@ static void DoItem(int id)
             if (g_pageTab == 2)
             {
                 QSlBox *b = &g_deck.p[g_deck.cur].b[g_deck.cb];
+                if (b->kind == 1) break;
                 b->align = (id == ID_SL_AC) ? 1 : (id == ID_SL_AR) ? 2 : 0;
                 g_deck.dirty = 1;
+            }
+            break;
+        case ID_SL_IMG:    if (g_pageTab == 2) SlInsertImage(); break;
+        case ID_SL_DELIMG: if (g_pageTab == 2) SlDelImage(); break;
+        case ID_SL_FIT:    if (g_pageTab == 2) SlFitImage(); break;
+        case ID_SL_IMGBIG: if (g_pageTab == 2) SlScaleImage(1); break;
+        case ID_SL_IMGSML: if (g_pageTab == 2) SlScaleImage(0); break;
+        case ID_SH_IMG:
+        {
+            if (g_pageTab != 1) break;
+            wchar_t path[MAX_PATH];
+            if (!PickPath(FALSE,
+                          L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif\0所有文件\0*.*\0",
+                          L"png", path))
+                break;
+            ShInsertImageFile(path);
+            break;
+        }
+        case ID_SH_DELIMG:
+            if (g_pageTab == 1)
+            {
+                if (!QRefCellImage(&g_sheet, g_sheet.cr, g_sheet.cc, NULL))
+                    MessageBoxW(g_main, L"当前这一格里没有图片。", L"Quiddre Officer",
+                                MB_ICONINFORMATION);
+                else
+                {
+                    QRefClearCellImage(&g_sheet, g_sheet.cr, g_sheet.cc);
+                    QRefSetRowH(&g_sheet, g_sheet.cr, QREF_ROWH);   /* 行高缩回默认 */
+                    ShAfterEdit();
+                }
             }
             break;
         case ID_ABOUT:
@@ -4234,7 +4410,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* 点行号：整行选中（光标落到该行第一格） */
                 if (x >= SH_PAD && x < SH_PAD + SH_HDRW && y >= ShBodyT())
                 {
-                    int rr = (y - ShBodyT() + g_sheetScroll) / QREF_ROWH;
+                    int cy = y - ShBodyT() + g_sheetScroll, acc2 = 0, rr = -1;
+                    for (int i = 0; i < g_sheet.rows; i++)
+                    {
+                        int rh = QRefRowH(&g_sheet, i);
+                        if (cy >= acc2 && cy < acc2 + rh) { rr = i; break; }
+                        acc2 += rh;
+                    }
                     if (rr >= 0 && rr < g_sheet.rows)
                     {
                         g_sheet.cr = rr; g_sheet.cc = 0; g_sheet.ce = 0;
@@ -4431,7 +4613,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             COMPOSITIONFORM cf;
             cf.dwStyle = CFS_POINT;
             cf.ptCurrentPos.x = ShColX(g_sheet.cc) + 5;
-            cf.ptCurrentPos.y = ShRowY(g_sheet.cr) + QREF_ROWH - 2;
+            cf.ptCurrentPos.y = ShRowY(g_sheet.cr) + QRefRowH(&g_sheet, g_sheet.cr) - 2;
             HIMC himc = ImmGetContext(hwnd);
             if (himc) { ImmSetCompositionWindow(himc, &cf); ImmReleaseContext(hwnd, himc); }
             return 0;
@@ -4554,9 +4736,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(NULL, IDC_IBEAM);
     wc.lpszClassName = L"QuiddreOfficerMain";
-    wc.hIcon = LoadIconW(inst, L"APPICON");
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    wc.hIconSm = (HICON)LoadImageW(inst, L"APPICON", IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     RegisterClassExW(&wc);
 
     g_main = CreateWindowExW(0, wc.lpszClassName, APP_NAME,
@@ -4622,6 +4804,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             g_sheet.dirty = 1;
         }
         if (pt2 || pp2 || ps2 || pd2 || psl || pds) { LayoutRibbon(); InvalidateRect(g_main, NULL, FALSE); }
+
+        /* 自检用：往当前页 / 当前格塞一张图，路径跟在后面 */
+        wchar_t *ppi = wcsstr(cmdline, L"--sl-pic ");
+        if (ppi && g_pageTab == 2)
+        {
+            wchar_t pp[MAX_PATH] = L"";
+            int q = 0;
+            const wchar_t *s3 = ppi + 9;
+            while (*s3 == L'"') s3++;
+            while (*s3 && *s3 != L'"' && q < MAX_PATH - 1) pp[q++] = *s3++;
+            if (q) { SlInsertImageFile(pp); InvalidateRect(g_main, NULL, FALSE); }
+        }
+        wchar_t *pqi = wcsstr(cmdline, L"--sh-pic ");
+        if (pqi && g_pageTab == 1)
+        {
+            wchar_t pp[MAX_PATH] = L"";
+            int q = 0;
+            const wchar_t *s3 = pqi + 9;
+            while (*s3 == L'"') s3++;
+            while (*s3 && *s3 != L'"' && q < MAX_PATH - 1) pp[q++] = *s3++;
+            if (q) { ShInsertImageFile(pp); InvalidateRect(g_main, NULL, FALSE); }
+        }
     }
 
     if (cmdline && *cmdline)
@@ -4651,4 +4855,5 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     return 0;
 }
+
 

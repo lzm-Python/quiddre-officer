@@ -28,7 +28,7 @@
 #include "qsl.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.3"
+#define APP_VER  "0.9.4"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -40,7 +40,8 @@ enum {
     B_FIND, B_REPL,                       /* 查找、替换 */
     B_COPY, B_CUT, B_PASTE,               /* 剪贴板 */
     B_PDF, B_PRINT,                       /* 导出 PDF、打印 */
-    B_MERGE, B_MERGV, B_BORDER, B_THEAD  /* 合并右、合并下、边框、表头 */
+    B_MERGE, B_MERGV, B_BORDER, B_THEAD,  /* 合并右、合并下、边框、表头 */
+    B_IMGSL, B_IMGSH                      /* 插图：幻灯片 / 表格格内 */
 };
 
 #define TITLE_H   34
@@ -714,7 +715,9 @@ enum {
     X_QREF, X_ABOUT,
     X_SH_NEW, X_SH_ADDR, X_SH_ADDC, X_SH_DELR, X_SH_DELC, X_SH_CLR, X_SH_TXT, X_SH_BACK,
     X_SL_NEW, X_SL_ADD, X_SL_DEL, X_SL_UP, X_SL_DOWN, X_SL_BOX, X_SL_DELBOX, X_SL_BACK,
-    X_SL_SZUP, X_SL_SZDN, X_SL_BOLD, X_SL_AL, X_SL_AC, X_SL_AR
+    X_SL_SZUP, X_SL_SZDN, X_SL_BOLD, X_SL_AL, X_SL_AC, X_SL_AR,
+    X_SL_IMG, X_SL_DELIMG, X_SL_FIT, X_SL_BIG, X_SL_SMALL,
+    X_SH_IMG, X_SH_DELIMG
 };
 
 struct Rib { int id, tab, x, y, w, h, kind, icon; const char *label; };
@@ -1249,6 +1252,10 @@ static void LayoutRibbon(void)
         x += 100;
         RibBig(TAB_TBL, &x, yb, X_SL_BOX,    I_TABLE,     "加文本框");
         RibBig(TAB_TBL, &x, yb, X_SL_DELBOX, I_BORDER,    "删文本框");
+        x += 6;
+        RibBig(TAB_TBL, &x, yb, X_SL_IMG,    I_IMAGE,     "插入图片");
+        RibBig(TAB_TBL, &x, yb, X_SL_FIT,    I_PAPER,     "铺满画布");
+        RibBig(TAB_TBL, &x, yb, X_SL_DELIMG, I_BORDER,    "删图片");
     }
     else
     {
@@ -1270,6 +1277,9 @@ static void LayoutRibbon(void)
         x += 6;
         RibStack2(TAB_TBL, x, yb, 108, X_SH_CLR, I_NEW, "清空表格",
                   X_SH_TXT, I_EXPORT, "导出 TXT");
+        x += 120;
+        RibBig(TAB_TBL, &x, yb, X_SH_IMG,    I_IMAGE,  "插入图片");
+        RibBig(TAB_TBL, &x, yb, X_SH_DELIMG, I_BORDER, "删图片");
     }
 
     /* 视图 */
@@ -1811,6 +1821,82 @@ static void DrawStatus(void)
     UiText(cr, g_w - 60, y + 7, 10, 0, zs);
 }
 
+/* ---------- 插图：内存图片字节 -> cairo 表面（幻灯片 / 表格共用） ---------- */
+
+#define QCIMG_MAX 8
+
+static struct QcImg { const void *key; int len; cairo_surface_t *surf; } g_qcImg[QCIMG_MAX];
+static int g_nqcImg;
+
+static void QCImgClear(void)
+{
+    for (int i = 0; i < g_nqcImg; i++)
+        if (g_qcImg[i].surf) cairo_surface_destroy(g_qcImg[i].surf);
+    g_nqcImg = 0;
+}
+
+/* 解码并缓存；同一个字节指针 + 长度只解一次 */
+static cairo_surface_t *QCImgGet(const unsigned char *p, int n, int *ow, int *oh)
+{
+    if (!p || n <= 0) return NULL;
+    for (int i = 0; i < g_nqcImg; i++)
+        if (g_qcImg[i].key == (const void *)p && g_qcImg[i].len == n)
+        {
+            *ow = cairo_image_surface_get_width(g_qcImg[i].surf);
+            *oh = cairo_image_surface_get_height(g_qcImg[i].surf);
+            return g_qcImg[i].surf;
+        }
+    cairo_surface_t *s = QImgLoad(p, n);
+    if (!s) return NULL;
+    if (g_nqcImg < QCIMG_MAX)
+    {
+        g_qcImg[g_nqcImg].key = p;
+        g_qcImg[g_nqcImg].len = n;
+        g_qcImg[g_nqcImg].surf = s;
+        g_nqcImg++;
+    }
+    *ow = cairo_image_surface_get_width(s);
+    *oh = cairo_image_surface_get_height(s);
+    return s;
+}
+
+/* 等比塞进 (x,y,w,h)，居中；pad 是内边距 */
+static void QCImgFit(cairo_t *cr, cairo_surface_t *s, double x, double y,
+                     double w, double h, double pad)
+{
+    int iw = cairo_image_surface_get_width(s), ih = cairo_image_surface_get_height(s);
+    double aw = w - pad * 2, ah = h - pad * 2;
+    if (iw <= 0 || ih <= 0 || aw < 2 || ah < 2) return;
+    double sc = aw / iw, sy = ah / ih;
+    if (sy < sc) sc = sy;
+    double dw = iw * sc, dh = ih * sc;
+    cairo_save(cr);
+    cairo_translate(cr, x + (w - dw) / 2, y + (h - dh) / 2);
+    cairo_scale(cr, dw / iw, dh / ih);
+    cairo_set_source_surface(cr, s, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
+/* 把整张文件读进内存（上限 40MB）；成功返回字节，*n 是长度 */
+static unsigned char *QCReadFile(const char *path, int *n)
+{
+    *n = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz <= 0 || sz > 40L * 1024 * 1024) { fclose(f); return NULL; }
+    rewind(f);
+    unsigned char *b = (unsigned char *)malloc((size_t)sz);
+    if (!b) { fclose(f); return NULL; }
+    if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return NULL; }
+    fclose(f);
+    *n = (int)sz;
+    return b;
+}
+
 /* ---------- Qref 纯表格视图 ---------- */
 
 #define SH_HDRW 46
@@ -1845,7 +1931,14 @@ static int ShColX(int c)
     return x;
 }
 
-static int ShRowY(int r) { return ShBodyT() - g_shScroll + r * QREF_ROWH; }
+static int ShRowTop(int r)
+{
+    int y = 0;
+    for (int i = 0; i < r && i < g_sheet.rows; i++) y += QRefRowH(&g_sheet, i);
+    return y;
+}
+
+static int ShRowY(int r) { return ShBodyT() - g_shScroll + ShRowTop(r); }
 
 static void ShColName(int c, char *out)
 {
@@ -1862,7 +1955,7 @@ static void ShCellText(cairo_t *cr, double x, double y, double w, double h, cons
     cairo_rectangle(cr, x, y, w, h);
     cairo_clip(cr);
     cairo_set_source_rgb(cr, CL_INK);
-    UiText(cr, x + 5, y + (QREF_ROWH - 17) / 2.0, 12, 0, u8);
+    UiText(cr, x + 5, y + (h - 17) / 2.0, 12, 0, u8);
     cairo_restore(cr);
 }
 
@@ -1890,9 +1983,10 @@ static void ShEnsureVisible(void)
     if (ux - g_shScrollX < 0) g_shScrollX = ux;
     else if (ux - g_shScrollX + w > vw) g_shScrollX = ux + w - vw;
 
-    int uy = g_sheet.cr * QREF_ROWH;
+    int uy = ShRowTop(g_sheet.cr);
+    int uh = QRefRowH(&g_sheet, g_sheet.cr);
     if (uy - g_shScroll < 0) g_shScroll = uy;
-    else if (uy - g_shScroll + QREF_ROWH > vh) g_shScroll = uy + QREF_ROWH - vh;
+    else if (uy - g_shScroll + uh > vh) g_shScroll = uy + uh - vh;
 
     if (g_shScroll < 0) g_shScroll = 0;
     if (g_shScrollX < 0) g_shScrollX = 0;
@@ -1913,17 +2007,34 @@ static void DrawSheetView(void)
     for (int r = 0; r < g_sheet.rows; r++)
     {
         int y = ShRowY(r);
+        int rh = QRefRowH(&g_sheet, r);
         if (y > bb) break;
-        if (y + QREF_ROWH < bt) continue;
+        if (y + rh < bt) continue;
         for (int c = 0; c < g_sheet.cols; c++)
         {
             int x = ShColX(c), w = ShColW(c);
             if (x > br) break;
             if (x + w < bl) continue;
             int cur = (r == g_sheet.cr && c == g_sheet.cc);
-            FillR(cr, x, y, w, QREF_ROWH, cur ? 0.910 : 1.0, cur ? 0.929 : 1.0, cur ? 0.973 : 1.0);
+            FillR(cr, x, y, w, rh, cur ? 0.910 : 1.0, cur ? 0.929 : 1.0, cur ? 0.973 : 1.0);
             const wchar_t *t = QRefCell(&g_sheet, r, c);
-            if (t[0]) ShCellText(cr, x, y, w, QREF_ROWH, t);
+            if (t[0]) ShCellText(cr, x, y, w, rh, t);
+            /* 格内图片 */
+            int il = 0;
+            const unsigned char *ib = QRefCellImagePtr(&g_sheet, r, c, &il);
+            if (ib && il > 0)
+            {
+                int iw = 0, ih = 0;
+                cairo_surface_t *s = QCImgGet(ib, il, &iw, &ih);
+                if (s && iw > 0 && ih > 0)
+                {
+                    cairo_save(cr);
+                    cairo_rectangle(cr, x + 1, y + 1, w - 1, rh - 1);
+                    cairo_clip(cr);
+                    QCImgFit(cr, s, x, y, w, rh, 3);
+                    cairo_restore(cr);
+                }
+            }
         }
     }
     for (int r = 0; r <= g_sheet.rows; r++)
@@ -1944,11 +2055,12 @@ static void DrawSheetView(void)
     }
     /* 当前格 + 光标 */
     int cx = ShColX(g_sheet.cc), cy = ShRowY(g_sheet.cr);
+    int ch = QRefRowH(&g_sheet, g_sheet.cr);
     if (cx >= bl - 2 && cx < br && cy >= bt - 2 && cy < bb)
     {
         cairo_set_source_rgb(cr, CL_BLUE);
         cairo_set_line_width(cr, 2);
-        cairo_rectangle(cr, cx + 1, cy + 1, ShColW(g_sheet.cc) - 2, QREF_ROWH - 2);
+        cairo_rectangle(cr, cx + 1, cy + 1, ShColW(g_sheet.cc) - 2, ch - 2);
         cairo_stroke(cr);
         if (g_caretOn)
         {
@@ -1956,7 +2068,7 @@ static void DrawSheetView(void)
             int px = ShPrefixW(t, g_sheet.ce);
             cairo_set_line_width(cr, 1.5);
             cairo_move_to(cr, cx + 5 + px + 0.5, cy + 4);
-            cairo_line_to(cr, cx + 5 + px + 0.5, cy + QREF_ROWH - 4);
+            cairo_line_to(cr, cx + 5 + px + 0.5, cy + ch - 4);
             cairo_stroke(cr);
         }
     }
@@ -1988,12 +2100,13 @@ static void DrawSheetView(void)
     for (int r = 0; r < g_sheet.rows; r++)
     {
         int y = ShRowY(r);
-        if (y + QREF_ROWH < bt || y > bb) continue;
+        int rh = QRefRowH(&g_sheet, r);
+        if (y + rh < bt || y > bb) continue;
         int cur = (r == g_sheet.cr);
-        if (cur) FillR(cr, SH_PAD, y, SH_HDRW, QREF_ROWH, 0.910, 0.929, 0.973);
+        if (cur) FillR(cr, SH_PAD, y, SH_HDRW, rh, 0.910, 0.929, 0.973);
         char nm[12];
         snprintf(nm, sizeof(nm), "%d", r + 1);
-        MidText(cr, SH_PAD, y, SH_HDRW - 8, QREF_ROWH, 10, cur, nm,
+        MidText(cr, SH_PAD, y, SH_HDRW - 8, rh, 10, cur, nm,
                 cur ? 0.118 : 0.290, cur ? 0.227 : 0.318, cur ? 0.420 : 0.357);
         HLine(cr, SH_PAD, y, SH_HDRW, 0.894, 0.875, 0.827);
     }
@@ -2015,7 +2128,13 @@ static int ShHit(int mx, int my, int *rr, int *cc)
     if (mx < ShBodyL() || my < ShBodyT()) return 0;
     if (mx >= ShBodyR() || my >= ShBodyB()) return 0;
 
-    int r = (my - ShBodyT() + g_shScroll) / QREF_ROWH;
+    int r = -1, yacc = ShBodyT() - g_shScroll;
+    for (int i = 0; i < g_sheet.rows; i++)
+    {
+        int rh = QRefRowH(&g_sheet, i);
+        if (my >= yacc && my < yacc + rh) { r = i; break; }
+        yacc += rh;
+    }
     int acc = ShBodyL() - g_shScrollX;
     int c = -1;
     for (int i = 0; i < g_sheet.cols; i++)
@@ -2045,6 +2164,7 @@ static void ShAfterEdit(void)
 {
     if (g_sheet.ce > QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
         g_sheet.ce = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+    QCImgClear();                 /* 格子内容动了，缓存的解码图作废 */
     ShEnsureVisible();
     g_caretOn = 1;
 }
@@ -2105,6 +2225,46 @@ static void ShDel(void)
         QRefErase(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce, 1);
         ShAfterEdit();
     }
+}
+
+/* 表格：往当前格塞一张图（行按列宽等比长高） */
+static void ShInsertImage(const char *path)
+{
+    int n = 0;
+    unsigned char *raw = QCReadFile(path, &n);
+    if (!raw) { Say("这张图片读不进来（太大或格式不支持）"); return; }
+    if (!QRefSetCellImage(&g_sheet, g_sheet.cr, g_sheet.cc, raw, n))
+    {
+        free(raw);
+        Say("这一格放不下这张图片");
+        return;
+    }
+    int iw = 0, ih = 0;
+    cairo_surface_t *s = QCImgGet(raw, n, &iw, &ih);
+    if (s && iw > 0 && ih > 0)
+    {
+        int aw = ShColW(g_sheet.cc) - 8;
+        if (aw < 40) aw = 40;
+        int want = (int)((double)aw * ih / iw) + 8;
+        if (want > 600) want = 600;
+        QRefSetRowH(&g_sheet, g_sheet.cr, want);
+    }
+    free(raw);
+    ShAfterEdit();
+    Say("图片放进格子了，这一行自动长高了");
+}
+
+static void ShDeleteImage(void)
+{
+    if (!QRefCellImagePtr(&g_sheet, g_sheet.cr, g_sheet.cc, NULL))
+    {
+        Say("这一格没有图片");
+        return;
+    }
+    QRefClearCellImage(&g_sheet, g_sheet.cr, g_sheet.cc);
+    QRefSetRowH(&g_sheet, g_sheet.cr, QREF_ROWH);
+    ShAfterEdit();
+    Say("格子里的图片删了");
 }
 
 /* Qref 模式切换 */
@@ -2305,7 +2465,7 @@ static void SlThumb(int i, cairo_t *cr)
     cairo_rectangle(cr, x + 0.5, y + 0.5, w - 1, h - 1);
     cairo_stroke(cr);
 
-    /* 页内示意：第一条框的字按比例缩到缩略里 */
+    /* 页内示意：框按比例缩到缩略里 */
     const QSlPage *pg = &g_deck.p[i];
     double sc = (double)(w - 14) / g_deck.w;
     for (int k = 0; k < pg->nb; k++)
@@ -2313,6 +2473,21 @@ static void SlThumb(int i, cairo_t *cr)
         const QSlBox *b = &pg->b[k];
         FillR(cr, x + 6 + b->x * sc, y + 6 + b->y * sc,
               b->w * sc, b->h * sc, 0.96, 0.96, 0.94);
+        if (b->kind == 1 && b->img && b->imgLen > 0)
+        {
+            int iw = 0, ih = 0;
+            cairo_surface_t *s2 = QCImgGet(b->img, b->imgLen, &iw, &ih);
+            if (s2)
+            {
+                cairo_save(cr);
+                cairo_rectangle(cr, x + 6 + b->x * sc, y + 6 + b->y * sc,
+                                b->w * sc, b->h * sc);
+                cairo_clip(cr);
+                QCImgFit(cr, s2, x + 6 + b->x * sc, y + 6 + b->y * sc,
+                         b->w * sc, b->h * sc, 0);
+                cairo_restore(cr);
+            }
+        }
     }
     char nm[16];
     snprintf(nm, sizeof(nm), "%d", i + 1);
@@ -2351,6 +2526,42 @@ static void DrawSlideView(void)
     for (int k = 0; k < pg->nb; k++)
     {
         const QSlBox *b = &pg->b[k];
+        double bxx = g_slOx + b->x * g_slScale;
+        double byy = g_slOy + b->y * g_slScale;
+        double bww = b->w * g_slScale, bhh = b->h * g_slScale;
+
+        if (b->kind == 1)
+        {
+            /* 图片框：等比塞进框里 */
+            if (b->img && b->imgLen > 0)
+            {
+                int iw = 0, ih = 0;
+                cairo_surface_t *s2 = QCImgGet(b->img, b->imgLen, &iw, &ih);
+                if (s2)
+                {
+                    cairo_save(cr);
+                    cairo_rectangle(cr, bxx, byy, bww, bhh);
+                    cairo_clip(cr);
+                    QCImgFit(cr, s2, bxx, byy, bww, bhh, 0);
+                    cairo_restore(cr);
+                }
+            }
+            else
+            {
+                FillR(cr, bxx, byy, bww, bhh, 0.93, 0.92, 0.89);
+            }
+            if (k == g_deck.cb)
+            {
+                cairo_set_source_rgb(cr, CL_BLUE);
+                cairo_set_line_width(cr, 1.5);
+                cairo_set_dash(cr, (double[]){ 5, 4 }, 2, 0);
+                cairo_rectangle(cr, bxx + 0.5, byy + 0.5, bww - 1, bhh - 1);
+                cairo_stroke(cr);
+                cairo_set_dash(cr, NULL, 0, 0);
+            }
+            continue;
+        }
+
         double bx = g_slOx + b->x * g_slScale + 10 * g_slScale;
         double by = g_slOy + b->y * g_slScale + 8 * g_slScale;
         double innerW = (b->w - 20) * g_slScale;
@@ -2385,16 +2596,50 @@ static void DrawSlideView(void)
     int rx = g_w - SL_RIGHT;
     FillR(cr, rx, TOP_H, SL_RIGHT, g_h - STATUS_H - TOP_H, CL_PAPER);
     HLine(cr, rx, TOP_H, g_h - STATUS_H - TOP_H, CL_LINE);
+
+    const QSlBox *cb = &pg->b[g_deck.cb];
+    g_nslRb = 0;
+    int isPic = (cb->kind == 1);
+
     cairo_set_source_rgb(cr, CL_INK);
-    UiText(cr, rx + 16, TOP_H + 14, 12, 1, "文本框");
+    UiText(cr, rx + 16, TOP_H + 14, 12, 1, isPic ? "图片" : "文本框");
     cairo_set_source_rgb(cr, CL_INK3);
-    char info[96];
+    char info[128];
     snprintf(info, sizeof(info), "第 %d 页 / 共 %d 页 · 第 %d 个框",
              g_deck.cur + 1, g_deck.np, g_deck.cb + 1);
     UiText(cr, rx + 16, TOP_H + 34, 10, 0, info);
 
-    const QSlBox *cb = &pg->b[g_deck.cb];
-    g_nslRb = 0;
+    if (isPic)
+    {
+        int iw = 0, ih = 0;
+        QCImgGet(cb->img, cb->imgLen, &iw, &ih);
+        char s2[96];
+        snprintf(s2, sizeof(s2), "%d × %d px", iw, ih);
+        UiText(cr, rx + 16, TOP_H + 60, 10, 0, s2);
+        snprintf(s2, sizeof(s2), "框大小 %d × %d", cb->w, cb->h);
+        UiText(cr, rx + 16, TOP_H + 78, 10, 0, s2);
+
+        struct SlHot *p1 = &g_slRb[g_nslRb++];
+        p1->id = X_SL_FIT; p1->x = rx + 16; p1->y = TOP_H + 104; p1->w = 170; p1->h = 30;
+        RoundR(cr, p1->x, p1->y, p1->w, p1->h, 5, 0.118, 0.227, 0.420, 1);
+        MidText(cr, p1->x, p1->y, p1->w, p1->h, 11, 1, "铺满画布", 1, 1, 1);
+
+        struct SlHot *p2 = &g_slRb[g_nslRb++];
+        p2->id = X_SL_BIG; p2->x = rx + 16; p2->y = TOP_H + 140; p2->w = 82; p2->h = 28;
+        RoundR(cr, p2->x, p2->y, p2->w, p2->h, 5, CL_SOFT, 1);
+        MidText(cr, p2->x, p2->y, p2->w, p2->h, 10, 0, "放大 10%", 0.290, 0.318, 0.357);
+
+        struct SlHot *p3 = &g_slRb[g_nslRb++];
+        p3->id = X_SL_SMALL; p3->x = rx + 104; p3->y = TOP_H + 140; p3->w = 82; p3->h = 28;
+        RoundR(cr, p3->x, p3->y, p3->w, p3->h, 5, CL_SOFT, 1);
+        MidText(cr, p3->x, p3->y, p3->w, p3->h, 10, 0, "缩小 10%", 0.290, 0.318, 0.357);
+
+        struct SlHot *p4 = &g_slRb[g_nslRb++];
+        p4->id = X_SL_DELIMG; p4->x = rx + 16; p4->y = TOP_H + 252; p4->w = 170; p4->h = 30;
+        RoundR(cr, p4->x, p4->y, p4->w, p4->h, 5, CL_SOFT, 1);
+        MidText(cr, p4->x, p4->y, p4->w, p4->h, 11, 0, "删除这张图片", 0.290, 0.318, 0.357);
+        return;
+    }
 
     cairo_set_source_rgb(cr, CL_INK3);
     UiText(cr, rx + 16, TOP_H + 66, 10, 0, "字号");
@@ -2582,8 +2827,107 @@ static void QslSavePath(const char *path0)
     Say(m);
 }
 
+/* ---------- 幻灯片插图 ---------- */
+
+static int SlCurIsPic(void)
+{
+    const QSlPage *pg = &g_deck.p[g_deck.cur];
+    if (g_deck.cb < 0 || g_deck.cb >= pg->nb) return 0;
+    return QSlBoxIsImage(&g_deck, g_deck.cur, g_deck.cb);
+}
+
+/* 最大占画布 84% 宽、78% 高，小图不放大 */
+static void SlFitSize(int iw, int ih, int *bw, int *bh)
+{
+    if (iw <= 0 || ih <= 0) { *bw = 320; *bh = 240; return; }
+    double maxW = g_deck.w * 0.84, maxH = g_deck.h * 0.78;
+    double sc = 1.0;
+    if (iw > maxW) sc = maxW / iw;
+    if (ih * sc > maxH) sc = maxH / ih;
+    *bw = (int)(iw * sc);
+    *bh = (int)(ih * sc);
+    if (*bw < 24) *bw = 24;
+    if (*bh < 24) *bh = 24;
+}
+
+static void SlInsertImage(const char *path)
+{
+    int n = 0;
+    unsigned char *raw = QCReadFile(path, &n);
+    if (!raw) { Say("这张图片读不进来（太大或格式不支持）"); return; }
+    int iw = 0, ih = 0;
+    cairo_surface_t *s = QCImgGet(raw, n, &iw, &ih);
+    if (!s) { free(raw); Say("这张图解不开（PNG / JPEG / BMP 才行）"); return; }
+    int bw = 0, bh = 0;
+    SlFitSize(iw, ih, &bw, &bh);
+    int bx = (g_deck.w - bw) / 2, by = (g_deck.h - bh) / 2;
+    int k = QSlAddImageBox(&g_deck, g_deck.cur, raw, n, bx, by, bw, bh);
+    free(raw);
+    if (k < 0) { Say("这一页放不下更多框了"); return; }
+    g_deck.cb = k;
+    g_deck.care = 0;
+    g_deck.dirty = 1;
+    QCImgClear();
+    SlEnsure();
+    Say("图片放进这一页了");
+}
+
+static void SlDeleteImage(void)
+{
+    if (!SlCurIsPic()) { Say("当前选的不是图片"); return; }
+    const QSlPage *pg = &g_deck.p[g_deck.cur];
+    QSlDelBox(&g_deck, g_deck.cur, g_deck.cb);
+    if (g_deck.cb >= pg->nb) g_deck.cb = pg->nb - 1;
+    if (g_deck.cb < 0) g_deck.cb = 0;
+    g_deck.care = 0;
+    g_deck.dirty = 1;
+    QCImgClear();
+    SlEnsure();
+    Say("删掉这张图片了");
+}
+
+static QSlBox *SlCurBox(void)
+{
+    const QSlPage *pg = &g_deck.p[g_deck.cur];
+    if (g_deck.cb < 0 || g_deck.cb >= pg->nb) return NULL;
+    return &((QSlPage *)pg)->b[g_deck.cb];
+}
+
+static void SlFitImage(void)
+{
+    QSlBox *b = SlCurBox();
+    if (!b || b->kind != 1) { Say("当前选的不是图片"); return; }
+    b->x = 20;
+    b->y = 20;
+    b->w = g_deck.w - 40;
+    b->h = g_deck.h - 40;
+    g_deck.dirty = 1;
+    Say("图片铺满画布");
+}
+
+static void SlScaleImage(int pct)
+{
+    QSlBox *b = SlCurBox();
+    if (!b || b->kind != 1) { Say("当前选的不是图片"); return; }
+    int nw = b->w * pct / 100, nh = b->h * pct / 100;
+    if (nw < 24) nw = 24;
+    if (nh < 24) nh = 24;
+    if (nw > g_deck.w * 2) nw = g_deck.w * 2;
+    if (nh > g_deck.h * 2) nh = g_deck.h * 2;
+    int cx = b->x + b->w / 2, cy = b->y + b->h / 2;
+    b->w = nw;
+    b->h = nh;
+    b->x = cx - nw / 2;
+    b->y = cy - nh / 2;
+    g_deck.dirty = 1;
+    char m[64];
+    snprintf(m, sizeof(m), "图片框 %d × %d", nw, nh);
+    Say(m);
+}
+
 static void SlCharW(wchar_t ch)
 {
+    if (SlCurIsPic()) return;
     wchar_t s2[2] = { ch, 0 };
     QSlInsert(&g_deck, g_deck.cur, g_deck.cb, g_deck.care, s2, 1);
     g_deck.care++;
@@ -2672,6 +3016,7 @@ static void SlKey(XKeyEvent *ke, KeySym ks, int shift, int ctrl)
         return;
     }
     case XK_BackSpace:
+        if (SlCurIsPic()) return;
         if (g_deck.care > 0)
         {
             QSlErase(&g_deck, g_deck.cur, g_deck.cb, g_deck.care - 1, 1);
@@ -2681,6 +3026,7 @@ static void SlKey(XKeyEvent *ke, KeySym ks, int shift, int ctrl)
         }
         return;
     case XK_Delete:
+        if (SlCurIsPic()) return;
         if (g_deck.care < QSlBoxLen(&g_deck, g_deck.cur, g_deck.cb))
         {
             QSlErase(&g_deck, g_deck.cur, g_deck.cb, g_deck.care, 1);
@@ -3377,9 +3723,30 @@ static void RunButton(int id)
         break;
     }
     case X_SL_DELBOX:
+        if (SlCurIsPic()) { SlDeleteImage(); break; }
         if (QSlDelBox(&g_deck, g_deck.cur, g_deck.cb) < 0) { Say("这页至少留一个框"); break; }
+        QCImgClear();
         SlEnsure();
         break;
+    case X_SL_IMG:
+        g_promptId = B_IMGSL;
+        g_promptTitle = "插入图片";
+        g_promptHint = "输入图片路径（PNG / JPEG / BMP），回车放进当前页";
+        g_promptBuf[0] = 0;
+        g_promptLen = 0;
+        break;
+    case X_SL_DELIMG: SlDeleteImage(); break;
+    case X_SL_FIT:    SlFitImage();    break;
+    case X_SL_BIG:    SlScaleImage(110); break;
+    case X_SL_SMALL:  SlScaleImage(91);  break;
+    case X_SH_IMG:
+        g_promptId = B_IMGSH;
+        g_promptTitle = "格内插图片";
+        g_promptHint = "输入图片路径（PNG / JPEG / BMP），放进当前格";
+        g_promptBuf[0] = 0;
+        g_promptLen = 0;
+        break;
+    case X_SH_DELIMG: ShDeleteImage(); break;
     case X_SL_BACK: SlideMode(0); break;
     case X_SL_SZUP:
     {
@@ -3722,6 +4089,8 @@ static void PromptOk(void)
         ScrollToCaret();
         break;
     }
+    case B_IMGSL: SlInsertImage(buf); break;
+    case B_IMGSH: ShInsertImage(buf); break;
     case B_TBL:
     {
         char *s = buf;
@@ -4243,10 +4612,18 @@ int main(int argc, char **argv)
                                     g_deck.cb = k;
                                     SlEnsure();
                                     const QSlBox *b = &g_deck.p[g_deck.cur].b[k];
-                                    int px = (int)SlFpx(b->pt);
-                                    if (px < 6) px = 6;
-                                    SlCaretFromPoint(b, dx, dy, px);
-                                    g_caretOn = 1;
+                                    if (b->kind == 1)
+                                    {
+                                        g_deck.care = 0;   /* 图片框只选中，不落光标 */
+                                        g_caretOn = 0;
+                                    }
+                                    else
+                                    {
+                                        int px = (int)SlFpx(b->pt);
+                                        if (px < 6) px = 6;
+                                        SlCaretFromPoint(b, dx, dy, px);
+                                        g_caretOn = 1;
+                                    }
                                 }
                             }
                         }

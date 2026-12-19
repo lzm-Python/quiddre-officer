@@ -1,9 +1,10 @@
 /*
- * qsl.h - QRSL 幻灯片模型（Quiddre Officer 0.9.3）
+ * qsl.h - QRSL 幻灯片模型（Quiddre Officer 0.9.4）
  *
- * 一套幻灯片 = 若干页，每页若干文本框。
+ * 一套幻灯片 = 若干页，每页若干框（文本框或图片框）。
  * 画布坐标固定 960 × 540（16:9，25.4cm × 14.29cm @ 96dpi 档），落盘就是这套坐标。
  * 文本框里是纯文字，行内用 \n 分行；字号 pt、加粗、对齐（左/中/右）三个属性。
+ * 图片框存原始图片字节（PNG/JPEG/BMP/GIF），落盘转 base64 内嵌，文件仍是纯文本。
  */
 #ifndef QSL_H
 #define QSL_H
@@ -24,6 +25,9 @@ typedef struct {
     int pt;              /* 字号（磅） */
     int bold;
     int align;           /* 0 左 1 中 2 右 */
+    int kind;            /* 0 文字框 1 图片框 */
+    unsigned char *img;  /* 图片框：原始图片字节 */
+    int imgLen;
     wchar_t *t;
     int len, cap;
 } QSlBox;
@@ -63,8 +67,15 @@ void QSlErase(QSl *d, int page, int box, int at, int n);
 int  QSlLineCount(const wchar_t *t, int n);            /* 文字里几行 */
 void QSlLineRange(const wchar_t *t, int n, int line, int *s, int *e);  /* 第 line 行的起止 */
 
+/* ---- 图片框 ---- */
+int  QSlAddImageBox(QSl *d, int page, const unsigned char *bytes, int len,
+                    int x, int y, int w, int h);       /* 新图片框，返回框号 */
+int  QSlSetImage(QSl *d, int page, int box, const unsigned char *bytes, int len);
+int  QSlBoxIsImage(const QSl *d, int page, int box);
+const unsigned char *QSlBoxImage(const QSl *d, int page, int box, int *len);
+
 /* ---- 存储 ---- */
-int  QSlSave(const QSl *d, const QSL_PATH *path);      /* QRSL 1，UTF-8 文本 */
+int  QSlSave(const QSl *d, const QSL_PATH *path);      /* QRSL 2，UTF-8 文本（读兼容 1） */
 int  QSlLoad(QSl *d, const QSL_PATH *path);
 
 #endif

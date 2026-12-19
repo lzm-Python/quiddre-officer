@@ -35,4 +35,8 @@ int RenderExportPdf(const QDoc *d, const QLayout *L, const char *path);
 /* 单字宽（与排版同源，供光标/选区精确定位） */
 int RenderCharW(int pt, int bold, wchar_t c);
 
+/* 从内存里的图片字节解出一张 cairo 表面（PNG / JPEG / BMP）；失败返回 NULL。
+ * 幻灯片插图、表格格内图片都用它，调用方负责 cairo_surface_destroy。 */
+cairo_surface_t *QImgLoad(const unsigned char *p, int n);
+
 #endif

@@ -6,4 +6,16 @@
     <glob pattern="*.qrof"/>
     <icon name="quiddre-officer"/>
   </mime-type>
+  <mime-type type="application/x-qref">
+    <comment>Quiddre Officer 表格</comment>
+    <comment xml:lang="zh_CN">Quiddre Officer 表格</comment>
+    <glob pattern="*.qref"/>
+    <icon name="quiddre-officer-qref"/>
+  </mime-type>
+  <mime-type type="application/x-qrsl">
+    <comment>Quiddre Officer 幻灯片</comment>
+    <comment xml:lang="zh_CN">Quiddre Officer 幻灯片</comment>
+    <glob pattern="*.qrsl"/>
+    <icon name="quiddre-officer-qrsl"/>
+  </mime-type>
 </mime-info>

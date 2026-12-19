@@ -27,7 +27,7 @@ if errorlevel 1 exit /b 1
 
 set "RES="
 if exist "build\icon.ico" (
-  windres src\app.rc -O coff -o build\app.res
+  windres --codepage=65001 src\app.rc -O coff -o build\app.res
   set "RES=build\app.res"
 )
 
@@ -45,3 +45,4 @@ if errorlevel 1 (
   exit /b 1
 )
 echo [ok] done
+

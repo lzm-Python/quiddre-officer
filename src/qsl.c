@@ -117,6 +117,7 @@ static void BoxInit(QSlBox *b, int x, int y, int w, int h, int pt, int bold, int
 {
     b->x = x; b->y = y; b->w = w; b->h = h;
     b->pt = pt; b->bold = bold; b->align = align;
+    b->kind = 0; b->img = NULL; b->imgLen = 0;
     b->t = NULL; b->len = 0; b->cap = 0;
     b->t = WcsDup(L"", 0);
 }
@@ -126,6 +127,9 @@ static void BoxFree(QSlBox *b)
     free(b->t);
     b->t = NULL;
     b->len = b->cap = 0;
+    free(b->img);
+    b->img = NULL;
+    b->imgLen = 0;
 }
 
 void QSlInit(QSl *d)
@@ -310,6 +314,69 @@ int QSlLineCount(const wchar_t *t, int n)
     return c;
 }
 
+/* ---------- 图片框 ---------- */
+
+int QSlBoxIsImage(const QSl *d, int page, int box)
+{
+    if (page < 0 || page >= d->np) return 0;
+    const QSlPage *pg = &d->p[page];
+    if (box < 0 || box >= pg->nb) return 0;
+    return pg->b[box].kind == 1;
+}
+
+const unsigned char *QSlBoxImage(const QSl *d, int page, int box, int *len)
+{
+    if (len) *len = 0;
+    if (page < 0 || page >= d->np) return NULL;
+    const QSlPage *pg = &d->p[page];
+    if (box < 0 || box >= pg->nb) return NULL;
+    const QSlBox *b = &pg->b[box];
+    if (b->kind != 1) return NULL;
+    if (len) *len = b->imgLen;
+    return b->img;
+}
+
+int QSlSetImage(QSl *d, int page, int box, const unsigned char *bytes, int len)
+{
+    if (page < 0 || page >= d->np || !bytes || len <= 0) return 0;
+    QSlPage *pg = &d->p[page];
+    if (box < 0 || box >= pg->nb) return 0;
+    QSlBox *b = &pg->b[box];
+    unsigned char *p = (unsigned char *)malloc((size_t)len);
+    if (!p) return 0;
+    memcpy(p, bytes, (size_t)len);
+    free(b->img);
+    b->img = p;
+    b->imgLen = len;
+    b->kind = 1;
+    if (b->t) { b->t[0] = 0; b->len = 0; }   /* 图片框不存文字 */
+    d->dirty = 1;
+    return 1;
+}
+
+int QSlAddImageBox(QSl *d, int page, const unsigned char *bytes, int len,
+                   int x, int y, int w, int h)
+{
+    if (page < 0 || page >= d->np || !bytes || len <= 0) return -1;
+    QSlPage *pg = &d->p[page];
+    if (pg->nb >= QSL_MAXBOX) return -1;
+    if (w < 16) w = 16;
+    if (h < 16) h = 16;
+    if (x + w > d->w) x = d->w - w;
+    if (y + h > d->h) y = d->h - h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    int n = pg->nb;
+    BoxInit(&pg->b[n], x, y, w, h, 0, 0, 0);
+    pg->nb++;
+    if (!QSlSetImage(d, page, n, bytes, len))
+    {
+        pg->nb--;
+        return -1;
+    }
+    d->dirty = 1;
+    return n;
+}
 void QSlLineRange(const wchar_t *t, int n, int line, int *s, int *e)
 {
     int c = 0, i = 0;
@@ -368,6 +435,62 @@ static int ReadEsc(const char *s, int n, wchar_t *out, int cap)
     return o;
 }
 
+/* ---------- base64（图片内嵌） ---------- */
+
+static const char B64C[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* 编码成 base64，按 76 列换行写进文件 */
+static void PutB64(FILE *f, const unsigned char *s, int n)
+{
+    int col = 0;
+    for (int i = 0; i < n; i += 3)
+    {
+        int a = s[i];
+        int b = (i + 1 < n) ? s[i + 1] : 0;
+        int c = (i + 2 < n) ? s[i + 2] : 0;
+        fputc(B64C[a >> 2], f);
+        fputc(B64C[((a & 3) << 4) | (b >> 4)], f);
+        fputc((i + 1 < n) ? B64C[((b & 15) << 2) | (c >> 6)] : '=', f);
+        fputc((i + 2 < n) ? B64C[c & 63] : '=', f);
+        col += 4;
+        if (col >= 76) { fputs("\r\n", f); col = 0; }
+    }
+    if (col) fputs("\r\n", f);
+}
+
+static int B64Val(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* 把 base64 文本解回字节，返回字节数；out 需调用者 free */
+static unsigned char *B64Dec(const char *s, int n, int *outLen)
+{
+    unsigned char *o = (unsigned char *)malloc((size_t)n / 4 * 3 + 8);
+    if (!o) { *outLen = 0; return NULL; }
+    int k = 0, acc = 0, bits = 0;
+    for (int i = 0; i < n; i++)
+    {
+        int v = B64Val(s[i]);
+        if (v < 0) continue;                 /* 跳过换行、'=' 等 */
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            o[k++] = (unsigned char)((acc >> bits) & 0xFF);
+        }
+    }
+    *outLen = k;
+    return o;
+}
+
 int QSlSave(const QSl *d, const QSL_PATH *path)
 {
 #ifdef _WIN32
@@ -377,7 +500,7 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
 #endif
     if (!f) return 0;
 
-    fputs("QRSL 1\r\n", f);
+    fputs("QRSL 2\r\n", f);
     fprintf(f, "size=%d,%d\r\n", d->w, d->h);
     fprintf(f, "pages=%d\r\n", d->np);
 
@@ -388,11 +511,20 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
         for (int j = 0; j < pg->nb; j++)
         {
             const QSlBox *b = &pg->b[j];
-            fprintf(f, "box=%d,%d,%d,%d,%d,%d,%d\r\n",
-                    b->x, b->y, b->w, b->h, b->pt, b->bold, b->align);
-            fputs("T=", f);
-            PutEsc(f, b->t, b->len);
-            fputs("\r\n", f);
+            fprintf(f, "box=%d,%d,%d,%d,%d,%d,%d,%d\r\n",
+                    b->x, b->y, b->w, b->h, b->pt, b->bold, b->align,
+                    b->kind == 1 ? 1 : 0);
+            if (b->kind == 1 && b->img && b->imgLen > 0)
+            {
+                fprintf(f, "I=%d\r\n", b->imgLen);
+                PutB64(f, b->img, b->imgLen);
+            }
+            else
+            {
+                fputs("T=", f);
+                PutEsc(f, b->t, b->len);
+                fputs("\r\n", f);
+            }
         }
     }
     fclose(f);
@@ -422,6 +554,11 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
     int ok = 0;
     QSlPage *pg = NULL;
 
+    /* 图片块：I=<字节数> 后面跟若干行 base64，攒够 4*ceil(n/3) 个字符就解码 */
+    QSlBox *imgBox = NULL;
+    char   *imgTxt = NULL;
+    int     imgChars = 0, imgPos = 0;
+
     while (fgets(line, sizeof(line), f))
     {
         int n = (int)strlen(line);
@@ -432,10 +569,37 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
             memmove(line, line + 3, (size_t)(n - 2));
             n -= 3;
         }
+
+        /* 正在收图片 base64：这里的行一律当数据吃，不参与结构解析 */
+        if (imgTxt && imgPos < imgChars)
+        {
+            int take = imgChars - imgPos;
+            if (take > n) take = n;
+            if (take > 0) { memcpy(imgTxt + imgPos, line, (size_t)take); imgPos += take; }
+            if (imgPos >= imgChars)
+            {
+                int rawLen = 0;
+                unsigned char *raw = B64Dec(imgTxt, imgChars, &rawLen);
+                if (raw && rawLen > 0 && imgBox)
+                {
+                    free(imgBox->img);
+                    imgBox->img = raw;
+                    imgBox->imgLen = rawLen;
+                    imgBox->kind = 1;
+                }
+                else free(raw);
+                free(imgTxt);
+                imgTxt = NULL;
+                imgBox = NULL;
+                imgChars = imgPos = 0;
+            }
+            continue;
+        }
+
         if (first)
         {
             first = 0;
-            if (strncmp(line, "QRSL 1", 6) != 0) { ok = 0; break; }
+            if (strncmp(line, "QRSL 1", 6) != 0 && strncmp(line, "QRSL 2", 6) != 0) { ok = 0; break; }
             ok = 1;
             continue;
         }
@@ -468,8 +632,10 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
         }
         else if (strncmp(line, "box=", 4) == 0 && pg && pg->nb < QSL_MAXBOX)
         {
-            int x, y, w, h, pt, bold, al;
-            if (sscanf(line + 4, "%d,%d,%d,%d,%d,%d,%d", &x, &y, &w, &h, &pt, &bold, &al) == 7)
+            int x, y, w, h, pt, bold, al, kind = 0;
+            int got = sscanf(line + 4, "%d,%d,%d,%d,%d,%d,%d,%d",
+                             &x, &y, &w, &h, &pt, &bold, &al, &kind);
+            if (got >= 7)
             {
                 if (w < 8) w = 8;
                 if (h < 8) h = 8;
@@ -477,7 +643,20 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
                 if (pt > 200) pt = 200;
                 if (al < 0 || al > 2) al = 0;
                 BoxInit(&pg->b[pg->nb], x, y, w, h, pt, bold ? 1 : 0, al);
+                pg->b[pg->nb].kind = (got == 8 && kind == 1) ? 1 : 0;
                 pg->nb++;
+            }
+        }
+        else if (strncmp(line, "I=", 2) == 0 && pg && pg->nb > 0)
+        {
+            int bytes = atoi(line + 2);
+            if (bytes > 0)
+            {
+                imgChars = ((bytes + 2) / 3) * 4;
+                imgTxt = (char *)malloc((size_t)imgChars + 1);
+                imgBox = &pg->b[pg->nb - 1];
+                imgPos = 0;
+                if (!imgTxt) { imgChars = 0; imgBox = NULL; }
             }
         }
         else if (strncmp(line, "T=", 2) == 0 && pg && pg->nb > 0)
@@ -496,6 +675,7 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
             }
         }
     }
+    free(imgTxt);
     fclose(f);
 
     if (!ok || nd.np <= 0)

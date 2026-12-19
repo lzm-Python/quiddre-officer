@@ -6,6 +6,15 @@
 
 ## 当前状态
 
+**0.9.4 — 三个格式各有图标 + 表格/幻灯片能插图（Windows / Linux 同一版号）**
+
+- 图标：程序图标之外，`.qrof` / `.qref` / `.qrsl` 各一套独立文件图标（同一母版体系：米白纸页 + 折角 + 深蓝大 Q，上半部分别是正文线 / 3×3 表格网格 / 16:9 幻灯片框）。Windows 走资源 ID 1/2/3/4 + 注册表 `DefaultIcon ,-2/-3/-4` 三套关联；Linux 走 hicolor 主题 `quiddre-officer` / `-qref` / `-qrsl` 三张 256px 图标 + `application/x-qrof|x-qref|x-qrsl` 三个 MIME。
+- `QREF 2`：单元格可带图片（`img/imgLen`），新增行高（`heights=`），`QRefSetCellImage / QRefCellImage / QRefClearCellImage / QRefRowH / QRefSetRowH`；表格后接 `IMG 行,列,字节数` + base64 块。`QREF 1` 仍可读。
+- `QRSL 2`：框分两种（`kind` 0 文字 / 1 图片），新增 `QSlAddImageBox / QSlSetImage / QSlBoxIsImage / QSlBoxImage`，`box=` 末位多一个 kind 字段。`QRSL 1` 仍可读。
+- 幻灯片插图：插图片、右侧图片面板（原始 px 尺寸 + 框大小）、铺满画布 / 放大 10% / 缩小 10% / 删除这张图片；缩略页也画图片框。
+- 表格插图：光标所在格贴图，按列宽等比缩放，行高自动长（上限 600），可删图。
+- Windows 端 `--sl-pic` / `--sh-pic` 自检开关；Linux 端无原生文件对话框，插图走模态路径输入框。
+
 **0.9.3 — QRSL 幻灯片格式（Windows / Linux 同一版号）**
 
 - 新格式 `QRSL 1`：一张幻灯片 = 画布 960×540（16:9）+ 若干文本框，纯文本 UTF-8 + CRLF，转义同 QROF，带 BOM 也认。

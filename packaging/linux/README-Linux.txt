@@ -3,16 +3,16 @@ Quiddre Officer Linux 版安装指导
 （© 2026 Quiddre (LZM). All Rights Reserved.）
 
 一、绿色版（tar.gz）——不装系统，解压就能用
-1. 解压：  tar -xzf QuiddreOfficer-0.9.0-linux-x86_64.tar.gz
-2. 直接跑： cd QuiddreOfficer-0.9.0-linux-x86_64 && ./quiddre-officer
-3. 想让它进菜单、让 .qrof / .docx 双击能打开，执行：
+1. 解压：  tar -xzf QuiddreOfficer-0.9.4-linux-x86_64.tar.gz
+2. 直接跑： cd QuiddreOfficer-0.9.4-linux-x86_64 && ./quiddre-officer
+3. 想让它进菜单、让 .qrof / .qref / .qrsl 双击能打开，执行：
        ./install.sh
    默认装到 ~/.local（不需要 root）；想装到别处：
        PREFIX=/opt/quiddre-officer ./install.sh
 4. 卸载： ./uninstall.sh
 
 二、安装包（.deb）——Debian / Ubuntu / 深度 等
-   sudo dpkg -i quiddre-officer_0.9.0_amd64.deb
+   sudo dpkg -i quiddre-officer_0.9.4_amd64.deb
    依赖缺了再补： sudo apt-get -f install
    卸载： sudo apt-get remove quiddre-officer
 
@@ -21,7 +21,26 @@ Quiddre Officer Linux 版安装指导
    依赖库：libcairo2、libpango-1.0-0、libpangocairo-1.0-0、libx11-6、libjpeg62
    不需要 GTK、不需要 Qt、不需要任何运行时（纯 C，逻辑全在自己身上）
 
-四、0.9.0 新增 / 怎么用
+四、三种自有格式
+   .qrof  正文文档（QROF 4，兼容 QROF 3）
+   .qref  纯表格（QREF 2，1 版也能打开）
+   .qrsl  幻灯片（QRSL 2，1 版也能打开）
+   三者都是纯文本 UTF-8 + CRLF，记事本能打开、能 diff、坏了能手改；
+   文件里带图片时，图片以 76 列折行的 base64 附在后面，不影响前半截可读。
+   deb / install.sh 装完，三种后缀各有自己的图标，双击直接进对应视图。
+
+五、0.9.4 新增
+   · 幻灯片插图：进幻灯片页，点「插入图片」输入图片路径（PNG / JPEG / BMP），
+     图片以图片框形式落在画布上；点中图片框，右侧属性栏变成「图片」面板，
+     能看原始像素尺寸与框大小，四个按钮：铺满画布 / 放大 10% / 缩小 10% /
+     删除这张图片。
+   · 表格插图：进 Qref 表格页，光标放到目标格，点「插入图片」输路径，
+     图片贴进格子并按列宽等比缩放，那一行行高自动跟着长；要删点「删图片」。
+   · 行高：带图的行会存行高（QREF 2 的 heights=），下次打开还是那个高度，
+     增删行列时行高跟着搬。
+   · 三个图标：程序 Q、.qrof 纸页 Q、.qref 表格网格 Q、.qrsl 幻灯片框 Q。
+
+六、0.9.0－0.9.3 已有功能
    · 页面设置：点「页面」，输入「A4 96 96 96 96」或「Letter 60 60 60 60」
      （纸型 + 上 右 下 左 边距，单位是 96dpi 像素；A4 默认 96，Letter 是 816x1056）
    · 项目符号 / 编号：光标放在段落里点「列表」「编号」，再点一次取消；
@@ -37,25 +56,24 @@ Quiddre Officer Linux 版安装指导
      Ctrl+H 替换（第一次问找什么，第二次问换成什么，回车替换当前一处）
    · 导出 PDF：点「导出PDF」，同名 .pdf 落在文档旁边，A4 实物尺寸、文字可选可搜
    · 打印：点「打印」，交给系统默认打印机（lp），没装打印机时打开 PDF 预览
-   · 图片：点「插图」，支持 PNG / JPEG / BMP
+   · 正文插图：点「插图」，支持 PNG / JPEG / BMP
    · 打开 DOCX：Ctrl+O 输 .docx 路径即可只读导入（段落、表格、合并格、
      字号粗体对齐都带过来；图片、页眉页脚、样式暂不导入），
      存盘一律存成 QROF，不覆盖原 docx
    · 表格：点「表格」输 3x4；Tab 跳下一格，最后一格 Tab 加一行
    · 页眉页脚：点「页眉」/「页脚」，写 {P} 当前页、{N} 总页数
    · 撤销/重做：Ctrl+Z / Ctrl+Y（打开新文件会清空撤销栈，不会把文件撤成空白）
+   · 幻灯片（0.9.3）：加一页 / 删本页 / 上移 / 下移、加文本框 / 删文本框、
+     字号 ±、加粗、左中右对齐，左栏缩略页点一下跳页
 
-五、QROF 格式
-   QROF 4 = 纯文本可读，记事本能打开、能 diff、坏了能手改。
-   0.9.0 存出来带 page= / hdr= / cspan= / sb= / sa= / list= 这些参数；
-   老的 QROF 3 照样能打开。
-
-六、命令行渲染器 qrender（随包附带）
+七、命令行渲染器 qrender（随包附带）
    ./qrender a.qrof out 1.0
    会把 a.qrof 每页渲染成 out-p1.png、out-p2.png …，用来在没有窗口的环境下
    检查排版、表格、分页是否正确。
 
-七、已知边界
+八、已知边界
    · DOCX 只读导入，不回写；老 .doc（97-2003 二进制）不支持
-   · PDF 只出不进（0.9.0 不做 PDF 反向解析）
-   · 表格列数上限 16；表与表之间要有普通段落隔开
+   · PDF 只出不进（PDF 反向解析还没做）
+   · QRSL 的图片框不能拖动改位置、不能直接拉边框改尺寸，只能铺满 / 缩放 / 删
+   · 幻灯片左侧缩略页只画图片框，不画文字
+   · 表格列数上限 32；表与表之间要有普通段落隔开

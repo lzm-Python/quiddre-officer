@@ -25,7 +25,7 @@ if not exist build mkdir build
 
 set "RES="
 if exist "build\icon.ico" (
-  windres src\app.rc -O coff -o build\app.res
+  windres --codepage=65001 src\app.rc -O coff -o build\app.res
   if errorlevel 1 (
     echo [x] windres failed
     exit /b 1
@@ -42,4 +42,5 @@ if errorlevel 1 (
 
 echo [ok] QuiddreOfficer.exe built
 for %%f in (QuiddreOfficer.exe) do echo      size: %%~zf bytes
+
 

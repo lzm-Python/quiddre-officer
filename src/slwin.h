@@ -51,6 +51,73 @@ static int SlTextW(HDC dc, HFONT hf, const wchar_t *t, int n)
 
 static double SlFpx(int pt) { return pt * (96.0 / 72.0) * g_slScale; }
 
+/* ---------- 图片框：解码缓存 ---------- */
+
+typedef struct {
+    const QSlBox *b;
+    const unsigned char *p;
+    int n;
+    IWICBitmapSource *src;
+    int w, h;
+} SlImgSlot;
+
+static SlImgSlot g_slImg[12];
+static int       g_slImgn = 0;
+
+static void SlImgClear(void)
+{
+    for (int i = 0; i < g_slImgn; i++)
+        if (g_slImg[i].src) g_slImg[i].src->lpVtbl->Release(g_slImg[i].src);
+    g_slImgn = 0;
+}
+
+static IWICBitmapSource *SlImgGet(const QSlBox *b, int *w, int *h)
+{
+    if (!b || b->kind != 1 || !b->img || b->imgLen <= 0) return NULL;
+    for (int i = 0; i < g_slImgn; i++)
+        if (g_slImg[i].b == b && g_slImg[i].p == b->img && g_slImg[i].n == b->imgLen)
+        {
+            if (w) *w = g_slImg[i].w;
+            if (h) *h = g_slImg[i].h;
+            return g_slImg[i].src;
+        }
+    if (g_slImgn == (int)(sizeof(g_slImg) / sizeof(g_slImg[0]))) SlImgClear();
+    int iw = 0, ih = 0;
+    IWICBitmapSource *src = ImgDecode(b->img, b->imgLen, &iw, &ih);
+    if (!src) return NULL;
+    g_slImg[g_slImgn].b = b;
+    g_slImg[g_slImgn].p = b->img;
+    g_slImg[g_slImgn].n = b->imgLen;
+    g_slImg[g_slImgn].src = src;
+    g_slImg[g_slImgn].w = iw;
+    g_slImg[g_slImgn].h = ih;
+    g_slImgn++;
+    if (w) *w = iw;
+    if (h) *h = ih;
+    return src;
+}
+
+/* 把图片等比塞进给定的屏幕矩形，居中画 */
+static void SlDrawPic(HDC dc, const QSlBox *b, int x, int y, int w, int h)
+{
+    int iw = 0, ih = 0;
+    IWICBitmapSource *src = SlImgGet(b, &iw, &ih);
+    if (!src || iw <= 0 || ih <= 0)
+    {
+        FillBox(dc, x + 1, y + 1, w - 2, h - 2, RGB(243, 241, 235));
+        DrawLabel(dc, g_fontTiny, C_INK3, L"[图片]", x, y, w, h,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    double s = (double)w / iw;
+    double sy = (double)h / ih;
+    if (sy < s) s = sy;
+    int dw = (int)(iw * s), dh = (int)(ih * s);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    ImgBlit(dc, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, src, iw, ih);
+}
+
 static void SlLayout(int width, int bottom)
 {
     int aw = width - SL_LEFT - SL_RIGHT - 24;
@@ -117,8 +184,12 @@ static void DrawSlides(HDC dc, int width, int bottom)
         for (int k = 0; k < pg->nb; k++)
         {
             const QSlBox *b = &pg->b[k];
-            FillBox(dc, x + 6 + (int)(b->x * sc), y + 6 + (int)(b->y * sc),
-                    (int)(b->w * sc), (int)(b->h * sc), RGB(244, 242, 236));
+            int tx = x + 6 + (int)(b->x * sc), ty = y + 6 + (int)(b->y * sc);
+            int tw = (int)(b->w * sc), th = (int)(b->h * sc);
+            if (tw < 1) tw = 1;
+            if (th < 1) th = 1;
+            if (b->kind == 1) SlDrawPic(dc, b, tx, ty, tw, th);
+            else FillBox(dc, tx, ty, tw, th, RGB(244, 242, 236));
         }
         wchar_t nm[16];
         wsprintfW(nm, L"%d", i + 1);
@@ -143,6 +214,25 @@ static void DrawSlides(HDC dc, int width, int bottom)
         int bx = g_slOx + (int)(b->x * g_slScale);
         int by = g_slOy + (int)(b->y * g_slScale);
         int bw = (int)(b->w * g_slScale), bh = (int)(b->h * g_slScale);
+        if (bw < 1) bw = 1;
+        if (bh < 1) bh = 1;
+
+        if (b->kind == 1)
+        {
+            SlDrawPic(dc, b, bx, by, bw, bh);
+            if (k == g_deck.cb)
+            {
+                HPEN pen = CreatePen(PS_DOT, 1, C_BLUE);
+                HGDIOBJ op = SelectObject(dc, pen);
+                HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Rectangle(dc, bx, by, bx + bw, by + bh);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(pen);
+            }
+            continue;
+        }
+
         int px = (int)SlFpx(b->pt);
         if (px < 6) px = 6;
         int lh = (int)(px * 1.32);
@@ -208,15 +298,59 @@ static void DrawSlides(HDC dc, int width, int bottom)
     int rx = width - SL_RIGHT;
     FillBox(dc, rx, TOP_H, SL_RIGHT, mid - TOP_H, RGB(252, 250, 245));
     FillBox(dc, rx, TOP_H, 1, mid - TOP_H, C_LINE);
-    DrawLabel(dc, g_fontUI, C_INK, L"文本框", rx + 16, TOP_H + 12, SL_RIGHT - 32, 22,
+
+    const QSlBox *cb = &pg->b[g_deck.cb];
+    int isPic = (cb->kind == 1);
+    DrawLabel(dc, g_fontUI, C_INK, isPic ? L"图片" : L"文本框",
+              rx + 16, TOP_H + 12, SL_RIGHT - 32, 22,
               DT_LEFT | DT_TOP | DT_SINGLELINE);
     wchar_t info[96];
     wsprintfW(info, L"第 %d 页 / 共 %d 页 · 第 %d 个框", g_deck.cur + 1, g_deck.np, g_deck.cb + 1);
     DrawLabel(dc, g_fontTiny, C_INK3, info, rx + 16, TOP_H + 34, SL_RIGHT - 32, 16,
               DT_LEFT | DT_TOP | DT_SINGLELINE);
-
-    const QSlBox *cb = &pg->b[g_deck.cb];
     g_nslRb = 0;
+
+    if (isPic)
+    {
+        int iw = 0, ih = 0;
+        SlImgGet(cb, &iw, &ih);
+        wchar_t sz[64];
+        wsprintfW(sz, L"%d × %d px", iw, ih);
+        DrawLabel(dc, g_fontTiny, C_INK3, sz, rx + 16, TOP_H + 60, SL_RIGHT - 32, 16,
+                  DT_LEFT | DT_TOP | DT_SINGLELINE);
+        wsprintfW(sz, L"框大小 %d × %d", cb->w, cb->h);
+        DrawLabel(dc, g_fontTiny, C_INK3, sz, rx + 16, TOP_H + 78, SL_RIGHT - 32, 16,
+                  DT_LEFT | DT_TOP | DT_SINGLELINE);
+
+        g_slRbId[g_nslRb] = ID_SL_FIT;
+        g_slRbR[g_nslRb] = (RECT){ rx + 16, TOP_H + 104, rx + 186, TOP_H + 130 };
+        g_nslRb++;
+        RoundFill(dc, rx + 16, TOP_H + 104, 170, 26, 5, RGB(237, 232, 220), RGB(237, 232, 220));
+        DrawLabel(dc, g_fontSmall, C_INK2, L"铺满画布",
+                  rx + 16, TOP_H + 104, 170, 26, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        g_slRbId[g_nslRb] = ID_SL_IMGBIG;
+        g_slRbR[g_nslRb] = (RECT){ rx + 16, TOP_H + 140, rx + 98, TOP_H + 166 };
+        g_nslRb++;
+        RoundFill(dc, rx + 16, TOP_H + 140, 82, 26, 5, RGB(237, 232, 220), RGB(237, 232, 220));
+        DrawLabel(dc, g_fontSmall, C_INK2, L"放大 10%",
+                  rx + 16, TOP_H + 140, 82, 26, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        g_slRbId[g_nslRb] = ID_SL_IMGSML;
+        g_slRbR[g_nslRb] = (RECT){ rx + 104, TOP_H + 140, rx + 186, TOP_H + 166 };
+        g_nslRb++;
+        RoundFill(dc, rx + 104, TOP_H + 140, 82, 26, 5, RGB(237, 232, 220), RGB(237, 232, 220));
+        DrawLabel(dc, g_fontSmall, C_INK2, L"缩小 10%",
+                  rx + 104, TOP_H + 140, 82, 26, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        g_slRbId[g_nslRb] = ID_SL_DELIMG;
+        g_slRbR[g_nslRb] = (RECT){ rx + 16, TOP_H + 252, rx + 186, TOP_H + 282 };
+        g_nslRb++;
+        RoundFill(dc, rx + 16, TOP_H + 252, 170, 30, 5, RGB(237, 232, 220), RGB(237, 232, 220));
+        DrawLabel(dc, g_fontSmall, C_INK2, L"删除这张图片",
+                  rx + 16, TOP_H + 252, 170, 30, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
 
     DrawLabel(dc, g_fontTiny, C_INK3, L"字号", rx + 16, TOP_H + 62, 50, 16,
               DT_LEFT | DT_TOP | DT_SINGLELINE);
@@ -309,6 +443,7 @@ static int SlBoxAt(int mx, int my)
         const QSlBox *b = &pg->b[k];
         if (dx >= b->x && dx <= b->x + b->w && dy >= b->y && dy <= b->y + b->h)
         {
+            if (b->kind == 1) { g_deck.cb = k; g_deck.care = 0; return k; }
             int px = (int)SlFpx(b->pt);
             if (px < 6) px = 6;
             int lh = (int)(px * 1.32);
@@ -341,6 +476,152 @@ static int SlBoxAt(int mx, int my)
     return -1;
 }
 
+/* ---------- 图片框：插入 / 调整 / 删除 ---------- */
+
+static unsigned char *SlReadFileBytes(const wchar_t *path, int *outLen)
+{
+    *outLen = 0;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    DWORD sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz == 0 || sz > 40u * 1024 * 1024)
+    {
+        CloseHandle(h);
+        return NULL;
+    }
+    unsigned char *b = (unsigned char *)malloc(sz);
+    if (!b) { CloseHandle(h); return NULL; }
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, b, sz, &got, NULL);
+    CloseHandle(h);
+    if (!ok || got != sz) { free(b); return NULL; }
+    *outLen = (int)sz;
+    return b;
+}
+
+/* 按画布大小算一个合适的框：等比、最大 84% 宽 / 78% 高、居中 */
+static void SlFitSize(int iw, int ih, int *ow, int *oh)
+{
+    if (iw <= 0 || ih <= 0) { *ow = 480; *oh = 270; return; }
+    double maxw = g_deck.w * 0.84, maxh = g_deck.h * 0.78;
+    double s = maxw / iw;
+    double sy = maxh / ih;
+    if (sy < s) s = sy;
+    if (s > 1.0) s = 1.0;              /* 小图不放大，保持清晰 */
+    *ow = (int)(iw * s);
+    *oh = (int)(ih * s);
+    if (*ow < 16) *ow = 16;
+    if (*oh < 16) *oh = 16;
+}
+
+static void SlInsertImageFile(const wchar_t *path)
+{
+    int n = 0;
+    unsigned char *raw = SlReadFileBytes(path, &n);
+    if (!raw)
+    {
+        MessageBoxW(g_main, L"这张图片读不进来（文件太大或格式不支持）。",
+                    L"Quiddre Officer", MB_ICONWARNING);
+        return;
+    }
+    int iw = 0, ih = 0;
+    IWICBitmapSource *src = ImgDecode(raw, n, &iw, &ih);
+    if (src) src->lpVtbl->Release(src);
+    int bw = 0, bh = 0;
+    SlFitSize(iw, ih, &bw, &bh);
+    int bx = (g_deck.w - bw) / 2, by = (g_deck.h - bh) / 2;
+    int k = QSlAddImageBox(&g_deck, g_deck.cur, raw, n, bx, by, bw, bh);
+    free(raw);
+    if (k < 0)
+    {
+        MessageBoxW(g_main, L"这一页放不下更多框了。", L"Quiddre Officer", MB_ICONWARNING);
+        return;
+    }
+    g_deck.cb = k;
+    g_deck.care = 0;
+    g_deck.dirty = 1;
+    SlImgClear();
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void SlInsertImage(void)
+{
+    wchar_t path[MAX_PATH];
+    if (!PickPath(FALSE,
+                  L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif\0所有文件\0*.*\0",
+                  L"png", path))
+        return;
+    SlInsertImageFile(path);
+}
+
+static void SlDelImage(void)
+{
+    if (g_deck.cur < 0 || g_deck.cur >= g_deck.np) return;
+    QSlPage *pg = &g_deck.p[g_deck.cur];
+    if (g_deck.cb < 0 || g_deck.cb >= pg->nb) return;
+    if (pg->b[g_deck.cb].kind != 1)
+    {
+        MessageBoxW(g_main, L"当前选中的是文本框，不是图片。", L"Quiddre Officer",
+                    MB_ICONINFORMATION);
+        return;
+    }
+    QSlDelBox(&g_deck, g_deck.cur, g_deck.cb);
+    SlImgClear();
+    SlEnsure();
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void SlFitImage(void)
+{
+    if (g_deck.cur < 0 || g_deck.cur >= g_deck.np) return;
+    QSlPage *pg = &g_deck.p[g_deck.cur];
+    if (g_deck.cb < 0 || g_deck.cb >= pg->nb) return;
+    QSlBox *b = &pg->b[g_deck.cb];
+    if (b->kind != 1) return;
+    int iw = 0, ih = 0;
+    SlImgGet(b, &iw, &ih);
+    if (iw <= 0 || ih <= 0) return;
+    /* 铺满画布：等比放到画布能放下的最大，居中 */
+    double s = (double)g_deck.w / iw;
+    double sy = (double)g_deck.h / ih;
+    if (sy < s) s = sy;
+    b->w = (int)(iw * s);
+    b->h = (int)(ih * s);
+    if (b->w > g_deck.w) b->w = g_deck.w;
+    if (b->h > g_deck.h) b->h = g_deck.h;
+    b->x = (g_deck.w - b->w) / 2;
+    b->y = (g_deck.h - b->h) / 2;
+    g_deck.dirty = 1;
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void SlScaleImage(int up)
+{
+    if (g_deck.cur < 0 || g_deck.cur >= g_deck.np) return;
+    QSlPage *pg = &g_deck.p[g_deck.cur];
+    if (g_deck.cb < 0 || g_deck.cb >= pg->nb) return;
+    QSlBox *b = &pg->b[g_deck.cb];
+    if (b->kind != 1) return;
+    int nw = up ? (int)(b->w * 1.1) : (int)(b->w * 0.9);
+    int nh = up ? (int)(b->h * 1.1) : (int)(b->h * 0.9);
+    if (nw < 24) nw = 24;
+    if (nh < 24) nh = 24;
+    if (nw > g_deck.w) nw = g_deck.w;
+    if (nh > g_deck.h) nh = g_deck.h;
+    /* 以中心为基准缩放 */
+    b->x += (b->w - nw) / 2;
+    b->y += (b->h - nh) / 2;
+    b->w = nw;
+    b->h = nh;
+    if (b->x < 0) b->x = 0;
+    if (b->y < 0) b->y = 0;
+    if (b->x + b->w > g_deck.w) b->x = g_deck.w - b->w;
+    if (b->y + b->h > g_deck.h) b->y = g_deck.h - b->h;
+    g_deck.dirty = 1;
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
 /* ---------- 编辑 ---------- */
 
 static void SlEnsure(void)
@@ -359,6 +640,7 @@ static void SlEnsure(void)
 
 static void SlChar(wchar_t ch)
 {
+    if (QSlBoxIsImage(&g_deck, g_deck.cur, g_deck.cb)) return;   /* 图片框不收字 */
     wchar_t s2[2] = { ch, 0 };
     QSlInsert(&g_deck, g_deck.cur, g_deck.cb, g_deck.care, s2, 1);
     g_deck.care++;
@@ -369,6 +651,7 @@ static void SlChar(wchar_t ch)
 
 static void SlBack(void)
 {
+    if (QSlBoxIsImage(&g_deck, g_deck.cur, g_deck.cb)) return;
     if (g_deck.care > 0)
     {
         QSlErase(&g_deck, g_deck.cur, g_deck.cb, g_deck.care - 1, 1);
@@ -380,6 +663,7 @@ static void SlBack(void)
 
 static void SlDelete(void)
 {
+    if (QSlBoxIsImage(&g_deck, g_deck.cur, g_deck.cb)) return;
     if (g_deck.care < QSlBoxLen(&g_deck, g_deck.cur, g_deck.cb))
     {
         QSlErase(&g_deck, g_deck.cur, g_deck.cb, g_deck.care, 1);
@@ -481,7 +765,7 @@ static void SlideOpen(void)
     if (!QSlLoad(&tmp, path))
     {
         QSlFree(&tmp);
-        MessageBoxW(g_main, L"这个文件不是 QRSL 1，打不开。", L"Quiddre Officer", MB_ICONWARNING);
+        MessageBoxW(g_main, L"这个文件不是 QRSL 幻灯片，打不开。", L"Quiddre Officer", MB_ICONWARNING);
         return;
     }
     QSlFree(&g_deck);
