@@ -6,6 +6,19 @@
 
 ## 当前状态
 
+**0.9.7 — CSV / TSV / Markdown 三路通吃（Windows / Linux 同一版号）**
+
+「看 MD 只能干瞪眼」这条解决了：`.md` 双击进文档视图，标题、粗体、列表、引用、代码块、表格、图片都排出来，改完 `Ctrl+S` 存回原文件。CSV / TSV 走表格视图，进出都是真的表格。
+
+- `.md` 读：围栏代码块、`#{1,6}` 标题（22/18/16/14/13/12 磅，带段前段后）、`- * +` 无序与 `N.` 有序（交给排版层画标记，不把 `•` 塞进文字）、`>` 引用（`indent=1`）、`---` 分隔线、`|a|b|` 管道表格、`![alt](src)` 独占行插真图（相对路径按 md 所在目录拼，读不到就退化成 alt 文字）。行内认 `**粗**` / `__粗__` / `*斜*` / `` `代码` `` / `[文字](url)` / `~~删除~~`，`<html标签>` 直接丢。编码认 UTF-8（含 BOM）与 UTF-16LE。
+- `.md` 写：标题按字号还原 `#`~`####`，粗体还原 `**`，列表还原 `- ` / `1. 2. 3.`，引用还原 `> `，表格还原管道表，图片还原 `![图](qimgN)` 占位说明。
+- `.csv` / `.tsv` 读：先探 BOM，再严格校验 UTF-8，不合法就按 GBK（936）解——所以 Excel / WPS 存的中文 CSV 直接能开。引号包裹、引号内换行、`""` 转义都认；两遍扫描先量行列再填格，末尾换行不会多出一行，引号里的逗号不算分隔。
+- `.csv` / `.tsv` 写：一律 UTF-8 带 BOM（Excel / WPS 双击不乱码），格里有分隔符 / 引号 / 换行才加引号并把 `"` 翻倍。
+- 文件关联（Windows）：安装器与 `register.bat` 一起写 `.qrof` / `.qref` / `.qrsl` / `.md` / `.markdown` / `.csv` / `.tsv` 七条，图标复用资源 ID 2（纸页 Q）与 3（表格 Q）；`unregister.bat` 逐条删干净。安装器自身不再嵌四个文件图标，只留程序图标，Setup 体积少约 0.7 MB。
+- Linux：`DoOpenPath` 按扩展名分派到 `MdLoad` / `QCsvLoad`，`Ctrl+S` 回写原文件；平台垫层补 `CP_936` 走 iconv，`GB18030 → WCHAR_T` 逐字节容错，坏字节记 `U+FFFD` 不断链。
+- 已知限制：Markdown 不认嵌套列表与脚注、不用 `*斜*`（模型无斜体位，只去标记）；表格前后会多一个空段；`.md` 还没有独立文件图标（暂用文档图标）。
+- 体积：Windows exe 844,121 B（0.9.6 是 826,609 B）、Setup 1,523,640 B、portable 558,004 B；Linux 二进制 343,672 B、tar.gz 383,723 B、deb 281,992 B。
+
 **0.9.6 — 0.9.5 的六条限制全补上（Windows / Linux 同一版号）**
 
 只补限制，不加新面板。Excel / Word / PPT 三路都做一次「读进来不丢、存回去还在」。
@@ -172,13 +185,16 @@ T QROF\a自有格式\a纯文本行式，可读写往返
 
 ## 安装与文件关联
 
-绿色版，不写 Program Files。把 `QuiddreOfficer.exe` 放到任意目录，双击 `register.bat` 即完成 `.qrof` 关联：
+绿色版，不写 Program Files。把 `QuiddreOfficer.exe` 放到任意目录，双击 `register.bat` 即完成七种扩展名关联（`.qrof` `.qref` `.qrsl` `.md` `.markdown` `.csv` `.tsv`）：
 
-- `HKCU\Software\Classes\.qrof` → `Quiddre.QrofDoc`
-- `Quiddre.QrofDoc\DefaultIcon` → `QuiddreOfficer.exe,1`
-- `Quiddre.QrofDoc\shell\open\command` → `"QuiddreOfficer.exe" "%1"`
+- `HKCU\Software\Classes\.qrof` → `Quiddre.QrofDoc`，图标 `QuiddreOfficer.exe,-2`（纸页 Q）
+- `HKCU\Software\Classes\.qref` → `Quiddre.QrefSheet`，图标 `-3`（表格 Q）
+- `HKCU\Software\Classes\.qrsl` → `Quiddre.QrslDeck`，图标 `-4`（幻灯片 Q）
+- `HKCU\Software\Classes\.md` / `.markdown` → `Quiddre.Markdown`，图标 `-2`
+- `HKCU\Software\Classes\.csv` / `.tsv` → `Quiddre.CsvSheet`，图标 `-3`
+- 每条都写 `shell\open\command` = `"QuiddreOfficer.exe" "%1"`
 
-`unregister.bat` 只删这两处注册表项，不动已存在的 `.qrof` 文件。移动 exe 后需重新跑一次 `register.bat`，因为注册表里记的是绝对路径。
+`unregister.bat` 逐条删掉这些键，不动已存在的文件。移动 exe 后需重新跑一次 `register.bat`，因为注册表里记的是绝对路径。安装器版会自己写好这七条。
 
 ## 编译
 
@@ -245,10 +261,13 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 | .qrsl | ✓ | ✓ | 0.9.3 起的幻灯片格式（QRSL 1）：960×540 画布 + 多文本框（坐标/字号/加粗/对齐） |
 | .rtf | ✓ | ✓ | 借系统 RichEdit 转换，只做桥 |
 | .txt | 导出 | ✓ | 纯文字，表格按制表符分列 |
-| .docx | ✓ | 计划 | 0.9.0 起只读导入（段落、字号、粗体、对齐、表格、合并格），存盘转 QROF |
+| .md | ✓ | ✓ | 0.9.7 起直接读写：标题/粗体/列表/引用/代码块/表格/图片 |
+| .csv | ✓ | ✓ | 0.9.7 起直接读写：BOM 探测、UTF-8 / GBK、引号转义 |
+| .tsv | ✓ | ✓ | 同上，分隔符为制表符 |
+| .docx | ✓ | ✓ | 0.9.5 起直接改直接存回（原文件留 .bak）；0.9.0 的只读导入仍保留 |
 | .doc | 转换 | 转换 | 需要外部转换器，不做原生写回 |
-| .xlsx | 计划 | 计划 | 基础公式，不做透视与图表全量 |
-| .pptx | 计划 | 计划 | 形状、文本框、图片，不做母版与动画 |
+| .xlsx | ✓ | ✓ | 0.9.5 起直接改直接存回，0.9.6 补合并单元格与单元格图片；不做透视与图表全量 |
+| .pptx | ✓ | ✓ | 0.9.5 起直接改直接存回，0.9.6 保住占位符样式/图表/SmartArt；不做母版与动画 |
 | .pdf | 只读 | 导出 | 0.9.0 起可导出 PDF（A4 实物尺寸）；读入转 TXT/DOCX 仍待做 |
 
 ## 路线

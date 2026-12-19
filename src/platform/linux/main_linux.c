@@ -27,9 +27,11 @@
 #include "qref.h"
 #include "qsl.h"
 #include "oofile.h"
+#include "md.h"
+#include "csv.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.6"
+#define APP_VER  "0.9.7"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -629,11 +631,14 @@ static void DoOpenPath(const char *path)
             (path[L - 1] == 'x' || path[L - 1] == 'X'))
             isDocx = 1;
     }
-    int ok = isDocx ? QDocxLoad(&nd, wp) : QrofLoad(&nd, wp);
+    int isMd = ExtIs(path, ".md") || ExtIs(path, ".markdown");
+    int ok = isMd ? MdLoad(&nd, wp) : (isDocx ? QDocxLoad(&nd, wp) : QrofLoad(&nd, wp));
     if (!ok)
     {
         QDocFree(&nd);
-        Say(isDocx ? "DOCX 读不出来（只支持 .docx，老 .doc 不支持）" : "打不开这个文件（只认 QROF 3 / QROF 4）");
+        Say(isMd ? "这个 Markdown 读不出来（文件可能是空的）"
+                  : (isDocx ? "DOCX 读不出来（只支持 .docx，老 .doc 不支持）"
+                            : "打不开这个文件（只认 QROF 3 / QROF 4）"));
         return;
     }
     if (g_pageTab == 1) SheetMode(0);
@@ -646,7 +651,7 @@ static void DoOpenPath(const char *path)
     QDocSyncCaretFmt(&g_doc);
     Relayout();
     g_scroll = 0;
-    Say(isDocx ? "已导入 DOCX，保存时会存成 QROF" : "已打开");
+    Say(isMd ? "已打开 Markdown，Ctrl+S 存回 .md" : (isDocx ? "已导入 DOCX，保存时会存成 QROF" : "已打开"));
 }
 
 static void DoSavePath(const char *path0)
@@ -654,6 +659,14 @@ static void DoSavePath(const char *path0)
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
     wchar_t wp[1024];
+    if (ExtIs(path, ".md") || ExtIs(path, ".markdown"))
+    {
+        U2W(path, wp, 1024);
+        if (!MdSave(&g_doc, wp)) { Say("Markdown 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回 Markdown（.md）");
+        return;
+    }
     if (ExtIs(path, ".docx"))
     {
         U2W(path, wp, 1024);
@@ -2312,13 +2325,34 @@ static int ExtIs(const char *path, const char *ext)
 
 static int QrefIsPath(const char *path)
 {
-    return ExtIs(path, ".qref") || ExtIs(path, ".xlsx");
+    return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") ||
+           ExtIs(path, ".csv") || ExtIs(path, ".tsv");
 }
 
 static void QrefOpenPath(const char *path)
 {
     QRef tmp;
     QRefInit(&tmp);
+    if (ExtIs(path, ".csv") || ExtIs(path, ".tsv"))
+    {
+        if (!QCsvLoad(&tmp, path, QCsvSepFor(path)))
+        {
+            QRefFree(&tmp);
+            Say("这个 CSV / TSV 读不出来（空文件或编码不认识）");
+            return;
+        }
+        if (g_sheetInit) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInit = 1;
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_shScroll = g_shScrollX = 0;
+        SheetMode(1);
+        char m[300];
+        snprintf(m, sizeof(m), "已打开 %s（Ctrl+S 存回，一律 UTF-8 带 BOM）：%s",
+                 ExtIs(path, ".tsv") ? "TSV" : "CSV", path);
+        Say(m);
+        return;
+    }
     int isXlsx = ExtIs(path, ".xlsx");
     if (isXlsx)
     {
@@ -2352,6 +2386,16 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".csv") || ExtIs(path, ".tsv"))
+    {
+        if (!QCsvSave(&g_sheet, path, QCsvSepFor(path), 1)) { Say("CSV 写不进去，看看文件是不是只读或被占用"); return; }
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_sheet.dirty = 0;
+        char m[220];
+        snprintf(m, sizeof(m), "已存回 %s：%s", ExtIs(path, ".tsv") ? "TSV" : "CSV", path);
+        Say(m);
+        return;
+    }
     if (ExtIs(path, ".xlsx"))
     {
         wchar_t wp[1024];

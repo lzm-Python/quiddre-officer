@@ -31,6 +31,11 @@ typedef const char    *LPCSTR;
 
 #define INVALID_HANDLE_VALUE (-1)
 #define CP_UTF8 65001
+#define CP_936  936      /* GBK：读中文 CSV 用，实现在 shim.c 里走 iconv */
+
+#ifndef MAX_PATH
+#define MAX_PATH 260
+#endif
 
 /* CreateFileW 用的常量 */
 #define GENERIC_READ          0x80000000u

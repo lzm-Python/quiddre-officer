@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <iconv.h>
 
 #include <pango/pangocairo.h>
 
@@ -60,13 +61,49 @@ int WideCharToMultiByte(unsigned cp, DWORD flags, const wchar_t *src, int slen,
     return n;
 }
 
+/* GBK(936) -> wchar_t，走 iconv；非法字节输出 U+FFFD，不整串失败 */
+static int gbk_to_wide(const char *src, int slen, wchar_t *dst, int dlen)
+{
+    iconv_t cd = iconv_open("WCHAR_T", "GB18030");
+    if (cd == (iconv_t)-1) return 0;
+    char *in = (char *)src;
+    size_t inb = (size_t)slen;
+    char *op;
+    size_t outb;
+    wchar_t one;
+    int n = 0;
+    /* 逐字节往前推：合理字节由 iconv 吞，坏字节单独记 U+FFFD，保证不丢后续内容 */
+    while (inb > 0)
+    {
+        char *i0 = in;
+        size_t b0 = inb;
+        op = (char *)&one;
+        outb = sizeof(one);
+        size_t r = iconv(cd, &in, &inb, &op, &outb);
+        if (r == (size_t)-1)
+        {
+            if (errno == E2BIG) { if (dst && n < dlen) dst[n] = one; n++; continue; }
+            /* 坏字节：跳一个，记一个替换符 */
+            in = i0 + 1; inb = b0 - 1;
+            if (dst && n < dlen) dst[n] = (wchar_t)0xFFFD;
+            n++;
+            iconv(cd, NULL, NULL, NULL, NULL);
+            continue;
+        }
+        if (op != (char *)&one) { if (dst && n < dlen) dst[n] = one; n++; }
+    }
+    iconv_close(cd);
+    return n;
+}
+
 int MultiByteToWideChar(unsigned cp, DWORD flags, const char *src, int slen,
                         wchar_t *dst, int dlen)
 {
-    (void)cp; (void)flags;
+    (void)flags;
     if (!src) return 0;
-    /* slen<0：按 C 串处理，结尾 0 一并输出并计入返回长度 */
     if (slen < 0) slen = (int)strlen(src) + 1;
+    if (cp == CP_936) return gbk_to_wide(src, slen, dst, dlen);
+    /* slen<0：按 C 串处理，结尾 0 一并输出并计入返回长度 */
     int i = 0, n = 0;
     while (i < slen)
     {
