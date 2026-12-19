@@ -26,6 +26,7 @@
 #include "render.h"
 #include "qref.h"
 #include "qsl.h"
+#include "oofile.h"
 
 #define APP_NAME "Quiddre Officer"
 #define APP_VER  "0.9.4"
@@ -585,6 +586,7 @@ static void DefaultPath(char *out, int cap)
 }
 
 static int g_pageTab;
+static int  ExtIs(const char *path, const char *ext);
 static int  QrefIsPath(const char *path);
 static int  QslIsPath(const char *path);
 static void QslOpenPath(const char *path);
@@ -651,8 +653,16 @@ static void DoSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
-    if (!strstr(path, ".qrof") && !strstr(path, ".QROF")) strncat(path, ".qrof", sizeof(path) - strlen(path) - 1);
     wchar_t wp[1024];
+    if (ExtIs(path, ".docx"))
+    {
+        U2W(path, wp, 1024);
+        if (!OFDocSave(&g_doc, wp)) { Say("DOCX 回写失败，看看文件是不是被占用"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已回写 DOCX（原文件已备份为 .bak）");
+        return;
+    }
+    if (!strstr(path, ".qrof") && !strstr(path, ".QROF")) strncat(path, ".qrof", sizeof(path) - strlen(path) - 1);
     U2W(path, wp, 1024);
     if (!QrofSave(&g_doc, wp)) { Say("保存失败，看看路径"); return; }
     snprintf(g_path, sizeof(g_path), "%s", path);
@@ -2286,21 +2296,42 @@ static void SheetMode(int on)
     Say(on ? "Qref 表格" : "回到文档");
 }
 
+static int ExtIs(const char *path, const char *ext)
+{
+    int L = (int)strlen(path), E = (int)strlen(ext), i;
+    if (L < E) return 0;
+    for (i = 0; i < E; i++)
+    {
+        char a = path[L - E + i], b = ext[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
 static int QrefIsPath(const char *path)
 {
-    int L = (int)strlen(path);
-    return L > 5 && path[L - 5] == '.' &&
-           (path[L - 4] == 'q' || path[L - 4] == 'Q') &&
-           (path[L - 3] == 'r' || path[L - 3] == 'R') &&
-           (path[L - 2] == 'e' || path[L - 2] == 'E') &&
-           (path[L - 1] == 'f' || path[L - 1] == 'F');
+    return ExtIs(path, ".qref") || ExtIs(path, ".xlsx");
 }
 
 static void QrefOpenPath(const char *path)
 {
     QRef tmp;
     QRefInit(&tmp);
-    if (!QRefLoad(&tmp, path))
+    int isXlsx = ExtIs(path, ".xlsx");
+    if (isXlsx)
+    {
+        wchar_t wp[1024];
+        U2W(path, wp, 1024);
+        if (!OFSheetOpen(&tmp, wp))
+        {
+            QRefFree(&tmp);
+            Say("这个 .xlsx 读不出来（只支持 xlsx，老 .xls 不支持）");
+            return;
+        }
+    }
+    else if (!QRefLoad(&tmp, path))
     {
         QRefFree(&tmp);
         Say("这个 .qref 读不出来（只认 QREF 1）");
@@ -2312,8 +2343,8 @@ static void QrefOpenPath(const char *path)
     snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
     g_shScroll = g_shScrollX = 0;
     SheetMode(1);
-    char m[220];
-    snprintf(m, sizeof(m), "已打开表格：%s", path);
+    char m[260];
+    snprintf(m, sizeof(m), isXlsx ? "已打开 XLSX（改动按 Ctrl+S 直接回写，原文件留 .bak）：%s" : "已打开表格：%s", path);
     Say(m);
 }
 
@@ -2321,6 +2352,16 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".xlsx"))
+    {
+        wchar_t wp[1024];
+        U2W(path, wp, 1024);
+        if (!OFSheetSave(&g_sheet, wp)) { Say("XLSX 回写失败，看看文件是不是被占用"); return; }
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_sheet.dirty = 0;
+        Say("已回写 XLSX（原文件已备份为 .bak）");
+        return;
+    }
     if (!strstr(path, ".qref") && !strstr(path, ".QREF"))
         strncat(path, ".qref", sizeof(path) - strlen(path) - 1);
     if (!QRefSave(&g_sheet, path)) { Say("保存失败，看看路径"); return; }
@@ -2782,19 +2823,26 @@ static void SlideMode(int on)
 
 static int QslIsPath(const char *path)
 {
-    int L = (int)strlen(path);
-    return L > 5 && path[L - 5] == '.' &&
-           (path[L - 4] == 'q' || path[L - 4] == 'Q') &&
-           (path[L - 3] == 'r' || path[L - 3] == 'R') &&
-           (path[L - 2] == 's' || path[L - 2] == 'S') &&
-           (path[L - 1] == 'l' || path[L - 1] == 'L');
+    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx");
 }
 
 static void QslOpenPath(const char *path)
 {
     QSl tmp;
     QSlInit(&tmp);
-    if (!QSlLoad(&tmp, path))
+    int isPptx = ExtIs(path, ".pptx");
+    if (isPptx)
+    {
+        wchar_t wp[1024];
+        U2W(path, wp, 1024);
+        if (!OFDeckOpen(&tmp, wp))
+        {
+            QSlFree(&tmp);
+            Say("这个 .pptx 读不出来（只支持 pptx，老 .ppt 不支持）");
+            return;
+        }
+    }
+    else if (!QSlLoad(&tmp, path))
     {
         QSlFree(&tmp);
         Say("这个 .qrsl 打不开（只认 QRSL 1）");
@@ -2808,8 +2856,12 @@ static void QslOpenPath(const char *path)
     g_deck.cb = 0;
     g_deck.care = 0;
     SlideMode(1);
-    char m[260];
-    snprintf(m, sizeof(m), "已打开幻灯片：%s（%d 页）", path, g_deck.np);
+    char m[300];
+    snprintf(m, sizeof(m), isPptx ? "已打开 PPTX（%d 页，Ctrl+S 直接回写）：%s" : "已打开幻灯片：%s（%d 页）", isPptx ? g_deck.np : 0, path);
+    if (isPptx)
+    {
+        snprintf(m, sizeof(m), "已打开 PPTX（%d 页，Ctrl+S 直接回写，原文件留 .bak）：%s", g_deck.np, path);
+    }
     Say(m);
 }
 
@@ -2817,6 +2869,16 @@ static void QslSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".pptx"))
+    {
+        wchar_t wp[1024];
+        U2W(path, wp, 1024);
+        if (!OFDeckSave(&g_deck, wp)) { Say("PPTX 回写失败，看看文件是不是被占用"); return; }
+        snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
+        g_deck.dirty = 0;
+        Say("已回写 PPTX（原文件已备份为 .bak）");
+        return;
+    }
     if (!strstr(path, ".qrsl") && !strstr(path, ".QRSL"))
         strncat(path, ".qrsl", sizeof(path) - strlen(path) - 1);
     if (!QSlSave(&g_deck, path)) { Say("保存失败，看看路径"); return; }

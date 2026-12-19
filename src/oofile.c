@@ -1,0 +1,182 @@
+/*
+ * oofile.c - GUI 与 Office 文件之间的桥（0.9.5）
+ *
+ *   打开：扩展名分派到 OOXlsxImport / OOPptxImport / QDocxLoad。
+ *   保存：扩展名分派到 OOXlsxExport / OOPptxExport / OODocxExport，
+ *         并把磁盘上原有的包当 base 传进去（原地替换正文，保住样式与媒体）。
+ *   覆盖写之前先复制一份 .bak。
+ */
+#include "oofile.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+/* ---------- 路径：wchar → UTF-8 ---------- */
+static int W2U8(const wchar_t *w, char *out, int cap)
+{
+    if (!w || !out || cap < 2) return 0;
+#ifdef _WIN32
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL);
+    return n > 0;
+#else
+    size_t n = wcstombs(out, w, (size_t)(cap - 1));
+    if (n == (size_t)-1) { out[0] = 0; return 0; }
+    out[n] = 0;
+    return 1;
+#endif
+}
+
+/* ---------- 扩展名 ---------- */
+static int EndsI(const wchar_t *s, const wchar_t *suf)
+{
+    int n = (int)wcslen(s), m = (int)wcslen(suf);
+    if (n < m) return 0;
+    for (int i = 0; i < m; i++)
+    {
+        wchar_t a = s[n - m + i], b = suf[i];
+        if (a >= L'A' && a <= L'Z') a = (wchar_t)(a - L'A' + L'a');
+        if (b >= L'A' && b <= L'Z') b = (wchar_t)(b - L'A' + L'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+int OFKind(const wchar_t *path)
+{
+    if (!path) return OO_NONE;
+    if (EndsI(path, L".docx")) return OO_DOCX;
+    if (EndsI(path, L".xlsx")) return OO_XLSX;
+    if (EndsI(path, L".pptx")) return OO_PPTX;
+    return OO_NONE;
+}
+
+/* ---------- 备份 ---------- */
+static void Backup(const wchar_t *path)
+{
+#ifdef _WIN32
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return;
+    wchar_t bak[MAX_PATH];
+    if (wcslen(path) + 5 >= MAX_PATH) return;
+    wcscpy(bak, path);
+    wcscat(bak, L".bak");
+    CopyFileW(path, bak, FALSE);
+#else
+    char u8[1024], bak[1040];
+    FILE *f;
+    if (!W2U8(path, u8, (int)sizeof(u8))) return;
+    snprintf(bak, sizeof(bak), "%s.bak", u8);
+    f = fopen(u8, "rb");
+    if (!f) return;
+    fclose(f);
+    {   /* 简单字节复制 */
+        FILE *in = fopen(u8, "rb"), *out = fopen(bak, "wb");
+        if (in && out)
+        {
+            char buf[8192];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+        }
+        if (in) fclose(in);
+        if (out) fclose(out);
+    }
+#endif
+}
+
+/* ---------- 读 ---------- */
+int OFDocOpen(QDoc *d, const wchar_t *path)
+{
+    if (OFKind(path) != OO_DOCX) return 0;
+    return QDocxLoad(d, path) ? 1 : 0;
+}
+
+int OFSheetOpen(QRef *s, const wchar_t *path)
+{
+    char u8[1024];
+    if (OFKind(path) != OO_XLSX) return 0;
+    if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
+    return OOXlsxImport(s, u8);
+}
+
+int OFDeckOpen(QSl *d, const wchar_t *path)
+{
+    char u8[1024];
+    if (OFKind(path) != OO_PPTX) return 0;
+    if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
+    return OOPptxImport(d, u8);
+}
+
+/* ---------- 写 ----------
+   office 目标：先把原包读成 base（没有就 NULL = 从零生成），只换正文。
+   .qrof / .qref / .qrsl 目标：交给调用方原来的写法，这里不管。 */
+static int ExportDoc(const QDoc *d, const wchar_t *path)
+{
+    char u8[1024];
+    OOZip base;
+    int ok, r;
+    if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
+    memset(&base, 0, sizeof(base));
+    ok = OOZipRead(&base, u8);
+    Backup(path);
+    r = OODocxExport(d, u8, ok ? &base : NULL);
+    if (ok) OOZipFree(&base);
+    return r;
+}
+
+static int ExportSheet(const QRef *s, const wchar_t *path)
+{
+    char u8[1024];
+    OOZip base;
+    int ok, r;
+    if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
+    memset(&base, 0, sizeof(base));
+    ok = OOZipRead(&base, u8);
+    Backup(path);
+    r = OOXlsxExport(s, u8, ok ? &base : NULL);
+    if (ok) OOZipFree(&base);
+    return r;
+}
+
+static int ExportDeck(const QSl *d, const wchar_t *path)
+{
+    char u8[1024];
+    OOZip base;
+    int ok, r;
+    if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
+    memset(&base, 0, sizeof(base));
+    ok = OOZipRead(&base, u8);
+    Backup(path);
+    r = OOPptxExport(d, u8, ok ? &base : NULL);
+    if (ok) OOZipFree(&base);
+    return r;
+}
+
+int OFDocSave(const QDoc *d, const wchar_t *path)
+{
+    int k = OFKind(path);
+    if (k == OO_DOCX) return ExportDoc(d, path);
+    if (k == OO_XLSX) return 0;          /* 文档模型写不了表格，交给调用方拦 */
+    if (k == OO_PPTX) return 0;
+    return QrofSave((QDoc *)d, path) ? 1 : 0;
+}
+
+int OFSheetSave(const QRef *s, const wchar_t *path)
+{
+    int k = OFKind(path);
+    if (k == OO_XLSX) return ExportSheet(s, path);
+    if (k == OO_DOCX || k == OO_PPTX) return 0;
+    return QRefSave((QRef *)s, path) ? 1 : 0;
+}
+
+int OFDeckSave(const QSl *d, const wchar_t *path)
+{
+    int k = OFKind(path);
+    if (k == OO_PPTX) return ExportDeck(d, path);
+    if (k == OO_DOCX || k == OO_XLSX) return 0;
+    return QSlSave((QSl *)d, path) ? 1 : 0;
+}

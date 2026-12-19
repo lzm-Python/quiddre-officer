@@ -1,0 +1,676 @@
+/*
+ * oopptx.c - PPTX ↔ QSl 双向
+ *
+ *   读：presentation.xml 拿页序，逐页 slideN.xml 里取文本框（位置/字号/加粗/对齐/文字）
+ *       与图片框（blip r:embed → rels → media）。
+ *   写：整包生成最小合法 pptx（母版 + 空白版式 + 主题 + 每页一个 slide）；
+ *       base 非空时保留原包的母版/主题，只替换 slides 与 presentation.xml。
+ *   不支持：动画、切换、SmartArt、图表、表格、占位符继承样式。
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "ooxml.h"
+
+#define EMU2PX(e) ((e) / 9525)
+#define PX2EMU(p) ((p) * 9525)
+
+/* ---------------- 小工具 ---------------- */
+
+static int IsBoundary(char c)
+{
+    return c == ' ' || c == 9 || c == 10 || c == 13 || c == '>' || c == '<' || c == 0;
+}
+
+static int AttrI(const char *tag, const char *name, int *out)
+{
+    size_t nl = strlen(name);
+    if (nl && name[nl - 1] == '=') nl--;
+    const char *p = tag;
+    while ((p = strstr(p, name)) != NULL)
+    {
+        if (p[nl] == '=' && (p == tag || IsBoundary(p[-1])))
+        {
+            char q = p[nl + 1];
+            if (q != '"' && q != '\'') { p += nl; continue; }
+            *out = atoi(p + nl + 2);
+            return 1;
+        }
+        p += nl;
+    }
+    return 0;
+}
+
+static const char *AttrS(const char *tag, const char *name, char *buf, int cap)
+{
+    size_t nl = strlen(name);
+    if (nl && name[nl - 1] == '=') nl--;
+    const char *p = tag;
+    buf[0] = 0;
+    while ((p = strstr(p, name)) != NULL)
+    {
+        if (p[nl] == '=' && (p == tag || IsBoundary(p[-1])))
+        {
+            char q = p[nl + 1];
+            if (q != '"' && q != '\'') { p += nl; continue; }
+            const char *s = p + nl + 2;
+            const char *e = strchr(s, q);
+            int n = e ? (int)(e - s) : 0;
+            if (n > cap - 1) n = cap - 1;
+            memcpy(buf, s, (size_t)n);
+            buf[n] = 0;
+            return buf;
+        }
+        p += nl;
+    }
+    return buf;
+}
+
+static void U8ToW(const char *s, wchar_t *out, int cap)
+{
+    int oi = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && oi < cap - 2)
+    {
+        unsigned cp;
+        if (p[0] < 0x80) { cp = p[0]; p += 1; }
+        else if ((p[0] & 0xE0) == 0xC0) { cp = ((unsigned)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
+        else if ((p[0] & 0xF0) == 0xE0) { cp = ((unsigned)(p[0] & 0x0F) << 12) | ((unsigned)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
+        else { cp = ((unsigned)(p[0] & 0x07) << 18) | ((unsigned)(p[1] & 0x3F) << 12) | ((unsigned)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
+#ifdef _WIN32
+        if (cp >= 0x10000)
+        {
+            cp -= 0x10000;
+            if (oi < cap - 3) { out[oi++] = (wchar_t)(0xD800 + (cp >> 10)); out[oi++] = (wchar_t)(0xDC00 + (cp & 0x3FF)); }
+        }
+        else out[oi++] = (wchar_t)cp;
+#else
+        out[oi++] = (wchar_t)cp;
+#endif
+    }
+    out[oi] = 0;
+}
+
+static void TextBetween(const char *s, const char *end, char *out, int cap)
+{
+    int oi = 0;
+    for (const char *p = s; p < end && oi < cap - 6; p++)
+    {
+        if (*p == '&')
+        {
+            if (strncmp(p, "&lt;", 4) == 0) { out[oi++] = '<'; p += 3; continue; }
+            if (strncmp(p, "&gt;", 4) == 0) { out[oi++] = '>'; p += 3; continue; }
+            if (strncmp(p, "&amp;", 5) == 0) { out[oi++] = '&'; p += 4; continue; }
+            if (strncmp(p, "&quot;", 6) == 0) { out[oi++] = '"'; p += 5; continue; }
+            if (strncmp(p, "&apos;", 6) == 0) { out[oi++] = '\''; p += 5; continue; }
+            if (strncmp(p, "&#10;", 5) == 0) { out[oi++] = '\n'; p += 4; continue; }
+        }
+        out[oi++] = *p;
+    }
+    out[oi] = 0;
+}
+
+/* 在 rels 里按 Id 找 Target（相对 ppt/ 目录） */
+static void RelTarget(const char *rels, const char *id, char *out, int cap)
+{
+    out[0] = 0;
+    if (!rels) return;
+    const char *p = rels;
+    while ((p = strstr(p, "<Relationship ")) != NULL)
+    {
+        const char *e = strchr(p, '>');
+        if (!e) break;
+        char buf[256];
+        int n = (int)(e - p);
+        if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+        memcpy(buf, p, (size_t)n);
+        buf[n] = 0;
+        char rid[64];
+        AttrS(buf, "Id=", rid, sizeof(rid));
+        if (strcmp(rid, id) == 0)
+        {
+            AttrS(buf, "Target=", out, cap);
+            return;
+        }
+        p = e + 1;
+    }
+}
+
+/* ---------------- 读 ---------------- */
+
+static void ClearDeck(QSl *d)
+{
+    QSlInit(d);
+    while (d->np > 1) QSlDelPage(d, d->np - 1);
+    QSlPage *pg = &d->p[0];
+    for (int i = 0; i < pg->nb; i++)
+    {
+        free(pg->b[i].t);
+        free(pg->b[i].img);
+        pg->b[i].t = NULL;
+        pg->b[i].img = NULL;
+    }
+    pg->nb = 0;
+    d->cb = 0;
+    d->care = 0;
+}
+
+int OOPptxImport(QSl *d, const char *path)
+{
+    OOZip z;
+    if (!OOZipRead(&z, path)) return 0;
+
+    int pn = 0;
+    const char *pres = OOZipText(&z, "ppt/presentation.xml", &pn);
+    if (!pres) { OOZipFree(&z); return 0; }
+    int rn = 0;
+    const char *presRels = OOZipText(&z, "ppt/_rels/presentation.xml.rels", &rn);
+
+    ClearDeck(d);
+
+    /* 页序：presentation.xml 里 sldIdLst 的 r:id 顺序 */
+    const char *lst = strstr(pres, "<p:sldIdLst>");
+    const char *lstEnd = lst ? strstr(lst, "</p:sldIdLst>") : NULL;
+
+    int page = 0;
+    if (lst && lstEnd)
+    {
+        const char *p = lst;
+        while ((p = strstr(p, "<p:sldId ")) != NULL && p < lstEnd)
+        {
+            char rid[64];
+            AttrS(p, "r:id=", rid, sizeof(rid));
+            char tgt[256];
+            RelTarget(presRels, rid, tgt, sizeof(tgt));
+            if (tgt[0])
+            {
+                char full[512];
+                if (tgt[0] == '/') snprintf(full, sizeof(full), "%s", tgt + 1);
+                else snprintf(full, sizeof(full), "ppt/%s", tgt);
+
+                int sn = 0;
+                const char *sx = OOZipText(&z, full, &sn);
+                if (sx)
+                {
+                    /* slide 自己的 rels：media 引用 */
+                    char relPath[600];
+                    const char *slash = strrchr(full, '/');
+                    if (slash)
+                    {
+                        int dirlen = (int)(slash - full);
+                        snprintf(relPath, sizeof(relPath), "%.*s/_rels/%s.rels",
+                                 dirlen, full, slash + 1);
+                    }
+                    else snprintf(relPath, sizeof(relPath), "ppt/_rels/%s.rels", full);
+                    int rrn = 0;
+                    const char *srels = OOZipText(&z, relPath, &rrn);
+
+                    if (page == 0) { /* 第 0 页已经存在 */ }
+                    else QSlAddPage(d, page - 1);
+                    QSlPage *pg = &d->p[page];
+
+                    /* 新页自带默认框（QSlInit / QSlAddPage 拷贝而来），先清空再按 XML 重建 */
+                    for (int i = 0; i < pg->nb; i++)
+                    {
+                        free(pg->b[i].t);
+                        pg->b[i].t = NULL;
+                        pg->b[i].cap = 0;
+                        pg->b[i].len = 0;
+                        if (pg->b[i].img) { free(pg->b[i].img); pg->b[i].img = NULL; }
+                        pg->b[i].imgLen = 0;
+                    }
+                    pg->nb = 0;
+
+                    /* 文本框 */
+                    const char *sp = sx;
+                    while ((sp = strstr(sp, "<p:sp>")) != NULL)
+                    {
+                        const char *spe = strstr(sp, "</p:sp>");
+                        if (!spe) break;
+
+                        int x = 0, y = 0, cx = 0, cy = 0;
+                        const char *xfrm = strstr(sp, "<a:xfrm");
+                        if (xfrm && xfrm < spe)
+                        {
+                            int v = 0;
+                            if (AttrI(xfrm, "<a:off x=", &v)) x = EMU2PX(v);
+                            if (AttrI(xfrm, "y=", &v)) y = EMU2PX(v);
+                            if (AttrI(xfrm, "<a:ext cx=", &v)) cx = EMU2PX(v);
+                            if (AttrI(xfrm, "cy=", &v)) cy = EMU2PX(v);
+                        }
+
+                        int pt = 18, bold = 0, align = 0;
+                        const char *rpr = strstr(sp, "<a:rPr");
+                        if (rpr && rpr < spe)
+                        {
+                            int v = 0;
+                            if (AttrI(rpr, "sz=", &v) && v > 0) pt = v / 100;
+                            if (AttrI(rpr, "b=", &v)) bold = v;
+                        }
+                        const char *ppr = strstr(sp, "<a:pPr");
+                        if (ppr && ppr < spe)
+                        {
+                            char al[16];
+                            AttrS(ppr, "algn=", al, sizeof(al));
+                            if (strcmp(al, "ctr") == 0) align = 1;
+                            else if (strcmp(al, "r") == 0) align = 2;
+                        }
+
+                        /* 文字：所有 a:t 拼起来，段落之间换行 */
+                        char text[4096];
+                        int ti = 0;
+                        text[0] = 0;
+                        const char *tp = sp;
+                        const char *lastP = sp;
+                        while ((tp = strstr(tp, "<a:t>")) != NULL && tp < spe)
+                        {
+                            const char *te = strstr(tp + 5, "</a:t>");
+                            if (!te || te > spe) break;
+                            /* 中间跨过 </a:p> 就补一个换行 */
+                            const char *pend = strstr(lastP, "</a:p>");
+                            if (pend && pend < tp && ti > 0 && ti < (int)sizeof(text) - 2)
+                            {
+                                text[ti++] = '\n';
+                                text[ti] = 0;
+                            }
+                            char tmp[1024];
+                            TextBetween(tp + 5, te, tmp, sizeof(tmp));
+                            int tl = (int)strlen(tmp);
+                            if (ti + tl < (int)sizeof(text) - 1) { memcpy(text + ti, tmp, (size_t)tl); ti += tl; text[ti] = 0; }
+                            tp = te + 6;
+                            lastP = tp;
+                        }
+
+                        if (pg->nb < QSL_MAXBOX)
+                        {
+                            int bi = QSlAddBox(d, page);
+                            if (bi >= 0)
+                            {
+                                QSlBox *b = &d->p[page].b[bi];
+                                b->x = x; b->y = y;
+                                b->w = cx > 0 ? cx : 400;
+                                b->h = cy > 0 ? cy : 80;
+                                b->pt = pt > 0 ? pt : 18;
+                                b->bold = bold;
+                                b->align = align;
+                                wchar_t wbuf[2048];
+                                U8ToW(text, wbuf, 1024);
+                                QSlSetText(d, page, bi, wbuf);
+                            }
+                        }
+                        sp = spe + 7;
+                    }
+
+                    /* 图片框 */
+                    const char *pc = sx;
+                    while ((pc = strstr(pc, "<p:pic>")) != NULL)
+                    {
+                        const char *pce = strstr(pc, "</p:pic>");
+                        if (!pce) break;
+
+                        int x = 0, y = 0, cx = 0, cy = 0;
+                        const char *xfrm = strstr(pc, "<a:xfrm");
+                        if (xfrm && xfrm < pce)
+                        {
+                            int v = 0;
+                            if (AttrI(xfrm, "<a:off x=", &v)) x = EMU2PX(v);
+                            if (AttrI(xfrm, "y=", &v)) y = EMU2PX(v);
+                            if (AttrI(xfrm, "<a:ext cx=", &v)) cx = EMU2PX(v);
+                            if (AttrI(xfrm, "cy=", &v)) cy = EMU2PX(v);
+                        }
+                        char rid[64];
+                        const char *blip = strstr(pc, "<a:blip");
+                        if (blip && blip < pce) AttrS(blip, "r:embed=", rid, sizeof(rid));
+                        else rid[0] = 0;
+
+                        if (rid[0] && srels)
+                        {
+                            char tgt[256];
+                            RelTarget(srels, rid, tgt, sizeof(tgt));
+                            if (tgt[0])
+                            {
+                                char mfull[512];
+                                if (tgt[0] == '/') snprintf(mfull, sizeof(mfull), "%s", tgt + 1);
+                                else snprintf(mfull, sizeof(mfull), "ppt/%s", tgt);
+                                int mn = 0;
+                                unsigned char *mb = OOZipGet(&z, mfull, &mn);
+                                if (mb && pg->nb < QSL_MAXBOX)
+                                {
+                                    QSlAddImageBox(d, page, mb, mn,
+                                                   x, y,
+                                                   cx > 0 ? cx : 320,
+                                                   cy > 0 ? cy : 180);
+                                }
+                                free(mb);
+                            }
+                        }
+                        pc = pce + 8;
+                    }
+
+                    page++;
+                }
+            }
+            p += 9;
+        }
+    }
+
+    /* 一页都没有：留一页空的 */
+    if (page == 0) { /* ClearDeck 已给一页 */ }
+
+    d->cur = 0;
+    d->cb = 0;
+    d->care = 0;
+    d->dirty = 0;
+    OOZipFree(&z);
+    return 1;
+}
+
+/* ---------------- 写 ---------------- */
+
+static const char *RELS_ROOT_P =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/>"
+    "</Relationships>";
+
+static const char *THEME1 =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Quiddre\">"
+    "<a:themeElements>"
+    "<a:clrScheme name=\"Quiddre\">"
+    "<a:dk1><a:srgbClr val=\"000000\"/></a:dk1>"
+    "<a:lt1><a:srgbClr val=\"FFFFFF\"/></a:lt1>"
+    "<a:dk2><a:srgbClr val=\"1B222C\"/></a:dk2>"
+    "<a:lt2><a:srgbClr val=\"F4F1EA\"/></a:lt2>"
+    "<a:accent1><a:srgbClr val=\"1E3A6B\"/></a:accent1>"
+    "<a:accent2><a:srgbClr val=\"C0504D\"/></a:accent2>"
+    "<a:accent3><a:srgbClr val=\"9BBB59\"/></a:accent3>"
+    "<a:accent4><a:srgbClr val=\"8064A2\"/></a:accent4>"
+    "<a:accent5><a:srgbClr val=\"4BACC6\"/></a:accent5>"
+    "<a:accent6><a:srgbClr val=\"F79646\"/></a:accent6>"
+    "<a:hlink><a:srgbClr val=\"0000FF\"/></a:hlink>"
+    "<a:folHlink><a:srgbClr val=\"800080\"/></a:folHlink>"
+    "</a:clrScheme>"
+    "<a:fontScheme name=\"Quiddre\">"
+    "<a:majorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"黑体\"/><a:cs typeface=\"\"/></a:majorFont>"
+    "<a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"宋体\"/><a:cs typeface=\"\"/></a:minorFont>"
+    "</a:fontScheme>"
+    "<a:fmtScheme name=\"Quiddre\">"
+    "<a:fillStyleLst>"
+    "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    "</a:fillStyleLst>"
+    "<a:lnStyleLst>"
+    "<a:ln w=\"6350\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/></a:ln>"
+    "<a:ln w=\"12700\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/></a:ln>"
+    "<a:ln w=\"19050\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/></a:ln>"
+    "</a:lnStyleLst>"
+    "<a:effectStyleLst>"
+    "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    "</a:effectStyleLst>"
+    "<a:bgFillStyleLst>"
+    "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    "</a:bgFillStyleLst>"
+    "</a:fmtScheme>"
+    "</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>";
+
+static const char *MASTER1 =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
+    " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+    " xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
+    "<p:cSld><p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg>"
+    "<p:spTree>"
+    "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
+    "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+    "</p:spTree></p:cSld>"
+    "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\""
+    " accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>"
+    "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>"
+    "</p:sldMaster>";
+
+static const char *MASTER1_RELS =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>"
+    "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/>"
+    "</Relationships>";
+
+static const char *LAYOUT1 =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<p:sldLayout xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
+    " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+    " xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" type=\"blank\" preserve=\"1\">"
+    "<p:cSld name=\"空白\"><p:spTree>"
+    "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
+    "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+    "</p:spTree></p:cSld>"
+    "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>";
+
+static const char *LAYOUT1_RELS =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/>"
+    "</Relationships>";
+
+static void BuildSlide(const QSl *d, int page, SX *x, int *mediaCount, SX *slideRels, int *ridNext)
+{
+    const QSlPage *pg = &d->p[page];
+    SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
+    SXs(x, "<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
+            " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+            " xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
+            "<p:cSld><p:spTree>"
+            "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
+            "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>");
+
+    int id = 2;
+    for (int i = 0; i < pg->nb; i++)
+    {
+        const QSlBox *b = &pg->b[i];
+        if (b->kind == 1 && b->imgLen > 0)
+        {
+            int kind = OOImgExt(b->img, b->imgLen);
+            const char *suf = OOImgSuffix(kind);
+            (*mediaCount)++;
+            char fname[64], tgt[64];
+            snprintf(fname, sizeof(fname), "ppt/media/image%d.%s", *mediaCount, suf);
+            snprintf(tgt, sizeof(tgt), "media/image%d.%s", *mediaCount, suf);
+            int rid = (*ridNext)++;
+            SXf(slideRels,
+                "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"%s\"/>",
+                rid, tgt);
+
+            SXf(x, "<p:pic><p:nvPicPr><p:cNvPr id=\"%d\" name=\"图片 %d\"/><p:cNvPicPr>"
+                   "<a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>"
+                   "<p:blipFill><a:blip r:embed=\"rId%d\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>"
+                   "<p:spPr><a:xfrm><a:off x=\"%d\" y=\"%d\"/><a:ext cx=\"%d\" cy=\"%d\"/></a:xfrm>"
+                   "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>",
+                id++, *mediaCount, rid,
+                PX2EMU(b->x), PX2EMU(b->y), PX2EMU(b->w), PX2EMU(b->h));
+            continue;
+        }
+
+        int pt100 = (b->pt > 0 ? b->pt : 18) * 100;
+        SXf(x, "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"文本框 %d\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
+               "<p:spPr><a:xfrm><a:off x=\"%d\" y=\"%d\"/><a:ext cx=\"%d\" cy=\"%d\"/></a:xfrm>"
+               "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>"
+               "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"45720\" tIns=\"27432\" rIns=\"45720\" bIns=\"27432\"><a:normAutofit/></a:bodyPr><a:lstStyle/>",
+            id++, i + 1,
+            PX2EMU(b->x), PX2EMU(b->y), PX2EMU(b->w), PX2EMU(b->h));
+
+        /* 按 \n 分段 */
+        const wchar_t *t = b->t ? b->t : L"";
+        const wchar_t *seg = t;
+        for (;;)
+        {
+            const wchar_t *nl = wcschr(seg, L'\n');
+            int len = nl ? (int)(nl - seg) : (int)wcslen(seg);
+            SXs(x, "<a:p>");
+            SXf(x, "<a:pPr algn=\"%s\"/>",
+                b->align == 1 ? "ctr" : (b->align == 2 ? "r" : "l"));
+            if (len > 0)
+            {
+                SXf(x, "<a:r><a:rPr lang=\"zh-CN\" altLang=\"en-US\" sz=\"%d\"%s dirty=\"0\"/>",
+                    pt100, b->bold ? " b=\"1\"" : "");
+                SXs(x, "<a:t>");
+                SXwEscX(x, seg, len);
+                SXs(x, "</a:t></a:r>");
+            }
+            SXf(x, "<a:endParaRPr lang=\"zh-CN\" altLang=\"en-US\" sz=\"%d\"%s dirty=\"0\"/>",
+                pt100, b->bold ? " b=\"1\"" : "");
+            SXs(x, "</a:p>");
+            if (!nl) break;
+            seg = nl + 1;
+        }
+        SXs(x, "</p:txBody></p:sp>");
+    }
+
+    SXs(x, "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>");
+}
+
+/* 图片字节表：BuildSlide 里按顺序登记，最后统一写 media */
+typedef struct { char name[64]; const unsigned char *data; int len; } PMedia;
+
+/* 因为 BuildSlide 里只写 rel 关系，图片字节在这里按同样顺序再走一遍塞进 zip */
+static void PutMedia(const QSl *d, OOZip *z)
+{
+    int n = 0;
+    for (int p = 0; p < d->np; p++)
+        for (int i = 0; i < d->p[p].nb; i++)
+        {
+            const QSlBox *b = &d->p[p].b[i];
+            if (!(b->kind == 1 && b->imgLen > 0)) continue;
+            int kind = OOImgExt(b->img, b->imgLen);
+            char fname[64];
+            snprintf(fname, sizeof(fname), "ppt/media/image%d.%s", ++n, OOImgSuffix(kind));
+            OOZipSet(z, fname, b->img, b->imgLen);
+        }
+}
+
+int OOPptxExport(const QSl *d, const char *path, const OOZip *base)
+{
+    OOZip z;
+    int baseN = 0;
+    memset(&z, 0, sizeof(z));
+    if (base && base->ok)
+    {
+        z.e = (OOEnt *)calloc((size_t)(base->n + 64), sizeof(OOEnt));
+        if (!z.e) return 0;
+        memcpy(z.e, base->e, sizeof(OOEnt) * (size_t)base->n);
+        z.n = base->n;
+        z.cap = base->n + 64;
+        z.ok = 1;
+        z.own = 0;
+        baseN = base->n;
+    }
+
+    /* 旧 slides 与 media 不带 */
+    for (int i = 0; i < z.n; i++)
+    {
+        if (!z.e[i].name) continue;
+        if (strncmp(z.e[i].name, "ppt/slides/slide", 16) == 0) z.e[i].keep = 0;
+        if (strncmp(z.e[i].name, "ppt/media/", 10) == 0) z.e[i].keep = 0;
+    }
+
+    SX pres, presRels;
+    SXInit(&pres);
+    SXInit(&presRels);
+    SXs(&pres, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+               "<p:presentation xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
+               " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+               " xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" saveSubsetFonts=\"1\">");
+    if (OOZipFind(&z, "ppt/slideMasters/slideMaster1.xml") < 0)
+    {
+        SXs(&pres, "<p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>");
+        SXf(&presRels, "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>");
+        SXf(&presRels, "<Relationship Id=\"rId900\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"theme/theme1.xml\"/>");
+        OOZipSet(&z, "ppt/slideMasters/slideMaster1.xml", MASTER1, (int)strlen(MASTER1));
+        OOZipSet(&z, "ppt/slideMasters/_rels/slideMaster1.xml.rels", MASTER1_RELS, (int)strlen(MASTER1_RELS));
+        OOZipSet(&z, "ppt/slideLayouts/slideLayout1.xml", LAYOUT1, (int)strlen(LAYOUT1));
+        OOZipSet(&z, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", LAYOUT1_RELS, (int)strlen(LAYOUT1_RELS));
+        OOZipSet(&z, "ppt/theme/theme1.xml", THEME1, (int)strlen(THEME1));
+    }
+
+    SXs(&pres, "<p:sldIdLst>");
+    int mediaCount = 0;
+    for (int page = 0; page < d->np; page++)
+    {
+        SX slide, srels;
+        SXInit(&slide);
+        SXInit(&srels);
+        SXs(&srels, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>");
+        int ridNext = 100;
+        BuildSlide(d, page, &slide, &mediaCount, &srels, &ridNext);
+        SXs(&srels, "</Relationships>");
+
+        char nm[64], rnm[80];
+        snprintf(nm, sizeof(nm), "ppt/slides/slide%d.xml", page + 1);
+        snprintf(rnm, sizeof(rnm), "ppt/slides/_rels/slide%d.xml.rels", page + 1);
+        OOZipSet(&z, nm, slide.p, slide.n);
+        OOZipSet(&z, rnm, srels.p, srels.n);
+        SXFree(&slide);
+        SXFree(&srels);
+
+        SXf(&pres, "<p:sldId id=\"%d\" r:id=\"rId%d\"/>", 256 + page, 100 + page);
+        SXf(&presRels, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide%d.xml\"/>",
+            100 + page, page + 1);
+    }
+    SXs(&pres, "</p:sldIdLst>");
+    SXf(&pres, "<p:sldSz cx=\"%d\" cy=\"%d\"/>", PX2EMU(d->w > 0 ? d->w : 960), PX2EMU(d->h > 0 ? d->h : 540));
+    SXs(&pres, "<p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>");
+
+    OOZipSet(&z, "ppt/presentation.xml", pres.p, pres.n);
+    SXFree(&pres);
+
+    SX pr;
+    SXInit(&pr);
+    SXs(&pr, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+    SXs(&pr, presRels.p ? presRels.p : "");
+    SXs(&pr, "</Relationships>");
+    OOZipSet(&z, "ppt/_rels/presentation.xml.rels", pr.p, pr.n);
+    SXFree(&pr);
+    SXFree(&presRels);
+
+    PutMedia(d, &z);
+
+    if (OOZipFind(&z, "[Content_Types].xml") < 0)
+    {
+        SX ct;
+        SXInit(&ct);
+        SXs(&ct, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+                 "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                 "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+                 "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+                 "<Default Extension=\"png\" ContentType=\"image/png\"/>"
+                 "<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>"
+                 "<Default Extension=\"gif\" ContentType=\"image/gif\"/>"
+                 "<Default Extension=\"bmp\" ContentType=\"image/bmp\"/>"
+                 "<Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>"
+                 "<Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/>"
+                 "<Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/>"
+                 "<Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>");
+        for (int i = 0; i < d->np; i++)
+            SXf(&ct, "<Override PartName=\"/ppt/slides/slide%d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>", i + 1);
+        SXs(&ct, "</Types>");
+        OOZipSet(&z, "[Content_Types].xml", ct.p, ct.n);
+        SXFree(&ct);
+    }
+    if (OOZipFind(&z, "_rels/.rels") < 0)
+        OOZipSet(&z, "_rels/.rels", RELS_ROOT_P, (int)strlen(RELS_ROOT_P));
+
+    int ok = OOZipWrite(&z, path);
+    for (int i = baseN; i < z.n; i++) { free(z.e[i].name); free(z.e[i].data); }
+    free(z.e);
+    return ok;
+}

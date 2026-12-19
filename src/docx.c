@@ -15,6 +15,7 @@
 #include <windows.h>
 
 #include "qdoc.h"
+#include "oozip.h"
 
 /* ---------------- 内存缓冲 ---------------- */
 
@@ -249,10 +250,19 @@ static unsigned Rd32(const unsigned char *p)
 static unsigned Rd16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
 
 /* 从 zip 里取一个文件，成功返回解压后的数据（malloc）与长度 */
+static OOZip *g_dxc = NULL;   /* 当前打开的包（新 zip 库），ZipGet 优先走它 */
+
 static unsigned char *ZipGet(const unsigned char *zip, int zn, const char *want, int *outLen)
 {
     *outLen = 0;
-    if (zn < 22) return NULL;
+    if (g_dxc)
+    {
+        unsigned char *q = OOZipGet(g_dxc, want, outLen);
+        if (q && *outLen > 0) return q;
+        free(q);
+        *outLen = 0;
+    }
+    if (!zip || zn < 22) return NULL;
 
     /* 找中央目录结束记录（可能带注释，从尾部往前找） */
     int eocd = -1;
@@ -413,7 +423,123 @@ typedef struct {
     int skipCell;     /* gridSpan 后要跳过的格数 */
     int rowExtra;     /* 本行被合并吃掉的列数 */
     int firstPara;    /* 文档第一个段落不拆，直接用已有的空段 */
+    unsigned char *zip;   /* 整个 zip 内容，取 media 用 */
+    int zsz;
+    int extW, extH;   /* 最近一个 <wp:extent> 的像素尺寸 */
 } Ctx;
+
+/* ---------- rels：r:id -> 包内部件路径 ---------- */
+typedef struct { char id[16]; char target[300]; } Rel;
+
+static Rel g_rel[128];
+static int g_nrel = 0;
+static unsigned char *g_docxZip = NULL;
+static int g_docxZipN = 0;
+
+static void ReadRels(unsigned char *zip, int zsz)
+{
+    g_nrel = 0;
+    int rn = 0;
+    unsigned char *x = ZipGet(zip, zsz, "word/_rels/document.xml.rels", &rn);
+    if (!x || rn <= 0) { free(x); return; }
+    const char *s = (const char *)x;
+    int i = 0;
+    while (i < rn - 12 && g_nrel < 128)
+    {
+        const char *p = NULL;
+        for (int k = i; k + 15 < rn; k++)
+            if (!memcmp(s + k, "<Relationship ", 14)) { p = s + k; break; }
+        if (!p) break;
+        const char *e = (const char *)memchr(p, '>', (size_t)(rn - (int)(p - s)));
+        if (!e) break;
+        int bl = (int)(e - p) + 1;
+        char body[600];
+        if (bl > (int)sizeof(body) - 1) bl = (int)sizeof(body) - 1;
+        memcpy(body, p, (size_t)bl);
+        body[bl] = 0;
+        char id[32] = "", tg[300] = "";
+        if (XmAttr(body, bl, "Id", id, sizeof(id)) && XmAttr(body, bl, "Target", tg, sizeof(tg)))
+        {
+            strncpy(g_rel[g_nrel].id, id, sizeof(g_rel[g_nrel].id) - 1);
+            strncpy(g_rel[g_nrel].target, tg, sizeof(g_rel[g_nrel].target) - 1);
+            g_nrel++;
+        }
+        i = (int)(e - s) + 1;
+    }
+    free(x);
+}
+
+/* 图片 run：独占一段（前面的文字还没结束就先断段），字节与尺寸都从包里取 */
+static void AppendImageRel(Ctx *c, const char *rid)
+{
+    QDoc *d = c->d;
+    if (c->tbl >= 0) return;                    /* 表格格内图片暂不进模型 */
+    const char *tg = NULL;
+    for (int i = 0; i < g_nrel; i++)
+        if (!strcmp(g_rel[i].id, rid)) { tg = g_rel[i].target; break; }
+    if (!tg || !*tg) return;
+
+    char full[400];
+    if (tg[0] == '/') snprintf(full, sizeof(full), "%s", tg + 1);
+    else snprintf(full, sizeof(full), "word/%s", tg);
+
+    int in = 0;
+    unsigned char *img = ZipGet(c->zip, c->zsz, full, &in);
+    if (!img || in <= 0) { free(img); return; }
+
+    int w = c->extW > 0 ? c->extW : 200;
+    int h = c->extH > 0 ? c->extH : 150;
+
+    if (d->paras[d->npar - 1].len > 0) { d->pos = d->anchor = QDocTotal(d); QDocSplitPara(d); }
+    QPara *qp = &d->paras[d->npar - 1];
+    if (qp->nrun == qp->caprun)
+    {
+        int nc = qp->caprun ? qp->caprun * 2 : 4;
+        QRun *nr = (QRun *)realloc(qp->runs, sizeof(QRun) * (size_t)nc);
+        if (!nr) { free(img); return; }
+        qp->runs = nr;
+        qp->caprun = nc;
+    }
+    QRun *r = &qp->runs[qp->nrun++];
+    memset(r, 0, sizeof(*r));
+    r->kind = 1;
+    r->img = img;
+    r->imglen = in;
+    r->imgW = w;
+    r->imgH = h;
+    r->size = c->size > 0 ? c->size : 12;
+    qp->len += 1;                                /* 图片在段落里占一个位 */
+}
+
+/* 页眉 / 页脚：只取纯文本，压进 d->header / d->footer */
+static void ReadHeaderFooter(QDoc *d, unsigned char *zip, int zsz, const char *name, wchar_t *out, int cap)
+{
+    int n = 0;
+    unsigned char *x = ZipGet(zip, zsz, name, &n);
+    if (!x || n <= 0) { free(x); return; }
+    const char *s = (const char *)x;
+    int o = 0;
+    for (int i = 0; i + 3 < n; i++)
+    {
+        if (!memcmp(s + i, "<w:t", 4) && (s[i + 4] == '>' || s[i + 4] == ' '))
+        {
+            i += 4;
+            while (i < n && s[i] != '>') i++;
+            i++;
+            int ts = i;
+            while (i < n && memcmp(s + i, "</w:t", 5) != 0) i++;
+            int wn = 0;
+            wchar_t *w = Utf8ToW(s + ts, i - ts, &wn);
+            if (w)
+            {
+                for (int k = 0; k < wn && o < cap - 1; k++) out[o++] = w[k];
+                free(w);
+            }
+        }
+    }
+    out[o] = 0;
+    free(x);
+}
 
 /* 段落里第 cell 格的内容末尾（偏移） */
 static int CellEnd(QDoc *d, int par, int cell)
@@ -602,6 +728,10 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
     c.tbl = -1;
     c.size = 12;
     c.firstPara = 1;
+    c.zip = g_docxZip;
+    c.zsz = g_docxZipN;
+    c.extW = 0;
+    c.extH = 0;
 
     QDocClear(d);
     d->paras[0].align = 0;
@@ -684,6 +814,19 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
                 if (inTable) AppendText(&c, " ", 1);
                 else NewPara(&c);
             }
+            else if (!strcmp(name, "wp:extent"))
+            {
+                char body[256], v[32];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "cx", v, sizeof(v))) c.extW = atoi(v) / 9525;
+                if (XmAttr(body, bl, "cy", v, sizeof(v))) c.extH = atoi(v) / 9525;
+            }
+            else if (!strcmp(name, "a:blip"))
+            {
+                char body[512], v[40];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "r:embed", v, sizeof(v))) AppendImageRel(&c, v);
+            }
             else if (!strcmp(name, "w:t"))
             {
                 int ts = x.i, te = ts;
@@ -719,6 +862,7 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
                 inTable = 0;
                 if (c.tbl >= 0 && c.tbl < d->ntbl) d->tbls[c.tbl].rows = c.rows;
                 ParaAfterTable(&c);
+                c.tbl = -1;          /* 表格结束：后面的图片、正文不再是表格内容 */
             }
             else if (!strcmp(name, "w:tr") && c.tbl >= 0) FlushRow(&c);
             else if (!strcmp(name, "w:r")) { c.bold = 0; c.under = 0; }
@@ -749,12 +893,28 @@ int QDocxLoad(QDoc *d, const wchar_t *path)
     CloseHandle(h);
     if (!ok || got != sz) { free(zip); return 0; }
 
-    int xn = 0;
-    unsigned char *xml = ZipGet(zip, (int)sz, "word/document.xml", &xn);
-    free(zip);
-    if (!xml || xn <= 0) { free(xml); return 0; }
+    OOZip oz;
+    memset(&oz, 0, sizeof(oz));
+    if (OOZipReadMem(&oz, zip, (int)sz)) g_dxc = &oz;
 
+    int xn = 0;
+    ReadRels(zip, (int)sz);
+    unsigned char *xml = ZipGet(zip, (int)sz, "word/document.xml", &xn);
+    if (!xml || xn <= 0) { free(xml); free(zip); return 0; }
+
+    g_docxZip = zip;          /* 图片字节要靠整包取，解析期间先挂着 */
+    g_docxZipN = (int)sz;
     ParseDocXml(d, (const char *)xml, xn);
     free(xml);
+
+    d->header[0] = 0;
+    d->footer[0] = 0;
+    ReadHeaderFooter(d, zip, (int)sz, "word/header1.xml", d->header, 256);
+    ReadHeaderFooter(d, zip, (int)sz, "word/footer1.xml", d->footer, 256);
+
+    g_docxZip = NULL;
+    g_dxc = NULL;
+    OOZipFree(&oz);
+    free(zip);
     return 1;
 }
