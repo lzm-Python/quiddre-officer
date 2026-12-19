@@ -10,7 +10,7 @@ CFLAGS  += -DUNICODE -D_UNICODE -Isrc/platform/linux/shim -Isrc/platform/linux -
 LDFLAGS += $(shell pkg-config --libs $(PKGS)) -lm -lpthread -ljpeg
 
 OUT     := build/linux
-OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o
+OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o
 GUI_OBJ := $(OUT)/main_linux.o
 
 all: green render
@@ -22,6 +22,9 @@ $(OUT)/qdoc.o: src/qdoc.c src/qdoc.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/docx.o: src/docx.c src/qdoc.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/qref.o: src/qref.c src/qref.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/layout.o: src/layout.c src/layout.h src/qdoc.h | $(OUT)

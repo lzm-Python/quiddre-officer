@@ -4,7 +4,7 @@ project(QuiddreOfficer C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-set(SOURCES src/main.c src/qdoc.c src/layout.c src/docx.c)
+set(SOURCES src/main.c src/qdoc.c src/qref.c src/layout.c src/docx.c)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/build/icon.ico)
     list(APPEND SOURCES src/app.rc)
 endif()

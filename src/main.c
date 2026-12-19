@@ -22,9 +22,10 @@
 
 #include "qdoc.h"
 #include "layout.h"
+#include "qref.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.1"
+#define APP_VER    L"0.9.2"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -120,6 +121,14 @@ enum {
 #define ID_PAGE_SETUP 1062
 #define ID_SIZE_UP  1063
 #define ID_SIZE_DN  1064
+#define ID_SH_ADDR  1065
+#define ID_SH_ADDC  1066
+#define ID_SH_DELR  1067
+#define ID_SH_DELC  1068
+#define ID_SH_CLR   1069
+#define ID_SH_BACK  1070
+#define ID_SH_TXT   1071
+#define ID_SH_NEW   1072
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -180,7 +189,14 @@ static int         g_thumbCount = 0;
 /* 右栏状态 */
 static int  g_rbTab = 0;                  /* 0 段落 1 字符 2 页面 */
 static int  g_hoverRb = -1;               /* 右栏里鼠标停靠项的 id */
-static int  g_pageTab = 0;                /* 文档 / Qref 切换（Qref 尚未实现） */
+static int  g_pageTab = 0;                /* 0 文档 1 Qref 表格 */
+
+/* Qref 表格状态 */
+static QRef    g_sheet;
+static wchar_t g_sheetFile[MAX_PATH] = L"";
+static int     g_sheetScroll  = 0;        /* 纵向滚动 px */
+static int     g_sheetScrollX = 0;        /* 横向滚动 px */
+static int     g_sheetInited  = 0;
 static HFONT g_fontRib = NULL;
 static HFONT g_fontTiny = NULL;
 static HFONT g_fontDoc = NULL;
@@ -1079,136 +1095,188 @@ static int g_mrgIdx = 0;     /* 0 常规 1 窄 2 宽 */
 static const int MRG_VAL[3][4] = { {96,96,96,96}, {48,48,48,48}, {72,80,72,80} };
 static const wchar_t *MRG_NAME[3] = { L"常规 96 · 96", L"窄 48 · 48", L"宽 72 · 80" };
 
+static BOOL TabEnabled(int i)
+{
+    if (g_pageTab == 1) return (i == TAB_FILE || i == TAB_TBL || i == TAB_VIEW);
+    return TRUE;
+}
+
 static void LayoutRibbon(void)
 {
     int x, s;
     int yb = TITLE_H + TABS_H + 8;      /* 内容顶 */
     int yf = yb + 32;                    /* 字段下面那排 */
+    int sh = (g_pageTab == 1);
 
     g_itemCount = 0;
     g_groupCount = 0;
 
     /* ---------------- 文件 ---------------- */
     x = 12; s = x;
-    RibBig(TAB_FILE, &x, yb, IC_NEW,  L"新建", ID_NEW);
-    RibBig(TAB_FILE, &x, yb, IC_OPEN, L"打开", ID_OPEN);
-    RibBig(TAB_FILE, &x, yb, IC_SAVE, L"保存", ID_SAVE);
-    RibGroup(TAB_FILE, s, x - 6, L"文件");
+    if (!sh)
+    {
+        RibBig(TAB_FILE, &x, yb, IC_NEW,  L"新建", ID_NEW);
+        RibBig(TAB_FILE, &x, yb, IC_OPEN, L"打开", ID_OPEN);
+        RibBig(TAB_FILE, &x, yb, IC_SAVE, L"保存", ID_SAVE);
+        RibGroup(TAB_FILE, s, x - 6, L"文件");
 
-    x += 8; s = x;
-    RibStack(TAB_FILE, x, yb, 150, 3, (const MDef[]){
-        { IC_IMPORT, L"导入 DOCX（只读）", ID_DOCX },
-        { IC_DOC,    L"另存 DOCX / DOC · 1.0", ID_SAVEDOC },
-        { IC_SAVE,   L"导出 QROF", ID_EXP_QROF } });
-    x += 156;
-    RibStack(TAB_FILE, x, yb, 96, 2, (const MDef[]){
-        { IC_EXPORT, L"导出 RTF", ID_EXP_RTF },
-        { IC_EXPORT, L"导出 TXT", ID_TXT } });
-    x += 102;
-    RibGroup(TAB_FILE, s, x - 6, L"格式");
+        x += 8; s = x;
+        RibStack(TAB_FILE, x, yb, 150, 3, (const MDef[]){
+            { IC_IMPORT, L"导入 DOCX（只读）", ID_DOCX },
+            { IC_DOC,    L"另存 DOCX / DOC · 1.0", ID_SAVEDOC },
+            { IC_SAVE,   L"导出 QROF", ID_EXP_QROF } });
+        x += 156;
+        RibStack(TAB_FILE, x, yb, 96, 2, (const MDef[]){
+            { IC_EXPORT, L"导出 RTF", ID_EXP_RTF },
+            { IC_EXPORT, L"导出 TXT", ID_TXT } });
+        x += 102;
+        RibGroup(TAB_FILE, s, x - 6, L"格式");
 
-    x += 8; s = x;
-    RibBig(TAB_FILE, &x, yb, IC_PDF,   L"导出 PDF", ID_PDF);
-    RibBig(TAB_FILE, &x, yb, IC_PRINT, L"打印",     ID_PRINT);
-    RibGroup(TAB_FILE, s, x - 6, L"输出");
+        x += 8; s = x;
+        RibBig(TAB_FILE, &x, yb, IC_PDF,   L"导出 PDF", ID_PDF);
+        RibBig(TAB_FILE, &x, yb, IC_PRINT, L"打印",     ID_PRINT);
+        RibGroup(TAB_FILE, s, x - 6, L"输出");
+    }
+    else
+    {
+        RibBig(TAB_FILE, &x, yb, IC_NEW,  L"新建表格", ID_SH_NEW);
+        RibBig(TAB_FILE, &x, yb, IC_OPEN, L"打开",     ID_OPEN);
+        RibBig(TAB_FILE, &x, yb, IC_SAVE, L"保存",     ID_SAVE);
+        RibGroup(TAB_FILE, s, x - 6, L"Qref 文件");
 
-    /* ---------------- 开始 ---------------- */
-    x = 12; s = x;
-    RibField(TAB_HOME, x, yb, 84, L"小四 12pt", ID_SIZE);
-    RibStack(TAB_HOME, x, yf, 84, 2, (const MDef[]){
-        { IC_BOLD,  L"加粗", ID_BOLD },
-        { IC_UNDER, L"下划线", ID_UNDER } });
-    x += 90;
-    RibGroup(TAB_HOME, s, x - 6, L"字体");
+        x += 8; s = x;
+        RibStack(TAB_FILE, x, yb, 128, 2, (const MDef[]){
+            { IC_EXPORT, L"导出 TSV / TXT", ID_SH_TXT },
+            { IC_QREF,   L"回文档",          ID_SH_BACK } });
+        x += 134;
+        RibGroup(TAB_FILE, s, x - 6, L"输出");
+    }
 
-    x += 8; s = x;
-    RibBig(TAB_HOME, &x, yb, IC_AL, L"左对齐", ID_LEFT);
-    RibBig(TAB_HOME, &x, yb, IC_AC, L"居中",   ID_CENTER);
-    RibBig(TAB_HOME, &x, yb, IC_AR, L"右对齐", ID_RIGHT);
-    RibGroup(TAB_HOME, s, x - 6, L"段落对齐");
+    if (!sh)
+    {
+        /* ---------------- 开始 ---------------- */
+        x = 12; s = x;
+        RibField(TAB_HOME, x, yb, 84, L"小四 12pt", ID_SIZE);
+        RibStack(TAB_HOME, x, yf, 84, 2, (const MDef[]){
+            { IC_BOLD,  L"加粗", ID_BOLD },
+            { IC_UNDER, L"下划线", ID_UNDER } });
+        x += 90;
+        RibGroup(TAB_HOME, s, x - 6, L"字体");
 
-    x += 8; s = x;
-    RibStack(TAB_HOME, x, yb, 90, 2, (const MDef[]){
-        { IC_LIST, L"项目符号", ID_LIST },
-        { IC_NUM,  L"编号",     ID_NUM } });
-    x += 96;
-    RibStack(TAB_HOME, x, yb, 96, 3, (const MDef[]){
-        { IC_SPACE,  L"段距", ID_SPACE },
-        { IC_LINE,   L"行距", ID_LINE },
-        { IC_INDENT, L"首行缩进", ID_INDENT } });
-    x += 102;
-    RibGroup(TAB_HOME, s, x - 6, L"列表与间距");
+        x += 8; s = x;
+        RibBig(TAB_HOME, &x, yb, IC_AL, L"左对齐", ID_LEFT);
+        RibBig(TAB_HOME, &x, yb, IC_AC, L"居中",   ID_CENTER);
+        RibBig(TAB_HOME, &x, yb, IC_AR, L"右对齐", ID_RIGHT);
+        RibGroup(TAB_HOME, s, x - 6, L"段落对齐");
 
-    x += 8; s = x;
-    RibBig(TAB_HOME, &x, yb, IC_UNDO, L"撤销",     ID_UNDO);
-    RibBig(TAB_HOME, &x, yb, IC_REDO, L"重做",     ID_REDO);
-    RibBig(TAB_HOME, &x, yb, IC_FIND, L"查找替换", ID_FIND);
-    RibGroup(TAB_HOME, s, x - 6, L"编辑");
+        x += 8; s = x;
+        RibStack(TAB_HOME, x, yb, 90, 2, (const MDef[]){
+            { IC_LIST, L"项目符号", ID_LIST },
+            { IC_NUM,  L"编号",     ID_NUM } });
+        x += 96;
+        RibStack(TAB_HOME, x, yb, 96, 3, (const MDef[]){
+            { IC_SPACE,  L"段距", ID_SPACE },
+            { IC_LINE,   L"行距", ID_LINE },
+            { IC_INDENT, L"首行缩进", ID_INDENT } });
+        x += 102;
+        RibGroup(TAB_HOME, s, x - 6, L"列表与间距");
 
-    x += 8; s = x;
-    RibStack(TAB_HOME, x, yb, 96, 3, (const MDef[]){
-        { IC_COPY,  L"复制", ID_COPY },
-        { IC_CUT,   L"剪切", ID_CUT },
-        { IC_PASTE, L"粘贴", ID_PASTE } });
-    x += 102;
-    RibGroup(TAB_HOME, s, x - 6, L"剪贴板");
+        x += 8; s = x;
+        RibBig(TAB_HOME, &x, yb, IC_UNDO, L"撤销",     ID_UNDO);
+        RibBig(TAB_HOME, &x, yb, IC_REDO, L"重做",     ID_REDO);
+        RibBig(TAB_HOME, &x, yb, IC_FIND, L"查找替换", ID_FIND);
+        RibGroup(TAB_HOME, s, x - 6, L"编辑");
 
-    /* ---------------- 插入 ---------------- */
-    x = 12; s = x;
-    RibBig(TAB_INS, &x, yb, IC_TABLE, L"表格", ID_TBL);
-    RibBig(TAB_INS, &x, yb, IC_IMAGE, L"图片", ID_IMG);
-    RibGroup(TAB_INS, s, x - 6, L"对象");
+        x += 8; s = x;
+        RibStack(TAB_HOME, x, yb, 96, 3, (const MDef[]){
+            { IC_COPY,  L"复制", ID_COPY },
+            { IC_CUT,   L"剪切", ID_CUT },
+            { IC_PASTE, L"粘贴", ID_PASTE } });
+        x += 102;
+        RibGroup(TAB_HOME, s, x - 6, L"剪贴板");
 
-    x += 8; s = x;
-    RibBig(TAB_INS, &x, yb, IC_HEADER, L"页眉", ID_HDR);
-    RibBig(TAB_INS, &x, yb, IC_FOOTER, L"页脚", ID_FTR);
-    RibGroup(TAB_INS, s, x - 6, L"页眉与页脚");
+        /* ---------------- 插入 ---------------- */
+        x = 12; s = x;
+        RibBig(TAB_INS, &x, yb, IC_TABLE, L"表格", ID_TBL);
+        RibBig(TAB_INS, &x, yb, IC_IMAGE, L"图片", ID_IMG);
+        RibGroup(TAB_INS, s, x - 6, L"对象");
+
+        x += 8; s = x;
+        RibBig(TAB_INS, &x, yb, IC_HEADER, L"页眉", ID_HDR);
+        RibBig(TAB_INS, &x, yb, IC_FOOTER, L"页脚", ID_FTR);
+        RibGroup(TAB_INS, s, x - 6, L"页眉与页脚");
+    }
 
     /* ---------------- 表格 ---------------- */
     x = 12; s = x;
-    RibBig(TAB_TBL, &x, yb, IC_MERGE_R, L"合并右", ID_MRGR);
-    RibBig(TAB_TBL, &x, yb, IC_MERGE_D, L"合并下", ID_MRGD);
-    RibBig(TAB_TBL, &x, yb, IC_BORDER,  L"边框",   ID_BORD);
-    RibBig(TAB_TBL, &x, yb, IC_HDR,     L"表头跨页", ID_TBHR);
-    RibGroup(TAB_TBL, s, x - 6, L"结构");
+    if (!sh)
+    {
+        RibBig(TAB_TBL, &x, yb, IC_MERGE_R, L"合并右", ID_MRGR);
+        RibBig(TAB_TBL, &x, yb, IC_MERGE_D, L"合并下", ID_MRGD);
+        RibBig(TAB_TBL, &x, yb, IC_BORDER,  L"边框",   ID_BORD);
+        RibBig(TAB_TBL, &x, yb, IC_HDR,     L"表头跨页", ID_TBHR);
+        RibGroup(TAB_TBL, s, x - 6, L"结构");
 
-    x += 8; s = x;
-    RibStack(TAB_TBL, x, yb, 96, 2, (const MDef[]){
-        { IC_BORDER, L"四边全开", ID_BORD_ON },
-        { IC_BORDER, L"四边全关", ID_BORD_OFF } });
-    x += 102;
-    RibGroup(TAB_TBL, s, x - 6, L"边框");
+        x += 8; s = x;
+        RibStack(TAB_TBL, x, yb, 96, 2, (const MDef[]){
+            { IC_BORDER, L"四边全开", ID_BORD_ON },
+            { IC_BORDER, L"四边全关", ID_BORD_OFF } });
+        x += 102;
+        RibGroup(TAB_TBL, s, x - 6, L"边框");
+    }
+    else
+    {
+        RibBig(TAB_TBL, &x, yb, IC_TABLE,   L"加一行", ID_SH_ADDR);
+        RibBig(TAB_TBL, &x, yb, IC_TABLE,   L"加一列", ID_SH_ADDC);
+        RibBig(TAB_TBL, &x, yb, IC_MERGE_D, L"删本行", ID_SH_DELR);
+        RibBig(TAB_TBL, &x, yb, IC_BORDER,  L"删本列", ID_SH_DELC);
+        RibGroup(TAB_TBL, s, x - 6, L"行列");
 
-    /* ---------------- 页面 ---------------- */
-    x = 12; s = x;
-    RibBig(TAB_PAGE, &x, yb, IC_PAGE, L"纸张与边距", ID_PAGE);
-    RibGroup(TAB_PAGE, s, x - 6, L"页面设置");
+        x += 8; s = x;
+        RibStack(TAB_TBL, x, yb, 108, 2, (const MDef[]){
+            { IC_NEW,    L"清空表格", ID_SH_CLR },
+            { IC_EXPORT, L"导出 TXT", ID_SH_TXT } });
+        x += 114;
+        RibGroup(TAB_TBL, s, x - 6, L"整表");
+    }
 
-    x += 8; s = x;
-    RibStack(TAB_PAGE, x, yb, 128, 2, (const MDef[]){
-        { IC_PAPER, L"A4 210 × 297",     ID_PAPER_A4 },
-        { IC_PAPER, L"Letter 216 × 279", ID_PAPER_LT } });
-    x += 134;
-    RibGroup(TAB_PAGE, s, x - 6, L"纸张");
+    if (!sh)
+    {
+        /* ---------------- 页面 ---------------- */
+        x = 12; s = x;
+        RibBig(TAB_PAGE, &x, yb, IC_PAGE, L"纸张与边距", ID_PAGE);
+        RibGroup(TAB_PAGE, s, x - 6, L"页面设置");
 
-    x += 8; s = x;
-    RibStack(TAB_PAGE, x, yb, 128, 3, (const MDef[]){
-        { IC_MARGIN, L"常规 96 · 96", ID_MRG_C },
-        { IC_MARGIN, L"窄 48 · 48",   ID_MRG_W },
-        { IC_MARGIN, L"宽 72 · 80",   ID_MRG_N } });
-    x += 134;
-    RibGroup(TAB_PAGE, s, x - 6, L"页边距");
+        x += 8; s = x;
+        RibStack(TAB_PAGE, x, yb, 128, 2, (const MDef[]){
+            { IC_PAPER, L"A4 210 × 297",     ID_PAPER_A4 },
+            { IC_PAPER, L"Letter 216 × 279", ID_PAPER_LT } });
+        x += 134;
+        RibGroup(TAB_PAGE, s, x - 6, L"纸张");
+
+        x += 8; s = x;
+        RibStack(TAB_PAGE, x, yb, 128, 3, (const MDef[]){
+            { IC_MARGIN, L"常规 96 · 96", ID_MRG_C },
+            { IC_MARGIN, L"窄 48 · 48",   ID_MRG_W },
+            { IC_MARGIN, L"宽 72 · 80",   ID_MRG_N } });
+        x += 134;
+        RibGroup(TAB_PAGE, s, x - 6, L"页边距");
+    }
 
     /* ---------------- 视图 ---------------- */
     x = 12; s = x;
-    RibBig(TAB_VIEW, &x, yb, IC_ZIN,  L"放大", ID_ZOOM_IN);
-    RibBig(TAB_VIEW, &x, yb, IC_ZOUT, L"缩小", ID_ZOOM_OUT);
-    RibBig(TAB_VIEW, &x, yb, IC_PAGE, L"100%", ID_ZOOM_100);
-    RibGroup(TAB_VIEW, s, x - 6, L"显示比例");
+    if (!sh)
+    {
+        RibBig(TAB_VIEW, &x, yb, IC_ZIN,  L"放大", ID_ZOOM_IN);
+        RibBig(TAB_VIEW, &x, yb, IC_ZOUT, L"缩小", ID_ZOOM_OUT);
+        RibBig(TAB_VIEW, &x, yb, IC_PAGE, L"100%", ID_ZOOM_100);
+        RibGroup(TAB_VIEW, s, x - 6, L"显示比例");
 
-    x += 8; s = x;
+        x += 8; s = x;
+    }
     RibBig(TAB_VIEW, &x, yb, IC_HELP, L"关于", ID_ABOUT);
     RibGroup(TAB_VIEW, s, x - 6, L"其他");
+
 
     /* 选项卡与窗口按钮 */
     int tx = 14;
@@ -1236,8 +1304,10 @@ static void PaintTitle(HDC dc, int width)
     DrawLabel(dc, g_fontTiny, C_WHITE, L"Q", 12, 8, 19, 19,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    /* 文件名 */
-    const wchar_t *name = g_file[0] ? g_file : L"未命名";
+    /* 文件名：文档用 g_file，Qref 用 g_sheetFile */
+    const wchar_t *name = (g_pageTab == 1)
+        ? (g_sheetFile[0] ? g_sheetFile : L"未命名.qref")
+        : (g_file[0] ? g_file : L"未命名");
     const wchar_t *base = name;
     for (const wchar_t *p = name; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
     wchar_t title[300];
@@ -1255,8 +1325,10 @@ static void PaintTitle(HDC dc, int width)
         nw = sz.cx;
     }
     int tx = 44 + nw;
-    DotFill(dc, tx + 2, TITLE_H / 2, 2, RGB(110, 158, 114));
-    DrawLabel(dc, g_fontTiny, C_INK3, L"已保存到本地", tx + 9, 0, 120, TITLE_H,
+    int sheetDirty = (g_pageTab == 1) ? g_sheet.dirty : 0;
+    DotFill(dc, tx + 2, TITLE_H / 2, 2, sheetDirty ? RGB(196, 146, 58) : RGB(110, 158, 114));
+    DrawLabel(dc, g_fontTiny, C_INK3, sheetDirty ? L"未保存" : L"已保存到本地",
+              tx + 9, 0, 120, TITLE_H,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     /* 文档 / Qref 切换 */
@@ -1310,8 +1382,9 @@ static void PaintTabs(HDC dc, int width)
 
     for (int i = 0; i < TAB_COUNT; i++)
     {
+        BOOL en = TabEnabled(i);
         BOOL on = (i == g_activeTab);
-        BOOL hot = (i == g_hoverTab) && !on;
+        BOOL hot = (i == g_hoverTab) && !on && en;
         RECT r = g_tabRects[i];
         r.bottom -= 1;
         if (on)
@@ -1325,7 +1398,7 @@ static void PaintTabs(HDC dc, int width)
         {
             FillBox(dc, r.left, r.top + 5, r.right - r.left, r.bottom - r.top - 6, RGB(239, 234, 221));
         }
-        DrawLabel(dc, g_fontRib, on ? C_BLUE : C_INK2, TAB_NAME[i],
+        DrawLabel(dc, g_fontRib, !en ? RGB(186, 182, 172) : (on ? C_BLUE : C_INK2), TAB_NAME[i],
                   r.left, r.top + 3, r.right - r.left, r.bottom - r.top - 2,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -1652,11 +1725,31 @@ static void PaintRightBar(HDC dc, int top, int bottom, int width)
 
 /* ---------- 状态栏 ---------- */
 
+static void ShColName(int c, wchar_t *out);
+
 static void PaintStatus(HDC dc, int width, int bottom)
 {
     int top = bottom - STATUS_H;
     FillBox(dc, 0, top, width, STATUS_H, RGB(248, 245, 238));
     FillBox(dc, 0, top, width, 1, C_LINE);
+
+    if (g_pageTab == 1)
+    {
+        wchar_t cell[8];
+        ShColName(g_sheet.cc, cell);
+        wchar_t left[200];
+        wsprintfW(left, L"Qref 表格    %d 行 × %d 列  ·  当前 %s%d  ·  %s",
+                  g_sheet.rows, g_sheet.cols, cell, g_sheet.cr + 1,
+                  g_sheet.dirty ? L"未保存" : L"已保存");
+        DrawLabel(dc, g_fontTiny, C_INK2, left, 14, top, 640, STATUS_H,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        DrawLabel(dc, g_fontTiny, C_INK3,
+                  L"Tab 下一格 · Enter 换行 · 方向键走格 · Ctrl+V 粘一片",
+                  width - 520, top, 500, STATUS_H,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
 
     int chars = QDocTextLen(&g_doc);
     wchar_t left[200];
@@ -1687,49 +1780,370 @@ static void PaintStatus(HDC dc, int width, int bottom)
 
 /* ---------- 主绘制 ---------- */
 
-static RECT g_qrefBtn;
+/* ---------- Qref 纯表格视图 ---------- */
 
-static void DrawQrefStub(HDC dc, RECT rc)
+#define SH_HDRW 46          /* 行号列宽 */
+#define SH_HDRH 24          /* 列标行高 */
+#define SH_PAD  12
+
+static int ShBodyL(void) { return SH_PAD + SH_HDRW; }
+static int ShBodyT(void) { return TOP_H + SH_PAD + SH_HDRH; }
+static int ShBodyR(int width) { return width - SH_PAD; }
+static int ShBodyB(int bottom) { return bottom - STATUS_H - SH_PAD; }
+
+static int ShExtraW(void)
 {
-    int cw = 520, ch = 268;
-    int cx = (rc.right - cw) / 2;
-    int cy = TOP_H + (rc.bottom - STATUS_H - TOP_H - ch) / 2;
-    if (cy < TOP_H + 20) cy = TOP_H + 20;
+    RECT rc;
+    if (!g_main || g_sheet.cols <= 0) return 0;
+    GetClientRect(g_main, &rc);
+    int vw = ShBodyR(rc.right) - ShBodyL();
+    int tot = 0;
+    for (int i = 0; i < g_sheet.cols && i < QREF_MAXCOL; i++) tot += g_sheet.cw[i];
+    if (tot >= vw) return 0;
+    return (vw - tot) / g_sheet.cols;      /* 列宽不够铺满就平均摊开，只影响显示 */
+}
 
-    FillBox(dc, 0, TOP_H, rc.right, rc.bottom - STATUS_H - TOP_H, RGB(238, 234, 224));
-    FillBox(dc, cx + 3, cy + 4, cw, ch, RGB(226, 220, 208));
-    FillBox(dc, cx, cy, cw, ch, C_WHITE);
-    FillBox(dc, cx, cy, cw, 3, C_BLUE);
+static int ShColW(int c)
+{
+    int base = (c >= 0 && c < QREF_MAXCOL) ? g_sheet.cw[c] : QREF_DEFCOLW;
+    return base + ShExtraW();
+}
 
-    RoundFill(dc, cx + 28, cy + 30, 30, 30, 8, C_BLUE, C_BLUE);
-    DrawLabel(dc, g_fontUI, C_WHITE, L"Q", cx + 28, cy + 30, 30, 30,
+static int ShColX(int c)
+{
+    int x = ShBodyL() - g_sheetScrollX;
+    for (int i = 0; i < c && i < QREF_MAXCOL; i++) x += ShColW(i);
+    return x;
+}
+
+static int ShRowY(int r) { return ShBodyT() - g_sheetScroll + r * QREF_ROWH; }
+
+static void ShColName(int c, wchar_t *out)
+{
+    if (c < 26) { out[0] = (wchar_t)(L'A' + c); out[1] = 0; }
+    else { out[0] = (wchar_t)(L'A' + c / 26 - 1); out[1] = (wchar_t)(L'A' + c % 26); out[2] = 0; }
+}
+
+static int ShTextW(HDC dc, const wchar_t *t, int n)
+{
+    SIZE sz;
+    if (n <= 0) return 0;
+    HGDIOBJ o = SelectObject(dc, g_fontDoc);
+    SetBkMode(dc, TRANSPARENT);
+    GetTextExtentPoint32W(dc, t, n, &sz);
+    SelectObject(dc, o);
+    return sz.cx;
+}
+
+/* 让当前格完整落在可视区里 */
+static void ShEnsureVisible(void)
+{
+    RECT rc;
+    if (!g_main) return;
+    GetClientRect(g_main, &rc);
+    int vw = ShBodyR(rc.right) - ShBodyL();
+    int vh = ShBodyB(rc.bottom) - ShBodyT();
+    if (vw < 40) vw = 40;
+    if (vh < 40) vh = 40;
+
+    int ux = 0;
+    for (int i = 0; i < g_sheet.cc && i < QREF_MAXCOL; i++) ux += ShColW(i);
+    int w = ShColW(g_sheet.cc);
+    if (ux - g_sheetScrollX < 0) g_sheetScrollX = ux;
+    else if (ux - g_sheetScrollX + w > vw) g_sheetScrollX = ux + w - vw;
+
+    int uy = g_sheet.cr * QREF_ROWH;
+    if (uy - g_sheetScroll < 0) g_sheetScroll = uy;
+    else if (uy - g_sheetScroll + QREF_ROWH > vh) g_sheetScroll = uy + QREF_ROWH - vh;
+
+    if (g_sheetScroll < 0) g_sheetScroll = 0;
+    if (g_sheetScrollX < 0) g_sheetScrollX = 0;
+}
+
+static void DrawSheet(HDC dc, int width, int bottom)
+{
+    int bl = ShBodyL(), bt = ShBodyT(), br = ShBodyR(width), bb = ShBodyB(bottom);
+
+    FillBox(dc, 0, TOP_H, width, bottom - STATUS_H - TOP_H, RGB(240, 237, 229));
+    if (br - bl < 20 || bb - bt < 20) return;
+
+    /* 表体 */
+    int saved = SaveDC(dc);
+    IntersectClipRect(dc, bl, bt, br, bb);
+    for (int r = 0; r < g_sheet.rows; r++)
+    {
+        int y = ShRowY(r);
+        if (y > bb) break;
+        if (y + QREF_ROWH < bt) continue;
+        for (int c = 0; c < g_sheet.cols; c++)
+        {
+            int x = ShColX(c), w = ShColW(c);
+            if (x > br) break;
+            if (x + w < bl) continue;
+            int cur = (r == g_sheet.cr && c == g_sheet.cc);
+            FillBox(dc, x, y, w, QREF_ROWH, cur ? C_WASH : C_WHITE);
+            const wchar_t *t = QRefCell(&g_sheet, r, c);
+            if (t[0])
+            {
+                int s2 = SaveDC(dc);
+                IntersectClipRect(dc, x + 1, y, x + w - 1, y + QREF_ROWH);
+                DrawLabel(dc, g_fontDoc, C_INK, t, x + 5, y, w - 8, QREF_ROWH,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                RestoreDC(dc, s2);
+            }
+        }
+    }
+    for (int r = 0; r <= g_sheet.rows; r++)
+    {
+        int y = ShRowY(r);
+        if (y < bt || y > bb) continue;
+        FillBox(dc, bl, y, br - bl, 1, RGB(228, 223, 211));
+    }
+    for (int c = 0; c <= g_sheet.cols; c++)
+    {
+        int x = ShColX(c);
+        if (x < bl || x > br) continue;
+        FillBox(dc, x, bt, 1, bb - bt, RGB(228, 223, 211));
+    }
+    RestoreDC(dc, saved);
+
+    /* 当前格 + 光标 */
+    int cx = ShColX(g_sheet.cc), cy = ShRowY(g_sheet.cr);
+    if (cx >= bl - 2 && cx < br && cy >= bt - 2 && cy < bb)
+    {
+        RECT r = { cx, cy, cx + ShColW(g_sheet.cc), cy + QREF_ROWH };
+        Frame(dc, r, C_BLUE);
+        if (GetFocus() == g_main && g_caretOn)
+        {
+            int px = ShTextW(dc, QRefCell(&g_sheet, g_sheet.cr, g_sheet.cc), g_sheet.ce);
+            FillBox(dc, cx + 5 + px, cy + 4, 1, QREF_ROWH - 8, C_BLUE);
+        }
+    }
+
+    /* 列标 / 行号（不随内容裁切，始终贴在左上） */
+    int hv = SaveDC(dc);
+    IntersectClipRect(dc, SH_PAD, TOP_H + SH_PAD, width - SH_PAD, bottom - STATUS_H - SH_PAD);
+    FillBox(dc, SH_PAD, TOP_H + SH_PAD, width - 2 * SH_PAD, SH_HDRH, RGB(247, 244, 236));
+    FillBox(dc, SH_PAD, TOP_H + SH_PAD, SH_HDRW, bottom - STATUS_H - TOP_H - 2 * SH_PAD, RGB(247, 244, 236));
+
+    for (int c = 0; c < g_sheet.cols; c++)
+    {
+        int x = ShColX(c), w = ShColW(c);
+        if (x + w < bl || x > br) continue;
+        int cur = (c == g_sheet.cc);
+        if (cur) FillBox(dc, x, TOP_H + SH_PAD, w, SH_HDRH, C_WASH);
+        wchar_t nm[4];
+        ShColName(c, nm);
+        DrawLabel(dc, g_fontTiny, cur ? C_BLUE : C_INK2, nm,
+                  x, TOP_H + SH_PAD, w, SH_HDRH,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        FillBox(dc, x, TOP_H + SH_PAD, 1, SH_HDRH, RGB(228, 223, 211));
+    }
+    for (int r = 0; r < g_sheet.rows; r++)
+    {
+        int y = ShRowY(r);
+        if (y + QREF_ROWH < bt || y > bb) continue;
+        int cur = (r == g_sheet.cr);
+        if (cur) FillBox(dc, SH_PAD, y, SH_HDRW, QREF_ROWH, C_WASH);
+        wchar_t nm[12];
+        wsprintfW(nm, L"%d", r + 1);
+        DrawLabel(dc, g_fontTiny, cur ? C_BLUE : C_INK2, nm,
+                  SH_PAD, y, SH_HDRW - 8, QREF_ROWH,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        FillBox(dc, SH_PAD, y, SH_HDRW, 1, RGB(228, 223, 211));
+    }
+
+    /* 左上角 Q */
+    FillBox(dc, SH_PAD, TOP_H + SH_PAD, SH_HDRW, SH_HDRH, C_BLUE);
+    DrawLabel(dc, g_fontTiny, C_WHITE, L"Q", SH_PAD, TOP_H + SH_PAD, SH_HDRW, SH_HDRH,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RestoreDC(dc, hv);
 
-    DrawLabel(dc, g_fontRib, C_INK, L"Qref 纯表格", cx + 70, cy + 32, 300, 24,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    DrawLabel(dc, g_fontTiny, C_INK3, L"单独成程序，Officer 只留入口", cx + 70, cy + 52, 380, 18,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    /* 外框 */
+    RECT box = { SH_PAD, TOP_H + SH_PAD, width - SH_PAD, bottom - STATUS_H - SH_PAD };
+    Frame(dc, box, C_LINE);
+}
 
-    FillBox(dc, cx + 28, cy + 86, cw - 56, 1, C_LINE_S);
+/* 鼠标落在哪个格子；返回 1 = 命中，并把格内光标算到最近的字符位 */
+static BOOL ShHit(int mx, int my, int *rr, int *cc)
+{
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    if (mx < ShBodyL() || my < ShBodyT()) return 0;
+    if (mx >= ShBodyR(rc.right) || my >= ShBodyB(rc.bottom)) return 0;
 
-    DrawLabel(dc, g_fontUI, C_INK2,
-              L"按你定的排期，纯表格从 Officer 里拆出来，单独一个 Qref。",
-              cx + 28, cy + 104, cw - 56, 22,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    DrawLabel(dc, g_fontUI, C_INK2,
-              L"这一版保留这个开关：装上 Qref 之后，点它会直接拉起 Qref。",
-              cx + 28, cy + 130, cw - 56, 22,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    DrawLabel(dc, g_fontUI, C_INK2,
-              L"表格在正文里的那套（合并、边框、表头跨页）仍然在文档里用。",
-              cx + 28, cy + 156, cw - 56, 22,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    int r = (my - ShBodyT() + g_sheetScroll) / QREF_ROWH;
+    int acc = ShBodyL() - g_sheetScrollX;
+    int c = -1;
+    for (int i = 0; i < g_sheet.cols; i++)
+    {
+        int w = ShColW(i);
+        if (mx >= acc && mx < acc + w) { c = i; break; }
+        acc += w;
+    }
+    if (r < 0 || r >= g_sheet.rows || c < 0) return 0;
 
-    g_qrefBtn.left = cx + 28; g_qrefBtn.top = cy + 196;
-    g_qrefBtn.right = cx + 148; g_qrefBtn.bottom = cy + 228;
-    RoundFill(dc, g_qrefBtn.left, g_qrefBtn.top, 120, 32, 6, C_BLUE, C_BLUE);
-    DrawLabel(dc, g_fontUI, C_WHITE, L"切回文档", g_qrefBtn.left, g_qrefBtn.top, 120, 32,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    /* 格内光标：按字宽找最近的字符缝 */
+    HDC dc = GetDC(g_main);
+    const wchar_t *t = QRefCell(&g_sheet, r, c);
+    int len = QRefCellLen(&g_sheet, r, c);
+    int best = 0, bestd = 1 << 30;
+    for (int k = 0; k <= len; k++)
+    {
+        int px = ShTextW(dc, t, k);
+        int d = abs((mx - acc) - (px + 5));
+        if (d < bestd) { bestd = d; best = k; }
+    }
+    ReleaseDC(g_main, dc);
+
+    *rr = r;
+    *cc = c;
+    g_sheet.ce = best;
+    return 1;
+}
+
+static void ShAfterEdit(void)
+{
+    if (g_sheet.ce > QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
+        g_sheet.ce = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+    ShEnsureVisible();
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void ShMove(int dr, int dc)
+{
+    int r = g_sheet.cr + dr, c = g_sheet.cc + dc;
+    if (r < 0) r = 0;
+    if (r >= g_sheet.rows) r = g_sheet.rows - 1;
+    if (c < 0) c = 0;
+    if (c >= g_sheet.cols) c = g_sheet.cols - 1;
+    if (r != g_sheet.cr)
+    {
+        g_sheet.cr = r;
+        if (g_sheet.ce > QRefCellLen(&g_sheet, r, c)) g_sheet.ce = QRefCellLen(&g_sheet, r, c);
+    }
+    if (c != g_sheet.cc)
+    {
+        g_sheet.cc = c;
+        if (g_sheet.ce > QRefCellLen(&g_sheet, r, c)) g_sheet.ce = QRefCellLen(&g_sheet, r, c);
+    }
+    g_caretOn = 1;
+    ShAfterEdit();
+}
+
+static void ShJump(BOOL back)
+{
+    int idx = g_sheet.cr * g_sheet.cols + g_sheet.cc + (back ? -1 : 1);
+    if (idx < 0) idx = 0;
+    if (idx >= g_sheet.rows * g_sheet.cols) idx = g_sheet.rows * g_sheet.cols - 1;
+    g_sheet.cr = idx / g_sheet.cols;
+    g_sheet.cc = idx % g_sheet.cols;
+    g_sheet.ce = 0;
+    ShAfterEdit();
+}
+
+static void ShCopy(BOOL cut)
+{
+    const wchar_t *t = QRefCell(&g_sheet, g_sheet.cr, g_sheet.cc);
+    int n = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+    if (!OpenClipboard(g_main)) return;
+    EmptyClipboard();
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, ((size_t)n + 1) * sizeof(wchar_t));
+    if (h)
+    {
+        wchar_t *p = (wchar_t *)GlobalLock(h);
+        if (p) { memcpy(p, t, (size_t)n * sizeof(wchar_t)); p[n] = 0; GlobalUnlock(h); }
+        SetClipboardData(CF_UNICODETEXT, h);
+    }
+    CloseClipboard();
+    if (cut)
+    {
+        QRefSetCell(&g_sheet, g_sheet.cr, g_sheet.cc, L"");
+        g_sheet.ce = 0;
+        ShAfterEdit();
+    }
+}
+
+/* 粘一坨：按换行/制表切块，从当前格铺开 */
+static void ShPaste(void)
+{
+    if (!OpenClipboard(g_main)) return;
+    HGLOBAL h = GetClipboardData(CF_UNICODETEXT);
+    if (!h) { CloseClipboard(); return; }
+    const wchar_t *src = (const wchar_t *)GlobalLock(h);
+    if (!src) { CloseClipboard(); return; }
+
+    int r = g_sheet.cr, c0 = g_sheet.cc;
+    int c = c0;
+    const wchar_t *p = src;
+    while (*p)
+    {
+        while (*p == L'\r' || *p == L'\n')
+        {
+            if (*p == L'\r' && p[1] == L'\n') p++;
+            p++;
+            r++;
+            c = c0;
+        }
+        if (!*p) break;
+        const wchar_t *e = p;
+        while (*e && *e != L'\t' && *e != L'\r' && *e != L'\n') e++;
+
+        while (r >= g_sheet.rows) { if (QRefAddRow(&g_sheet, g_sheet.rows - 1) < 0) break; }
+        while (c >= g_sheet.cols) { if (QRefAddCol(&g_sheet, g_sheet.cols - 1) < 0) break; }
+
+        if (r < g_sheet.rows && c < g_sheet.cols)
+        {
+            wchar_t *tmp = (wchar_t *)malloc(((size_t)(e - p) + 1) * sizeof(wchar_t));
+            if (tmp)
+            {
+                memcpy(tmp, p, (size_t)(e - p) * sizeof(wchar_t));
+                tmp[e - p] = 0;
+                QRefSetCell(&g_sheet, r, c, tmp);
+                free(tmp);
+            }
+        }
+        if (*e == L'\t') { c++; p = e + 1; }
+        else p = e;
+    }
+    GlobalUnlock(h);
+    CloseClipboard();
+    g_sheet.dirty = 1;
+    ShAfterEdit();
+}
+
+static void ShChar(wchar_t ch)
+{
+    wchar_t s[2] = { ch, 0 };
+    QRefInsert(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce, s, 1);
+    g_sheet.ce++;
+    g_caretOn = 1;
+    ShAfterEdit();
+}
+
+static void ShBackspace(void)
+{
+    if (g_sheet.ce > 0)
+    {
+        QRefErase(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce - 1, 1);
+        g_sheet.ce--;
+        ShAfterEdit();
+    }
+    else if (g_sheet.cc > 0 || g_sheet.cr > 0)
+    {
+        ShJump(TRUE);
+        g_sheet.ce = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+        ShAfterEdit();
+    }
+}
+
+static void ShDelete(void)
+{
+    if (g_sheet.ce < QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
+    {
+        QRefErase(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce, 1);
+        ShAfterEdit();
+    }
 }
 
 static void PaintMain(void)
@@ -1747,7 +2161,7 @@ static void PaintMain(void)
 
     if (g_pageTab == 1)
     {
-        DrawQrefStub(mem, rc);
+        DrawSheet(mem, rc.right, rc.bottom);
         PaintTitle(mem, rc.right);
         PaintTabs(mem, rc.right);
         PaintRibbon(mem, rc.right);
@@ -1821,11 +2235,12 @@ static BOOL EndsWithI(const wchar_t *s, const wchar_t *suffix)
 
 static void SetTitle(void)
 {
-    if (!g_file[0]) { SetWindowTextW(g_main, APP_NAME L" - 未命名"); return; }
+    const wchar_t *f = (g_pageTab == 1) ? g_sheetFile : g_file;
+    if (!f[0]) { SetWindowTextW(g_main, APP_NAME L" - 未命名"); return; }
 
     /* 标题只放文件名，完整路径留在状态栏 */
-    const wchar_t *base = g_file;
-    for (const wchar_t *p = g_file; *p; p++)
+    const wchar_t *base = f;
+    for (const wchar_t *p = f; *p; p++)
         if (*p == L'\\' || *p == L'/') base = p + 1;
 
     wchar_t buf[300];
@@ -1833,29 +2248,93 @@ static void SetTitle(void)
     SetWindowTextW(g_main, buf);
 }
 
-/* Qref 是单独的程序：同目录有就拉起，没有就说清楚 */
-static void QrefLaunch(void)
-{
-    wchar_t dir[MAX_PATH];
-    GetModuleFileNameW(NULL, dir, MAX_PATH);
-    for (int i = lstrlenW(dir) - 1; i >= 0; i--)
-        if (dir[i] == L'\\' || dir[i] == L'/') { dir[i + 1] = 0; break; }
+/* ---------- Qref 表格：模式切换与文件 ---------- */
 
-    wchar_t exe[MAX_PATH];
-    lstrcpynW(exe, dir, MAX_PATH);
-    lstrcatW(exe, L"Qref.exe");
-    if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES)
+static void SheetMode(int on)
+{
+    if (on)
     {
-        ShellExecuteW(g_main, L"open", exe, NULL, dir, SW_SHOWNORMAL);
+        if (!g_sheetInited) { QRefInit(&g_sheet); g_sheetInited = 1; }
+        g_pageTab = 1;
+        if (!TabEnabled(g_activeTab)) g_activeTab = TAB_TBL;
+        ShowScrollBar(g_main, SB_VERT, FALSE);
+    }
+    else
+    {
+        g_pageTab = 0;
+        g_activeTab = TAB_HOME;
+        ShowScrollBar(g_main, SB_VERT, TRUE);
+        Relayout();
+    }
+    LayoutRibbon();
+    SetTitle();
+    InvalidateRect(g_main, NULL, TRUE);
+}
+
+static void SheetNew(void)
+{
+    SheetMode(1);
+    QRefReset(&g_sheet, 24, 8);
+    g_sheetFile[0] = 0;
+    g_sheetScroll = 0;
+    g_sheetScrollX = 0;
+    SetTitle();
+    InvalidateRect(g_main, NULL, TRUE);
+}
+
+static void SheetOpen(void)
+{
+    wchar_t path[MAX_PATH] = L"";
+    if (!PickPath(FALSE, L"Qref 表格 (*.qref)\0*.qref\0", L"qref", path)) return;
+    QRef tmp;
+    QRefInit(&tmp);
+    if (!QRefLoad(&tmp, path))
+    {
+        QRefFree(&tmp);
+        MessageBoxW(g_main, L"这个 .qref 读不出来。\n\n只认 QREF 1 格式；文件坏了或不是 Qref 存的都会这样。",
+                    APP_NAME, MB_ICONWARNING);
         return;
     }
-    MessageBoxW(g_main,
-                L"Qref 还没装上。\n\n纯表格已经从 Officer 里拆出来单独发，装上 Qref 之后这个按钮会直接拉起它。",
-                APP_NAME, MB_ICONINFORMATION);
+    if (g_sheetInited) QRefFree(&g_sheet);
+    g_sheet = tmp;
+    g_sheetInited = 1;
+    lstrcpynW(g_sheetFile, path, MAX_PATH);
+    g_sheetScroll = 0;
+    g_sheetScrollX = 0;
+    SheetMode(1);
+}
+
+static void SheetSave(void)
+{
+    wchar_t path[MAX_PATH];
+    if (g_sheetFile[0]) lstrcpynW(path, g_sheetFile, MAX_PATH);
+    else lstrcpynW(path, L"未命名.qref", MAX_PATH);
+    if (!g_sheetFile[0] &&
+        !PickPath(TRUE, L"Qref 表格 (*.qref)\0*.qref\0", L"qref", path)) return;
+
+    if (!QRefSave(&g_sheet, path))
+    {
+        MessageBoxW(g_main, L"无法写入 .qref 文件。", APP_NAME, MB_ICONERROR);
+        return;
+    }
+    lstrcpynW(g_sheetFile, path, MAX_PATH);
+    g_sheet.dirty = 0;
+    SetTitle();
+    InvalidateRect(g_main, NULL, TRUE);
+}
+
+static void SheetExportTxt(void)
+{
+    wchar_t path[MAX_PATH] = L"未命名.txt";
+    if (!PickPath(TRUE, L"制表符文本 (*.txt)\0*.txt\0", L"txt", path)) return;
+    if (!QRefTxtSave(&g_sheet, path))
+        MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
 }
 
 static void DoNew(void)
-{    ImgCacheClear();
+{
+    if (g_pageTab == 1) { SheetNew(); return; }
+    ImgCacheClear();
     QDocClear(&g_doc);
     while (g_nundo > 0) { QDoc *d = g_undo[--g_nundo]; QDocFree(d); free(d); }
     g_file[0] = 0;
@@ -1871,17 +2350,22 @@ static BOOL LoadAny(const wchar_t *path);
 
 static void DoOpen(void)
 {
+    if (g_pageTab == 1) { SheetOpen(); return; }
+
     wchar_t path[MAX_PATH] = L"";
-    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Word 文档只读 (*.docx)\0*.docx\0"
+    const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Qref 表格 (*.qref)\0*.qref\0"
+                            L"Word 文档只读 (*.docx)\0*.docx\0"
                             L"RTF 文档 (*.rtf)\0*.rtf\0所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / DOCX / RTF 可以，老 .doc 和 PPT 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / DOCX / RTF 可以，老 .doc 和 PPT 还不支持。",
                     APP_NAME, MB_ICONWARNING);
 }
 
 static void DoSave(void)
 {
+    if (g_pageTab == 1) { SheetSave(); return; }
+
     wchar_t path[MAX_PATH];
     lstrcpynW(path, g_file, MAX_PATH);
     if (!PickPath(TRUE, L"Quiddre 文档 (*.qrof)\0*.qrof\0", L"qrof", path)) return;
@@ -2097,6 +2581,21 @@ static void DoExportRtf(void)
 static BOOL LoadAny(const wchar_t *path)
 {
     BOOL ok;
+    if (EndsWithI(path, L".qref"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!QRefLoad(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        return TRUE;
+    }
+
     /* 打开新文件不压撤销栈：否则一按 Ctrl+Z 就把文档撤成空白 */
     if (EndsWithI(path, L".rtf"))        ok = ImportRtf(path);
     else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = QDocxLoad(&g_doc, path) ? TRUE : FALSE; }
@@ -2104,6 +2603,7 @@ static BOOL LoadAny(const wchar_t *path)
 
     if (ok)
     {
+        if (g_pageTab == 1) { g_pageTab = 0; ShowScrollBar(g_main, SB_VERT, TRUE); LayoutRibbon(); }
         ClearUndo();
         ImgCacheClear();
         lstrcpynW(g_file, path, MAX_PATH);
@@ -3221,8 +3721,28 @@ static void DoItem(int id)
             break;
         }
         case ID_QREF:
-            QrefLaunch();
+            SheetMode(1);
             break;
+        case ID_SH_NEW:  SheetNew(); break;
+        case ID_SH_BACK: SheetMode(0); break;
+        case ID_SH_TXT:  SheetExportTxt(); break;
+        case ID_SH_ADDR:
+            if (g_pageTab == 1)
+            {
+                int r = QRefAddRow(&g_sheet, g_sheet.cr);
+                if (r >= 0) { g_sheet.cr = r; g_sheet.ce = 0; ShEnsureVisible(); }
+            }
+            break;
+        case ID_SH_ADDC:
+            if (g_pageTab == 1)
+            {
+                int c = QRefAddCol(&g_sheet, g_sheet.cc);
+                if (c >= 0) { g_sheet.cc = c; g_sheet.ce = 0; ShEnsureVisible(); }
+            }
+            break;
+        case ID_SH_DELR: if (g_pageTab == 1) QRefDelRow(&g_sheet, g_sheet.cr); break;
+        case ID_SH_DELC: if (g_pageTab == 1) QRefDelCol(&g_sheet, g_sheet.cc); break;
+        case ID_SH_CLR:  if (g_pageTab == 1) QRefClearAll(&g_sheet); break;
         case ID_ABOUT:
         {
             wchar_t about[640];
@@ -3254,7 +3774,10 @@ static int HitTab(int x, int y)
 {
     if (y < TITLE_H || y >= TITLE_H + TABS_H) return -1;
     for (int i = 0; i < TAB_COUNT; i++)
+    {
+        if (!TabEnabled(i)) continue;
         if (x >= g_tabRects[i].left && x < g_tabRects[i].right) return i;
+    }
     return -1;
 }
 
@@ -3341,6 +3864,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!g_rtf) return -1;
 
         QDocInit(&g_doc);
+        QRefInit(&g_sheet);
+        g_sheetInited = 1;
         LayoutRibbon();
         Relayout();
         SetTimer(hwnd, ID_TIMER, 530, NULL);
@@ -3370,6 +3895,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_VSCROLL:
     {
+        if (g_pageTab == 1) return 0;
         SCROLLINFO si;
         ZeroMemory(&si, sizeof(si));
         si.cbSize = sizeof(si);
@@ -3394,6 +3920,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEWHEEL:
     {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (g_pageTab == 1)
+        {
+            if (GetKeyState(VK_SHIFT) & 0x8000) g_sheetScrollX -= delta / 120 * 60;
+            else g_sheetScroll -= delta / 120 * 60;
+            if (g_sheetScroll < 0) g_sheetScroll = 0;
+            if (g_sheetScrollX < 0) g_sheetScrollX = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         g_scroll -= delta / 120 * 60;
         if (g_scroll < 0) g_scroll = 0;
         UpdateScrollbar();
@@ -3480,24 +4015,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (hw == 2) { PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
-        if (hw == 3) { g_pageTab = 0; InvalidateRect(hwnd, NULL, FALSE); return 0; }
-        if (hw == 4)
-        {
-            QrefLaunch();      /* 有 Qref 就拉起，没有就说明一下 */
-            return 0;
-        }
-
-        /* Qref 占位卡 */
-        if (g_pageTab == 1)
-        {
-            if (x >= g_qrefBtn.left && x < g_qrefBtn.right &&
-                y >= g_qrefBtn.top && y < g_qrefBtn.bottom)
-            {
-                g_pageTab = 0;
-                InvalidateRect(hwnd, NULL, FALSE);
-            }
-            return 0;
-        }
+        if (hw == 3) { SheetMode(0); return 0; }
+        if (hw == 4) { SheetMode(1); return 0; }
 
         /* 选项卡 */
         int ht = HitTab(x, y);
@@ -3510,6 +4029,36 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         /* 功能区 */
         if (y >= TITLE_H + TABS_H && y < TOP_H) { HitItem(x, y); return 0; }
+
+        /* Qref 表格：点格子 */
+        if (g_pageTab == 1)
+        {
+            if (y >= TOP_H && y < rc.bottom - STATUS_H)
+            {
+                int r = 0, c = 0;
+                if (ShHit(x, y, &r, &c))
+                {
+                    g_sheet.cr = r;
+                    g_sheet.cc = c;
+                    g_caretOn = 1;
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                /* 点行号：整行选中（光标落到该行第一格） */
+                if (x >= SH_PAD && x < SH_PAD + SH_HDRW && y >= ShBodyT())
+                {
+                    int rr = (y - ShBodyT() + g_sheetScroll) / QREF_ROWH;
+                    if (rr >= 0 && rr < g_sheet.rows)
+                    {
+                        g_sheet.cr = rr; g_sheet.cc = 0; g_sheet.ce = 0;
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                    return 0;
+                }
+            }
+            return 0;
+        }
 
         /* 左栏缩略图：跳到那一页 */
         if (x < LEFT_W)
@@ -3568,6 +4117,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_CHAR:
+        if (g_pageTab == 1)
+        {
+            if (wp == 8) { ShBackspace(); return 0; }
+            if (wp == 9 || wp == 13 || wp == 27) return 0;   /* 交给 WM_KEYDOWN */
+            if (wp >= 32) { ShChar((wchar_t)wp); return 0; }
+            return 0;
+        }
         if (wp == 8)  { Backspace(); return 0; }
         if (wp == 13)
         {
@@ -3596,6 +4152,37 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         BOOL shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+        if (g_pageTab == 1)
+        {
+            int len = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+            switch (wp)
+            {
+            case VK_LEFT:
+                if (g_sheet.ce > 0) { g_sheet.ce--; ShAfterEdit(); }
+                else ShMove(0, -1);
+                return 0;
+            case VK_RIGHT:
+                if (g_sheet.ce < len) { g_sheet.ce++; ShAfterEdit(); }
+                else ShMove(0, 1);
+                return 0;
+            case VK_UP:    ShMove(-1, 0); return 0;
+            case VK_DOWN:  ShMove(1, 0);  return 0;
+            case VK_TAB:   ShJump(shift); return 0;
+            case VK_RETURN: ShMove(shift ? -1 : 1, 0); return 0;
+            case VK_HOME:  g_sheet.ce = 0; ShAfterEdit(); return 0;
+            case VK_END:   g_sheet.ce = len; ShAfterEdit(); return 0;
+            case VK_DELETE: ShDelete(); return 0;
+            case VK_BACK:  ShBackspace(); return 0;
+            case 'S': if (ctrl) { SheetSave(); return 0; } break;
+            case 'C': if (ctrl) { ShCopy(FALSE); return 0; } break;
+            case 'X': if (ctrl) { ShCopy(TRUE); return 0; } break;
+            case 'V': if (ctrl) { ShPaste(); return 0; } break;
+            case VK_ESCAPE: return 0;
+            case VK_F12: DumpLayout(); return 0;
+            }
+            return 0;
+        }
 
         switch (wp)
         {
@@ -3629,6 +4216,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_IME_STARTCOMPOSITION:
     {
         int page, x, y, h;
+        if (g_pageTab == 1)
+        {
+            COMPOSITIONFORM cf;
+            cf.dwStyle = CFS_POINT;
+            cf.ptCurrentPos.x = ShColX(g_sheet.cc) + 5;
+            cf.ptCurrentPos.y = ShRowY(g_sheet.cr) + QREF_ROWH - 2;
+            HIMC himc = ImmGetContext(hwnd);
+            if (himc) { ImmSetCompositionWindow(himc, &cf); ImmReleaseContext(hwnd, himc); }
+            return 0;
+        }
         if (LayoutCaretRect(&g_lay, &g_doc, g_doc.pos, &page, &x, &y, &h))
         {
             RECT pr;
@@ -3655,7 +4252,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     wchar_t *buf = (wchar_t *)malloc((size_t)n + sizeof(wchar_t));
                     ImmGetCompositionStringW(himc, GCS_RESULTSTR, buf, n);
                     int cnt = n / (int)sizeof(wchar_t);
-                    InsertText(buf, cnt);
+                    if (g_pageTab == 1)
+                    {
+                        for (int k = 0; k < cnt; k++) ShChar(buf[k]);
+                    }
+                    else InsertText(buf, cnt);
                     free(buf);
                 }
                 g_compLen = 0;
@@ -3758,8 +4359,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         wchar_t *pp2 = wcsstr(cmdline, L"--pane ");
         if (pp2) { int v = (int)wcstol(pp2 + 7, NULL, 10); if (v >= 0 && v < 3) g_rbTab = v; }
         wchar_t *ps2 = wcsstr(cmdline, L"--sheet");
-        if (ps2) g_pageTab = 1;
-        if (pt2 || pp2 || ps2) InvalidateRect(g_main, NULL, FALSE);
+        if (ps2) SheetMode(1);
+        wchar_t *pd2 = wcsstr(cmdline, L"--demo");
+        if (pd2)
+        {
+            static const wchar_t *demo[6][4] = {
+                { L"型号",     L"数量", L"单价",  L"备注" },
+                { L"S24",      L"12",   L"2680",  L"华强南" },
+                { L"Fold6",    L"3",    L"7999",  L"国行" },
+                { L"iPad A1489", L"8",  L"420",   L"翻新" },
+                { L"iPhone 7P", L"15",  L"350",   L"卡贴" },
+                { L"合计",     L"38",   L"—",     L"待盘点" } };
+            SheetMode(1);
+            for (int r = 0; r < 6; r++)
+                for (int c = 0; c < 4; c++)
+                    QRefSetCell(&g_sheet, r, c, demo[r][c]);
+            g_sheet.cr = 1; g_sheet.cc = 2; g_sheet.ce = 0;
+            g_sheet.dirty = 1;
+        }
+        if (pt2 || pp2 || ps2 || pd2) { LayoutRibbon(); InvalidateRect(g_main, NULL, FALSE); }
     }
 
     if (cmdline && *cmdline)
