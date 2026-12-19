@@ -25,9 +25,10 @@
 #include "layout.h"
 #include "render.h"
 #include "qref.h"
+#include "qsl.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.2"
+#define APP_VER  "0.9.3"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -584,6 +585,10 @@ static void DefaultPath(char *out, int cap)
 
 static int g_pageTab;
 static int  QrefIsPath(const char *path);
+static int  QslIsPath(const char *path);
+static void QslOpenPath(const char *path);
+static void SlideMode(int on);
+static void RunButton(int id);
 static void QrefOpenPath(const char *path);
 static void SheetMode(int on);
 static void ShColName(int c, char *out);
@@ -595,6 +600,7 @@ static void DoNew(void)
     g_doc.pos = g_doc.anchor = 0;
     g_path[0] = 0;
     if (g_pageTab == 1) SheetMode(0);
+    else if (g_pageTab == 2) SlideMode(0);
     Relayout();
     g_scroll = 0;
     Say("新建了空文档");
@@ -603,6 +609,7 @@ static void DoNew(void)
 static void DoOpenPath(const char *path)
 {
     if (QrefIsPath(path)) { QrefOpenPath(path); return; }
+    if (QslIsPath(path)) { QslOpenPath(path); return; }
     wchar_t wp[1024];
     U2W(path, wp, 1024);
     QDoc nd;
@@ -627,6 +634,7 @@ static void DoOpenPath(const char *path)
         return;
     }
     if (g_pageTab == 1) SheetMode(0);
+    else if (g_pageTab == 2) SlideMode(0);
     ClearUndo();                 /* 换了文档，旧的撤销栈作废，否则一按撤销就把刚打开的文件撤成空白 */
     QDocCopy(&g_doc, &nd);
     QDocFree(&nd);
@@ -704,7 +712,9 @@ enum {
     X_DOCX = 101, X_SAVEDOC, X_QROF, X_RTF, X_PA4, X_PLT,
     X_MC, X_MW, X_MN, X_BON, X_BOFF, X_BT, X_BR, X_BB, X_BL,
     X_QREF, X_ABOUT,
-    X_SH_NEW, X_SH_ADDR, X_SH_ADDC, X_SH_DELR, X_SH_DELC, X_SH_CLR, X_SH_TXT, X_SH_BACK
+    X_SH_NEW, X_SH_ADDR, X_SH_ADDC, X_SH_DELR, X_SH_DELC, X_SH_CLR, X_SH_TXT, X_SH_BACK,
+    X_SL_NEW, X_SL_ADD, X_SL_DEL, X_SL_UP, X_SL_DOWN, X_SL_BOX, X_SL_DELBOX, X_SL_BACK,
+    X_SL_SZUP, X_SL_SZDN, X_SL_BOLD, X_SL_AL, X_SL_AC, X_SL_AR
 };
 
 struct Rib { int id, tab, x, y, w, h, kind, icon; const char *label; };
@@ -713,7 +723,7 @@ struct Hot { int id, x, y, w, h; };
 static struct Hot g_tabR[TAB_N];
 static struct Hot g_thumbR[32]; static int g_nthumb;
 static struct Hot g_rbR[24]; static int g_nrb;
-static struct Hot g_swR[2];
+static struct Hot g_swR[3];
 static int g_rbTab;      /* 0 段落 1 字符 2 页面 */
 static int g_pageTab;    /* 0 文档 1 Qref 表格 */
 static int g_qrefX, g_qrefY;   /* 旧的 Qref 占位卡按钮位置（0.9.2 起不再用） */
@@ -723,6 +733,16 @@ static QRef g_sheet;
 static int  g_sheetInit;
 static char g_qrefPath[512];
 static int  g_shScroll, g_shScrollX;
+
+/* QRSL 幻灯片 */
+static QSl  g_deck;
+static int  g_deckInit;
+static char g_deckPath[512];
+static double g_slScale = 1.0;
+static int  g_slOx, g_slOy;
+struct SlHot { int id, x, y, w, h; };
+static struct SlHot g_slRb[8]; static int g_nslRb;
+static struct SlHot g_slThumb[QSL_MAXPAGE]; static int g_nslThumb;
 
 /* 图标类型 */
 enum {
@@ -1118,7 +1138,15 @@ static void RibGroupLabel(int x0, int x1, const char *label)
 static int TabOn(int i)
 {
     if (g_pageTab == 1) return (i == TAB_FILE || i == TAB_TBL || i == TAB_VIEW);
+    if (g_pageTab == 2) return (i == TAB_FILE || i == TAB_TBL || i == TAB_VIEW);
     return 1;
+}
+
+/* 表格页在幻灯片模式下叫「幻灯片」 */
+static const char *TabLabel(int i)
+{
+    if (g_pageTab == 2 && i == TAB_TBL) return "幻灯片";
+    return TAB_LABEL[i];
 }
 
 static void LayoutRibbon(void)
@@ -1127,7 +1155,7 @@ static void LayoutRibbon(void)
     int yb = TITLE_H + TABS_H + 10;
     int x, sh = (g_pageTab == 1);
 
-    if (!sh)
+    if (g_pageTab == 0)
     {
         /* 文件 */
         x = 14;
@@ -1203,6 +1231,25 @@ static void LayoutRibbon(void)
                   X_MW, I_MARGIN, "窄 48 · 48",
                   X_MN, I_MARGIN, "宽 72 · 80");
     }
+    else if (g_pageTab == 2)
+    {
+        /* 文件（幻灯片） */
+        x = 14;
+        RibBig(TAB_FILE, &x, yb, X_SL_NEW, I_NEW,   "新建幻灯片");
+        RibBig(TAB_FILE, &x, yb, B_OPEN,   I_OPEN,  "打开");
+        RibBig(TAB_FILE, &x, yb, B_SAVE,   I_SAVE,  "保存");
+        x += 10;
+        RibBig(TAB_FILE, &x, yb, X_SL_BACK, I_DOC,  "回文档");
+
+        /* 幻灯片 */
+        x = 14;
+        RibBig(TAB_TBL, &x, yb, X_SL_ADD,    I_NEW,       "加一页");
+        RibBig(TAB_TBL, &x, yb, X_SL_DEL,    I_MERGE_D,   "删本页");
+        RibStack2(TAB_TBL, x, yb, 96, X_SL_UP, I_AL, "上移", X_SL_DOWN, I_AR, "下移");
+        x += 100;
+        RibBig(TAB_TBL, &x, yb, X_SL_BOX,    I_TABLE,     "加文本框");
+        RibBig(TAB_TBL, &x, yb, X_SL_DELBOX, I_BORDER,    "删文本框");
+    }
     else
     {
         /* 文件（Qref） */
@@ -1227,7 +1274,7 @@ static void LayoutRibbon(void)
 
     /* 视图 */
     x = 14;
-    if (!sh)
+    if (g_pageTab == 0)
     {
         RibBig(TAB_VIEW, &x, yb, B_ZIN,   I_ZIN,  "放大");
         RibBig(TAB_VIEW, &x, yb, B_ZOUT,  I_ZOUT, "缩小");
@@ -1265,7 +1312,8 @@ static void PaintTitleBar(void)
 
     const char *name = "未命名";
     char base[300];
-    const char *curPath = (g_pageTab == 1) ? g_qrefPath : g_path;
+    const char *curPath = (g_pageTab == 1) ? g_qrefPath
+                        : (g_pageTab == 2) ? g_deckPath : g_path;
     if (curPath[0])
     {
         const char *sl = strrchr(curPath, '/');
@@ -1275,6 +1323,10 @@ static void PaintTitleBar(void)
     {
         name = "未命名.qref";
     }
+    else if (g_pageTab == 2)
+    {
+        name = "未命名.qrsl";
+    }
     snprintf(base, sizeof(base), "%s", name);
     cairo_set_source_rgb(cr, CL_INK);
     UiText(cr, 40, 9, 12, 0, base);
@@ -1283,7 +1335,8 @@ static void PaintTitleBar(void)
     if (nw > 300) nw = 300;
 
     /* 保存状态小点 */
-    int dirty = (g_pageTab == 1) ? g_sheet.dirty : 0;
+    int dirty = (g_pageTab == 1) ? g_sheet.dirty
+                : (g_pageTab == 2) ? g_deck.dirty : 0;
     if (dirty) cairo_set_source_rgb(cr, 0.722, 0.502, 0.216);
     else cairo_set_source_rgb(cr, 0.431, 0.620, 0.447);
     cairo_arc(cr, 40 + nw + 14, TITLE_H / 2.0, 1.6, 0, 2 * M_PI);
@@ -1291,25 +1344,29 @@ static void PaintTitleBar(void)
     cairo_set_source_rgb(cr, CL_INK3);
     UiText(cr, 40 + nw + 20, 10, 10, 0, dirty ? "未保存" : "已保存到本地");
 
-    /* 文档 / Qref 胶囊 */
-    int swx = g_w - 8 - 136;
+    /* 文档 / Qref 表格 / 幻灯片 三档胶囊 */
+    static const int SWW[3] = { 46, 74, 52 };
+    int total = SWW[0] + SWW[1] + SWW[2] + 4;
+    int swx = g_w - 8 - total;
     if (swx > 40 + nw + 130)
     {
-        RoundR(cr, swx, 7, 132, 20, 10, CL_SOFT, 1);
-        for (int i = 0; i < 2; i++)
+        RoundR(cr, swx, 7, total, 20, 10, CL_SOFT, 1);
+        int cx2 = swx + 2;
+        for (int i = 0; i < 3; i++)
         {
-            g_swR[i].x = swx + 2 + i * 64;
+            g_swR[i].x = cx2;
             g_swR[i].y = 9;
-            g_swR[i].w = 62;
+            g_swR[i].w = SWW[i];
             g_swR[i].h = 16;
             if (g_pageTab == i)
                 RoundR(cr, g_swR[i].x, g_swR[i].y, g_swR[i].w, g_swR[i].h, 8, 1, 1, 1, 1);
+            cx2 += SWW[i];
         }
-        for (int k = 0; k < 2; k++)
+        for (int k = 0; k < 3; k++)
         {
             int on = (g_pageTab == k);
-            MidText(cr, g_swR[k].x, g_swR[k].y, g_swR[k].w, g_swR[k].h, 11, on,
-                    k == 0 ? "文档" : "Qref 表格",
+            MidText(cr, g_swR[k].x, g_swR[k].y, g_swR[k].w, g_swR[k].h, 10, on,
+                    k == 0 ? "文档" : k == 1 ? "Qref 表格" : "幻灯片",
                     on ? 0.106 : 0.290, on ? 0.133 : 0.318, on ? 0.173 : 0.357);
         }
     }
@@ -1332,11 +1389,11 @@ static void PaintTabs(void)
         }
         if (!TabOn(i))
         {
-            MidText(cr, b->x, b->y + 2, b->w, b->h - 4, 12, 0, TAB_LABEL[i],
+            MidText(cr, b->x, b->y + 2, b->w, b->h - 4, 12, 0, TabLabel(i),
                     0.706, 0.714, 0.729);
             continue;
         }
-        MidText(cr, b->x, b->y + 2, b->w, b->h - 4, 12, on, TAB_LABEL[i],
+        MidText(cr, b->x, b->y + 2, b->w, b->h - 4, 12, on, TabLabel(i),
                 on ? 0.118 : 0.290, on ? 0.227 : 0.318, on ? 0.420 : 0.357);
     }
 }
@@ -1407,10 +1464,13 @@ static void PaintRibbon(void)
     static const char *G_PAGE[] = { "页面设置", "纸张", "页边距", 0 };
     static const char *G_VIEW[] = { "显示比例", "其他", 0 };
     static const char *G_SFILE[] = { "文件", "表格", 0 };
+    static const char *G_SSL[]   = { "页面", "文本框", 0 };
     static const char *G_STBL[]  = { "行列", "整表", 0 };
     const char **gl = G_HOME;
     if (g_pageTab == 1 && g_tab == TAB_FILE) gl = G_SFILE;
     else if (g_pageTab == 1 && g_tab == TAB_TBL) gl = G_STBL;
+    else if (g_pageTab == 2 && g_tab == TAB_TBL) gl = G_SSL;
+    else if (g_pageTab == 2 && g_tab == TAB_FILE) gl = G_SFILE;
     else if (g_tab == TAB_FILE) gl = G_FILE;
     else if (g_tab == TAB_INS) gl = G_INS;
     else if (g_tab == TAB_TBL) gl = G_TBL;
@@ -1699,7 +1759,13 @@ static void DrawStatus(void)
     char left[240];
     char mid[96];
     int mw;
-    if (g_pageTab == 1)
+    if (g_pageTab == 2)
+    {
+        snprintf(left, sizeof(left), "幻灯片  第 %d 页 / 共 %d 页 · 第 %d 个框",
+                 g_deck.cur + 1, g_deck.np, g_deck.cb + 1);
+        snprintf(mid, sizeof(mid), "%s", g_deck.dirty ? "未保存" : "已保存");
+    }
+    else if (g_pageTab == 1)
     {
         char nm[4];
         ShColName(g_sheet.cc, nm);
@@ -2116,6 +2182,538 @@ static void QrefExportTxt(const char *path0)
     Say(m);
 }
 
+/* ---------- QRSL 幻灯片视图 ---------- */
+
+#define SL_LEFT  166
+#define SL_RIGHT 214
+
+static double SlFpx(int pt) { return pt * (96.0 / 72.0) * g_slScale; }
+
+static void SlLayout(void)
+{
+    int aw = g_w - SL_LEFT - SL_RIGHT - 24;
+    int ah = g_h - STATUS_H - TOP_H - 24;
+    if (aw < 80) aw = 80;
+    if (ah < 60) ah = 60;
+    double sx = (double)aw / g_deck.w, sy = (double)ah / g_deck.h;
+    g_slScale = sx < sy ? sx : sy;
+    if (g_slScale <= 0.05) g_slScale = 0.05;
+    int pw = (int)(g_deck.w * g_slScale), ph = (int)(g_deck.h * g_slScale);
+    g_slOx = SL_LEFT + (aw - pw) / 2;
+    g_slOy = TOP_H + 12 + (ah - ph) / 2;
+}
+
+static int SlLineOf(const QSlBox *b, int care, int *col)
+{
+    int line = 0, c = 0;
+    for (int i = 0; i < care && i < b->len; i++)
+    {
+        if (b->t[i] == L'\n') { line++; c = 0; }
+        else c++;
+    }
+    if (col) *col = c;
+    return line;
+}
+
+static int SlLineWidth(const QSlBox *b, int line, int px, int bold)
+{
+    int s, e;
+    QSlLineRange(b->t, b->len, line, &s, &e);
+    wchar_t tmp[2048];
+    int m = e - s;
+    if (m > 2000) m = 2000;
+    if (m > 0) memcpy(tmp, b->t + s, (size_t)m * sizeof(wchar_t));
+    tmp[m] = 0;
+    char u8[8192];
+    W2U(tmp, u8, sizeof(u8));
+    return UiTextW(g_cr, px, bold, u8);
+}
+
+/* 画一行字，按框内对齐摆 */
+static void SlDrawLine(cairo_t *cr, const QSlBox *b, double bx, double by,
+                       double innerW, int line)
+{
+    int s, e;
+    QSlLineRange(b->t, b->len, line, &s, &e);
+    wchar_t tmp[2048];
+    int m = e - s;
+    if (m > 2000) m = 2000;
+    if (m > 0) memcpy(tmp, b->t + s, (size_t)m * sizeof(wchar_t));
+    tmp[m] = 0;
+    char u8[8192];
+    W2U(tmp, u8, sizeof(u8));
+
+    int px = (int)SlFpx(b->pt);
+    if (px < 6) px = 6;
+    int tw = UiTextW(cr, px, b->bold, u8);
+    double tx = bx;
+    if (b->align == 1) tx = bx + (innerW - tw) / 2;
+    else if (b->align == 2) tx = bx + innerW - tw;
+    if (tx < bx) tx = bx;
+    cairo_set_source_rgb(cr, CL_INK);
+    UiText(cr, tx, by, px, b->bold, u8);
+}
+
+/* 画单元格里的光标（幻灯片里是文本框光标） */
+static void SlDrawCaret(const QSlBox *b, double bx, double by, double innerW)
+{
+    int px = (int)SlFpx(b->pt);
+    if (px < 6) px = 6;
+    int col = 0;
+    int line = SlLineOf(b, g_deck.care, &col);
+    int s, e;
+    QSlLineRange(b->t, b->len, line, &s, &e);
+    if (g_deck.care > e) col = e - s;
+
+    wchar_t pre[2048];
+    int m = col;
+    if (m > 2000) m = 2000;
+    if (m > 0) memcpy(pre, b->t + s, (size_t)m * sizeof(wchar_t));
+    pre[m] = 0;
+    char u8[8192];
+    W2U(pre, u8, sizeof(u8));
+    int w = UiTextW(g_cr, px, b->bold, u8);
+
+    int fw = SlLineWidth(b, line, px, b->bold);
+    double off = 0;
+    if (b->align == 1) off = (innerW - fw) / 2.0;
+    else if (b->align == 2) off = innerW - fw;
+    if (off < 0) off = 0;
+
+    double lh = px * 1.3;
+    double cx = bx + off + w, cy = by + line * lh;
+    cairo_set_source_rgb(g_cr, CL_BLUE);
+    cairo_set_line_width(g_cr, 1.6);
+    cairo_move_to(g_cr, cx + 0.5, cy + 1);
+    cairo_line_to(g_cr, cx + 0.5, cy + lh - 1);
+    cairo_stroke(g_cr);
+}
+
+static void SlThumb(int i, cairo_t *cr)
+{
+    int x = 14, y = TOP_H + 38 + i * 96, w = 132, h = 74;
+    if (y + h > g_h - STATUS_H - 8) return;
+    g_slThumb[g_nslThumb].id = i;
+    g_slThumb[g_nslThumb].x = x; g_slThumb[g_nslThumb].y = y;
+    g_slThumb[g_nslThumb].w = w; g_slThumb[g_nslThumb].h = h;
+    g_nslThumb++;
+
+    FillR(cr, x, y, w, h, 1, 1, 1);
+    if (i == g_deck.cur) cairo_set_source_rgb(cr, 0.118, 0.227, 0.420);
+    else cairo_set_source_rgb(cr, 0.780, 0.773, 0.749);
+    cairo_set_line_width(cr, i == g_deck.cur ? 2 : 1);
+    cairo_rectangle(cr, x + 0.5, y + 0.5, w - 1, h - 1);
+    cairo_stroke(cr);
+
+    /* 页内示意：第一条框的字按比例缩到缩略里 */
+    const QSlPage *pg = &g_deck.p[i];
+    double sc = (double)(w - 14) / g_deck.w;
+    for (int k = 0; k < pg->nb; k++)
+    {
+        const QSlBox *b = &pg->b[k];
+        FillR(cr, x + 6 + b->x * sc, y + 6 + b->y * sc,
+              b->w * sc, b->h * sc, 0.96, 0.96, 0.94);
+    }
+    char nm[16];
+    snprintf(nm, sizeof(nm), "%d", i + 1);
+    MidText(cr, x, y + h + 3, w, 16, 10, i == g_deck.cur, nm,
+            i == g_deck.cur ? 0.118 : 0.478, i == g_deck.cur ? 0.227 : 0.502,
+            i == g_deck.cur ? 0.420 : 0.537);
+}
+
+static void DrawSlideView(void)
+{
+    cairo_t *cr = g_cr;
+    SlLayout();
+
+    FillR(cr, 0, TOP_H, g_w, g_h - STATUS_H - TOP_H, CL_DESK);
+
+    /* 左：页列表 */
+    FillR(cr, 0, TOP_H, SL_LEFT, g_h - STATUS_H - TOP_H, 0.969, 0.957, 0.925);
+    HLine(cr, SL_LEFT - 1, TOP_H, g_h - STATUS_H - TOP_H, CL_LINE);
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, 14, TOP_H + 12, 10, 0, "页面");
+    g_nslThumb = 0;
+    for (int i = 0; i < g_deck.np; i++) SlThumb(i, cr);
+
+    /* 中：画布 */
+    int pw = (int)(g_deck.w * g_slScale), ph = (int)(g_deck.h * g_slScale);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.10);
+    cairo_rectangle(cr, g_slOx + 3, g_slOy + 4, pw, ph);
+    cairo_fill(cr);
+    FillR(cr, g_slOx, g_slOy, pw, ph, 1, 1, 1);
+    cairo_set_source_rgb(cr, 0.780, 0.773, 0.749);
+    cairo_set_line_width(cr, 1);
+    cairo_rectangle(cr, g_slOx - 0.5, g_slOy - 0.5, pw + 1, ph + 1);
+    cairo_stroke(cr);
+
+    const QSlPage *pg = &g_deck.p[g_deck.cur];
+    for (int k = 0; k < pg->nb; k++)
+    {
+        const QSlBox *b = &pg->b[k];
+        double bx = g_slOx + b->x * g_slScale + 10 * g_slScale;
+        double by = g_slOy + b->y * g_slScale + 8 * g_slScale;
+        double innerW = (b->w - 20) * g_slScale;
+        int px = (int)SlFpx(b->pt);
+        if (px < 6) px = 6;
+        double lh = px * 1.3;
+        int nl = QSlLineCount(b->t, b->len);
+
+        cairo_save(cr);
+        cairo_rectangle(cr, g_slOx + b->x * g_slScale, g_slOy + b->y * g_slScale,
+                        b->w * g_slScale, b->h * g_slScale);
+        cairo_clip(cr);
+        for (int ln = 0; ln < nl; ln++)
+            SlDrawLine(cr, b, bx, by + ln * lh, innerW, ln);
+        if (k == g_deck.cb && g_caretOn) SlDrawCaret(b, bx, by, innerW);
+        cairo_restore(cr);
+
+        if (k == g_deck.cb)
+        {
+            cairo_set_source_rgb(cr, CL_BLUE);
+            cairo_set_line_width(cr, 1.5);
+            cairo_set_dash(cr, (double[]){ 5, 4 }, 2, 0);
+            cairo_rectangle(cr, g_slOx + b->x * g_slScale + 0.5,
+                            g_slOy + b->y * g_slScale + 0.5,
+                            b->w * g_slScale - 1, b->h * g_slScale - 1);
+            cairo_stroke(cr);
+            cairo_set_dash(cr, NULL, 0, 0);
+        }
+    }
+
+    /* 右：属性 */
+    int rx = g_w - SL_RIGHT;
+    FillR(cr, rx, TOP_H, SL_RIGHT, g_h - STATUS_H - TOP_H, CL_PAPER);
+    HLine(cr, rx, TOP_H, g_h - STATUS_H - TOP_H, CL_LINE);
+    cairo_set_source_rgb(cr, CL_INK);
+    UiText(cr, rx + 16, TOP_H + 14, 12, 1, "文本框");
+    cairo_set_source_rgb(cr, CL_INK3);
+    char info[96];
+    snprintf(info, sizeof(info), "第 %d 页 / 共 %d 页 · 第 %d 个框",
+             g_deck.cur + 1, g_deck.np, g_deck.cb + 1);
+    UiText(cr, rx + 16, TOP_H + 34, 10, 0, info);
+
+    const QSlBox *cb = &pg->b[g_deck.cb];
+    g_nslRb = 0;
+
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, rx + 16, TOP_H + 66, 10, 0, "字号");
+    RoundR(cr, rx + 16, TOP_H + 84, 96, 26, 5, CL_SOFT, 1);
+    char sz[24];
+    snprintf(sz, sizeof(sz), "%d pt", cb->pt);
+    MidText(cr, rx + 16, TOP_H + 84, 96, 26, 11, 0, sz, 0.106, 0.133, 0.173);
+    struct SlHot *h1 = &g_slRb[g_nslRb++];
+    h1->id = X_SL_SZDN; h1->x = rx + 120; h1->y = TOP_H + 84; h1->w = 30; h1->h = 26;
+    RoundR(cr, h1->x, h1->y, h1->w, h1->h, 5, CL_SOFT, 1);
+    MidText(cr, h1->x, h1->y, h1->w, h1->h, 13, 1, "−", 0.290, 0.318, 0.357);
+    struct SlHot *h2 = &g_slRb[g_nslRb++];
+    h2->id = X_SL_SZUP; h2->x = rx + 156; h2->y = TOP_H + 84; h2->w = 30; h2->h = 26;
+    RoundR(cr, h2->x, h2->y, h2->w, h2->h, 5, CL_SOFT, 1);
+    MidText(cr, h2->x, h2->y, h2->w, h2->h, 13, 1, "+", 0.290, 0.318, 0.357);
+
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, rx + 16, TOP_H + 126, 10, 0, "字重");
+    struct SlHot *h3 = &g_slRb[g_nslRb++];
+    h3->id = X_SL_BOLD; h3->x = rx + 16; h3->y = TOP_H + 144; h3->w = 64; h3->h = 26;
+    if (cb->bold) RoundR(cr, h3->x, h3->y, h3->w, h3->h, 5, 0.118, 0.227, 0.420, 1);
+    else RoundR(cr, h3->x, h3->y, h3->w, h3->h, 5, 0.929, 0.910, 0.863, 1);
+    MidText(cr, h3->x, h3->y, h3->w, h3->h, 11, 1, "B 加粗",
+            cb->bold ? 1 : 0.290, cb->bold ? 1 : 0.318, cb->bold ? 1 : 0.357);
+
+    cairo_set_source_rgb(cr, CL_INK3);
+    UiText(cr, rx + 16, TOP_H + 186, 10, 0, "对齐");
+    for (int i = 0; i < 3; i++)
+    {
+        struct SlHot *hb = &g_slRb[g_nslRb++];
+        hb->id = (i == 0) ? X_SL_AL : (i == 1) ? X_SL_AC : X_SL_AR;
+        hb->x = rx + 16 + i * 56;
+        hb->y = TOP_H + 204;
+        hb->w = 48;
+        hb->h = 28;
+        int on = (cb->align == i);
+        if (on) RoundR(cr, hb->x, hb->y, hb->w, hb->h, 5, 0.118, 0.227, 0.420, 1);
+        else RoundR(cr, hb->x, hb->y, hb->w, hb->h, 5, 0.929, 0.910, 0.863, 1);
+        MidText(cr, hb->x, hb->y, hb->w, hb->h, 10, on,
+                i == 0 ? "左" : i == 1 ? "中" : "右",
+                on ? 1 : 0.290, on ? 1 : 0.318, on ? 1 : 0.357);
+    }
+
+    struct SlHot *h4 = &g_slRb[g_nslRb++];
+    h4->id = X_SL_DELBOX;
+    h4->x = rx + 16; h4->y = TOP_H + 270; h4->w = 170; h4->h = 30;
+    RoundR(cr, h4->x, h4->y, h4->w, h4->h, 5, CL_SOFT, 1);
+    MidText(cr, h4->x, h4->y, h4->w, h4->h, 11, 0, "删除这个文本框", 0.290, 0.318, 0.357);
+}
+
+static int SlDeckPt(int vx, int vy, int *dx, int *dy)
+{
+    if (vx < g_slOx || vy < g_slOy) return 0;
+    if (vx > g_slOx + g_deck.w * g_slScale) return 0;
+    if (vy > g_slOy + g_deck.h * g_slScale) return 0;
+    *dx = (int)((vx - g_slOx) / g_slScale);
+    *dy = (int)((vy - g_slOy) / g_slScale);
+    return 1;
+}
+
+static int SlHitBox(int dx, int dy)
+{
+    const QSlPage *pg = &g_deck.p[g_deck.cur];
+    for (int k = pg->nb - 1; k >= 0; k--)
+    {
+        const QSlBox *b = &pg->b[k];
+        if (dx >= b->x && dx <= b->x + b->w && dy >= b->y && dy <= b->y + b->h)
+            return k;
+    }
+    return -1;
+}
+
+/* 点进框里，光标落到最近的字缝 */
+static void SlCaretFromPoint(const QSlBox *b, int dx, int dy, int px)
+{
+    double innerW = b->w - 20;
+    double lh = px * 1.3;
+    int nl = QSlLineCount(b->t, b->len);
+    int line = (int)((dy - b->y - 8) / lh);
+    if (line < 0) line = 0;
+    if (line >= nl) line = nl - 1;
+
+    int s, e;
+    QSlLineRange(b->t, b->len, line, &s, &e);
+    int fw = SlLineWidth(b, line, px, b->bold);
+    double off = 0;
+    if (b->align == 1) off = (innerW - fw) / 2.0;
+    else if (b->align == 2) off = innerW - fw;
+    if (off < 0) off = 0;
+    double rel = dx - b->x - 10 - off;
+
+    int best = 0, bestd = 1 << 30;
+    for (int k = 0; k <= e - s; k++)
+    {
+        wchar_t pre[2048];
+        int m = k;
+        if (m > 2000) m = 2000;
+        if (m > 0) memcpy(pre, b->t + s, (size_t)m * sizeof(wchar_t));
+        pre[m] = 0;
+        char u8[8192];
+        W2U(pre, u8, sizeof(u8));
+        int w = UiTextW(g_cr, px, b->bold, u8);
+        int d = (int)(rel - w);
+        if (d < 0) d = -d;
+        if (d < bestd) { bestd = d; best = k; }
+    }
+    g_deck.care = s + best;
+}
+
+static void SlEnsure(void)
+{
+    if (g_deck.cur < 0) g_deck.cur = 0;
+    if (g_deck.cur >= g_deck.np) g_deck.cur = g_deck.np - 1;
+    const QSlPage *pg = &g_deck.p[g_deck.cur];
+    if (g_deck.cb < 0) g_deck.cb = 0;
+    if (g_deck.cb >= pg->nb) g_deck.cb = pg->nb - 1;
+    int L = QSlBoxLen(&g_deck, g_deck.cur, g_deck.cb);
+    if (g_deck.care > L) g_deck.care = L;
+    if (g_deck.care < 0) g_deck.care = 0;
+}
+
+static void SlideMode(int on)
+{
+    if (on)
+    {
+        if (!g_deckInit) { QSlInit(&g_deck); g_deckInit = 1; }
+        g_pageTab = 2;
+        if (!TabOn(g_tab)) g_tab = TAB_TBL;
+        SlEnsure();
+    }
+    else
+    {
+        g_pageTab = 0;
+        g_tab = TAB_HOME;
+        Relayout();
+    }
+    LayoutRibbon();
+    Say(on ? "QRSL 幻灯片" : "回到文档");
+}
+
+static int QslIsPath(const char *path)
+{
+    int L = (int)strlen(path);
+    return L > 5 && path[L - 5] == '.' &&
+           (path[L - 4] == 'q' || path[L - 4] == 'Q') &&
+           (path[L - 3] == 'r' || path[L - 3] == 'R') &&
+           (path[L - 2] == 's' || path[L - 2] == 'S') &&
+           (path[L - 1] == 'l' || path[L - 1] == 'L');
+}
+
+static void QslOpenPath(const char *path)
+{
+    QSl tmp;
+    QSlInit(&tmp);
+    if (!QSlLoad(&tmp, path))
+    {
+        QSlFree(&tmp);
+        Say("这个 .qrsl 打不开（只认 QRSL 1）");
+        return;
+    }
+    if (g_deckInit) QSlFree(&g_deck);
+    g_deck = tmp;
+    g_deckInit = 1;
+    snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
+    g_deck.cur = 0;
+    g_deck.cb = 0;
+    g_deck.care = 0;
+    SlideMode(1);
+    char m[260];
+    snprintf(m, sizeof(m), "已打开幻灯片：%s（%d 页）", path, g_deck.np);
+    Say(m);
+}
+
+static void QslSavePath(const char *path0)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s", path0);
+    if (!strstr(path, ".qrsl") && !strstr(path, ".QRSL"))
+        strncat(path, ".qrsl", sizeof(path) - strlen(path) - 1);
+    if (!QSlSave(&g_deck, path)) { Say("保存失败，看看路径"); return; }
+    snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
+    g_deck.dirty = 0;
+    char m[260];
+    snprintf(m, sizeof(m), "已保存幻灯片：%s", path);
+    Say(m);
+}
+
+static void SlCharW(wchar_t ch)
+{
+    wchar_t s2[2] = { ch, 0 };
+    QSlInsert(&g_deck, g_deck.cur, g_deck.cb, g_deck.care, s2, 1);
+    g_deck.care++;
+    g_caretOn = 1;
+    SlEnsure();
+}
+
+static void SlMoveCaret(int dir)
+{
+    int L = QSlBoxLen(&g_deck, g_deck.cur, g_deck.cb);
+    g_deck.care += dir;
+    if (g_deck.care < 0) g_deck.care = 0;
+    if (g_deck.care > L) g_deck.care = L;
+    g_caretOn = 1;
+}
+
+static void SlMoveV(int dir)
+{
+    const QSlBox *b = &g_deck.p[g_deck.cur].b[g_deck.cb];
+    int col = 0;
+    int line = SlLineOf(b, g_deck.care, &col);
+    int nl = QSlLineCount(b->t, b->len);
+    int to = line + dir;
+    if (to < 0 || to >= nl)
+    {
+        /* 出了框就换框 */
+        int nb = g_deck.p[g_deck.cur].nb;
+        int k = g_deck.cb + dir;
+        if (k >= 0 && k < nb)
+        {
+            g_deck.cb = k;
+            g_deck.care = 0;
+            SlEnsure();
+            g_caretOn = 1;
+        }
+        return;
+    }
+    int s, e;
+    QSlLineRange(b->t, b->len, to, &s, &e);
+    int c = col;
+    if (c > e - s) c = e - s;
+    g_deck.care = s + c;
+    g_caretOn = 1;
+}
+
+static void SlKey(XKeyEvent *ke, KeySym ks, int shift, int ctrl)
+{
+    (void)shift;
+    if (ctrl)
+    {
+        switch (ks)
+        {
+        case XK_s: case XK_S: RunButton(B_SAVE); return;
+        case XK_o: case XK_O: RunButton(B_OPEN); return;
+        case XK_n: case XK_N: RunButton(X_SL_NEW); return;
+        }
+        return;
+    }
+
+    switch (ks)
+    {
+    case XK_Left:   SlMoveCaret(-1); return;
+    case XK_Right:  SlMoveCaret(1); return;
+    case XK_Up:     SlMoveV(-1); return;
+    case XK_Down:   SlMoveV(1); return;
+    case XK_Home:
+    {
+        const QSlBox *b = &g_deck.p[g_deck.cur].b[g_deck.cb];
+        int col;
+        int line = SlLineOf(b, g_deck.care, &col);
+        int s, e;
+        QSlLineRange(b->t, b->len, line, &s, &e);
+        g_deck.care = s;
+        g_caretOn = 1;
+        return;
+    }
+    case XK_End:
+    {
+        const QSlBox *b = &g_deck.p[g_deck.cur].b[g_deck.cb];
+        int col;
+        int line = SlLineOf(b, g_deck.care, &col);
+        int s, e;
+        QSlLineRange(b->t, b->len, line, &s, &e);
+        g_deck.care = e;
+        g_caretOn = 1;
+        return;
+    }
+    case XK_BackSpace:
+        if (g_deck.care > 0)
+        {
+            QSlErase(&g_deck, g_deck.cur, g_deck.cb, g_deck.care - 1, 1);
+            g_deck.care--;
+            g_deck.dirty = 1;
+            g_caretOn = 1;
+        }
+        return;
+    case XK_Delete:
+        if (g_deck.care < QSlBoxLen(&g_deck, g_deck.cur, g_deck.cb))
+        {
+            QSlErase(&g_deck, g_deck.cur, g_deck.cb, g_deck.care, 1);
+            g_deck.dirty = 1;
+            g_caretOn = 1;
+        }
+        return;
+    case XK_Return: case XK_KP_Enter:
+        SlCharW(L'\n');
+        return;
+    case XK_Tab:
+        g_deck.cb = (g_deck.cb + 1) % g_deck.p[g_deck.cur].nb;
+        g_deck.care = 0;
+        SlEnsure();
+        g_caretOn = 1;
+        return;
+    }
+
+    char buf[256];
+    KeySym dummy;
+    Status st;
+    int n = g_ic ? Xutf8LookupString(g_ic, ke, buf, sizeof(buf) - 1, &dummy, &st)
+                 : XLookupString(ke, buf, sizeof(buf) - 1, &dummy, NULL);
+    if (n <= 0) return;
+    buf[n] = 0;
+    wchar_t wbuf[256];
+    int wn = MultiByteToWideChar(0, 0, buf, n, NULL, 0);
+    if (wn <= 0) return;
+    if (wn > 255) wn = 255;
+    MultiByteToWideChar(0, 0, buf, n, wbuf, wn);
+    for (int i = 0; i < wn; i++) SlCharW(wbuf[i]);
+}
+
 static void DrawSelection(void)
 {
     int a = g_doc.pos, b = g_doc.anchor;
@@ -2234,7 +2832,11 @@ static void DrawAll(void)
 
     FillR(cr, 0, 0, g_w, g_h, CL_DESK);
 
-    if (g_pageTab == 1)
+    if (g_pageTab == 2)
+    {
+        DrawSlideView();
+    }
+    else if (g_pageTab == 1)
     {
         DrawSheetView();
     }
@@ -2733,6 +3335,73 @@ static void RunButton(int id)
     case X_BB:   DoBorderMask(4);  break;
     case X_BL:   DoBorderMask(8);  break;
     case X_QREF: SheetMode(1); break;
+    case X_SL_NEW:
+        if (g_deckInit) QSlFree(&g_deck);
+        QSlInit(&g_deck);
+        g_deckInit = 1;
+        g_deckPath[0] = 0;
+        SlideMode(1);
+        Say("新建了幻灯片（1 页）");
+        break;
+    case X_SL_ADD:
+    {
+        int p2 = QSlAddPage(&g_deck, g_deck.cur);
+        if (p2 < 0) { Say("页数到顶了"); break; }
+        g_deck.cur = p2;
+        g_deck.cb = 0;
+        g_deck.care = 0;
+        SlEnsure();
+        Say("加了一页");
+        break;
+    }
+    case X_SL_DEL:
+        if (QSlDelPage(&g_deck, g_deck.cur) < 0) { Say("只剩一页了"); break; }
+        SlEnsure();
+        Say("删了本页");
+        break;
+    case X_SL_UP:
+        if (QSlMovePage(&g_deck, g_deck.cur, -1) < 0) { Say("已经是第一页"); break; }
+        SlEnsure();
+        break;
+    case X_SL_DOWN:
+        if (QSlMovePage(&g_deck, g_deck.cur, 1) < 0) { Say("已经是最后一页"); break; }
+        SlEnsure();
+        break;
+    case X_SL_BOX:
+    {
+        int nb = QSlAddBox(&g_deck, g_deck.cur);
+        if (nb < 0) { Say("一个页面最多 64 个框"); break; }
+        g_deck.cb = nb;
+        g_deck.care = 0;
+        Say("加了一个文本框");
+        break;
+    }
+    case X_SL_DELBOX:
+        if (QSlDelBox(&g_deck, g_deck.cur, g_deck.cb) < 0) { Say("这页至少留一个框"); break; }
+        SlEnsure();
+        break;
+    case X_SL_BACK: SlideMode(0); break;
+    case X_SL_SZUP:
+    {
+        QSlBox *b = &g_deck.p[g_deck.cur].b[g_deck.cb];
+        if (b->pt < 120) b->pt += 2;
+        g_deck.dirty = 1;
+        break;
+    }
+    case X_SL_SZDN:
+    {
+        QSlBox *b = &g_deck.p[g_deck.cur].b[g_deck.cb];
+        if (b->pt > 8) b->pt -= 2;
+        g_deck.dirty = 1;
+        break;
+    }
+    case X_SL_BOLD:
+        g_deck.p[g_deck.cur].b[g_deck.cb].bold ^= 1;
+        g_deck.dirty = 1;
+        break;
+    case X_SL_AL: g_deck.p[g_deck.cur].b[g_deck.cb].align = 0; g_deck.dirty = 1; break;
+    case X_SL_AC: g_deck.p[g_deck.cur].b[g_deck.cb].align = 1; g_deck.dirty = 1; break;
+    case X_SL_AR: g_deck.p[g_deck.cur].b[g_deck.cb].align = 2; g_deck.dirty = 1; break;
     case X_SH_BACK: SheetMode(0); break;
     case X_SH_NEW:
         if (g_sheetInit) QRefFree(&g_sheet);
@@ -2800,6 +3469,16 @@ static void RunButton(int id)
         break;
     case B_NEW: DoNew(); break;
     case B_OPEN:
+        if (g_pageTab == 2)
+        {
+            g_promptId = B_OPEN;
+            g_promptTitle = "打开幻灯片";
+            g_promptHint = "输入 .qrsl 路径（只认 QRSL 1）";
+            if (g_deckPath[0]) snprintf(g_promptBuf, sizeof(g_promptBuf), "%s", g_deckPath);
+            else DefaultPath(g_promptBuf, sizeof(g_promptBuf));
+            g_promptLen = (int)strlen(g_promptBuf);
+            break;
+        }
         if (g_pageTab == 1)
         {
             g_promptId = B_OPEN;
@@ -2818,6 +3497,22 @@ static void RunButton(int id)
         g_promptLen = (int)strlen(g_promptBuf);
         break;
     case B_SAVE:
+        if (g_pageTab == 2)
+        {
+            if (g_deckPath[0] && !g_deck.dirty) { Say("幻灯片没有改动"); break; }
+            if (g_deckPath[0]) { QslSavePath(g_deckPath); break; }
+            g_promptId = B_SAVE;
+            g_promptTitle = "保存幻灯片为 QRSL";
+            g_promptHint = "输入 .qrsl 路径，没写扩展名会自动补";
+            DefaultPath(g_promptBuf, sizeof(g_promptBuf));
+            {
+                char *dot = strrchr(g_promptBuf, '.');
+                char *sl = strrchr(g_promptBuf, '/');
+                if (dot && sl && dot > sl) *dot = 0;
+            }
+            g_promptLen = (int)strlen(g_promptBuf);
+            break;
+        }
         if (g_pageTab == 1)
         {
             if (g_qrefPath[0] && !g_sheet.dirty) { Say("表格没有改动"); break; }
@@ -3004,8 +3699,16 @@ static void PromptOk(void)
 
     switch (id)
     {
-    case B_OPEN: if (g_pageTab == 1) QrefOpenPath(buf); else DoOpenPath(buf); break;
-    case B_SAVE: if (g_pageTab == 1) QrefSavePath(buf); else DoSavePath(buf); break;
+    case B_OPEN:
+        if (g_pageTab == 2) QslOpenPath(buf);
+        else if (g_pageTab == 1) QrefOpenPath(buf);
+        else DoOpenPath(buf);
+        break;
+    case B_SAVE:
+        if (g_pageTab == 2) QslSavePath(buf);
+        else if (g_pageTab == 1) QrefSavePath(buf);
+        else DoSavePath(buf);
+        break;
     case B_TXT: if (g_pageTab == 1) QrefExportTxt(buf); else DoExportTxt(buf); break;
     case B_IMG:
     {
@@ -3152,6 +3855,11 @@ static void OnKey(XKeyEvent *ke)
         }
     }
 
+    if (g_pageTab == 2)
+    {
+        SlKey(ke, ks, shift, ctrl);
+        return;
+    }
     if (g_pageTab == 1)
     {
         OnKeySheet(ke, ks, shift, ctrl);
@@ -3333,6 +4041,8 @@ int main(int argc, char **argv)
     QDocInit(&g_doc);
     QRefInit(&g_sheet);
     g_sheetInit = 1;
+    QSlInit(&g_deck);
+    g_deckInit = 1;
     DefaultPath(g_path, sizeof(g_path));
     {
         /* 默认路径给个空名，标题显示"未命名" */
@@ -3372,6 +4082,20 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--sheet")) SheetMode(1);
+        else if (!strcmp(argv[i], "--slide")) SlideMode(1);
+        else if (!strcmp(argv[i], "--demo-sl"))
+        {
+            QSlSetText(&g_deck, 0, 0, L"华强南 12 月盘点");
+            QSlSetText(&g_deck, 0, 1, L"三星 S24  12 台\niPhone 7   8 台\niPad A1489  5 台\n松典相机    3 台");
+            int p2 = QSlAddPage(&g_deck, 0);
+            QSlSetText(&g_deck, p2, 0, L"这周要交的东西");
+            QSlSetText(&g_deck, p2, 1, L"1. 把 Brotato 的 v6.7.1 史低归档\n2. 拍机堂那两箱 A1490 结账\n3. QRSL 导出再验一遍");
+            g_deck.cur = 0;
+            g_deck.cb = 1;
+            g_deck.care = 0;
+            g_deck.dirty = 1;
+            SlideMode(1);
+        }
         else if (!strcmp(argv[i], "--demo"))
         {
             static const wchar_t *d[6][4] = {
@@ -3444,11 +4168,14 @@ int main(int argc, char **argv)
                     /* 标题条：文档 / Qref 胶囊 */
                     if (my < TITLE_H)
                     {
-                        for (int i = 0; i < 2; i++)
+                        for (int i = 0; i < 3; i++)
                             if (mx >= g_swR[i].x && mx < g_swR[i].x + g_swR[i].w &&
                                 my >= g_swR[i].y && my < g_swR[i].y + g_swR[i].h)
                             {
-                                g_pageTab = i;
+                                if (i == 2) SlideMode(1);
+                                else if (i == 1) SheetMode(1);
+                                else { if (g_pageTab == 2) SlideMode(0);
+                                       else if (g_pageTab == 1) SheetMode(0); }
                                 break;
                             }
                         break;
@@ -3479,6 +4206,53 @@ int main(int argc, char **argv)
                             }
                         break;
                     }
+                    /* 幻灯片 */
+                    if (g_pageTab == 2)
+                    {
+                        if (mx >= g_w - SL_RIGHT)
+                        {
+                            for (int i = 0; i < g_nslRb; i++)
+                                if (mx >= g_slRb[i].x && mx < g_slRb[i].x + g_slRb[i].w &&
+                                    my >= g_slRb[i].y && my < g_slRb[i].y + g_slRb[i].h)
+                                {
+                                    RunButton(g_slRb[i].id);
+                                    break;
+                                }
+                        }
+                        else if (mx < SL_LEFT)
+                        {
+                            for (int i = 0; i < g_nslThumb; i++)
+                                if (mx >= g_slThumb[i].x && mx < g_slThumb[i].x + g_slThumb[i].w &&
+                                    my >= g_slThumb[i].y && my < g_slThumb[i].y + g_slThumb[i].h)
+                                {
+                                    g_deck.cur = g_slThumb[i].id;
+                                    g_deck.cb = 0;
+                                    g_deck.care = 0;
+                                    SlEnsure();
+                                    break;
+                                }
+                        }
+                        else
+                        {
+                            int dx = 0, dy = 0;
+                            if (SlDeckPt(mx, my, &dx, &dy))
+                            {
+                                int k = SlHitBox(dx, dy);
+                                if (k >= 0)
+                                {
+                                    g_deck.cb = k;
+                                    SlEnsure();
+                                    const QSlBox *b = &g_deck.p[g_deck.cur].b[k];
+                                    int px = (int)SlFpx(b->pt);
+                                    if (px < 6) px = 6;
+                                    SlCaretFromPoint(b, dx, dy, px);
+                                    g_caretOn = 1;
+                                }
+                            }
+                        }
+                        break;
+                    }
+
                     /* Qref 表格 */
                     if (g_pageTab == 1)
                     {
