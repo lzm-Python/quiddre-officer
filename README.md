@@ -6,6 +6,23 @@
 
 ## 当前状态
 
+**1.5 — 老二进制八种格式：打开即可改、可直接存回原格式（Windows / Linux 同一版号）**
+
+从 1.3 起，`.doc/.xls/.ppt/.xlsb` 一直是「只读导入、存成自家格式」。1.5 把这层约定推翻：打开就是原文件本身，改完 Ctrl+S 直接写回原格式，写前自动留一份 `.bak`。
+
+- 新写 OLE2 写入器 `cfbw.c|h`（约 330 行）：`CfbWNew / CfbWAdd / CfbWSave`。512 扇区、64 字节迷你扇区、4096 阈值、`FAT` 与 `MiniFAT` 全部自算，目录按名字排序挂右链。它是后面 `.doc / .ppt` 的地基——把真实 `.ppt` 的两条流原样重打包，LibreOffice 能正常打开，说明打包层可靠。
+- `.xls` 存回（BIFF8，`xlsw.c` 约 560 行）：`BOUNDSHEET` 的 `grbitChr` 必须写 1（否则整表名丢失），单元格值先落分表中间结果再汇编。
+- `.xlsb` 存回（BIFF12，`xlsbw.c` 约 560 行）：包结构 `[Content_Types].xml / _rels/.rels / xl/workbook.bin / xl/_rels/workbook.bin.rels / xl/sharedStrings.bin / xl/styles.bin / xl/worksheets/sheetN.bin`；变长记录头（类型 <0x80 单字节、长度每字节低 7 位续位）。
+- `.doc` 存回（Word 97，`docw.c` 约 640 行）：写 `WordDocument` + `1Table`。四个必踩的坑——FKP 的 `crun` 写在 `base+511`（最后一字节）、CHPX 项自带 1 字节 `cb` 前缀、`grpprl` 项 2 字节对齐、`Pcdt` 的 `lcb = 2*4+8 = 16`。
+- `.ppt` 存回（PowerPoint 97，`pptw.c` 约 380 行）：写 `PowerPoint Document` + `Current User` 两条流。记录头是 `recVer` 在低 4 位、`recInstance` 在高 12 位（`rh = (inst<<4)|ver`）；真实文件的 `Slide` 容器平铺在顶层，`Document` 只装 `DocumentAtom` 与三个 `SlideListWithText`。
+- `.wri / .prc / .pdb` 存回：`WriSave` / `PrcSave`，PDB 头全大端（`BePut16/BePut32`）；`WriLoad` 长度门限从 `0x100` 放到 `0x82`，小文件才读得进来。
+- `.pdf`：本质是排版重导出（不是逐字节回写），导入后改完存回会生成按当前排版重排的新 PDF，原件进 `.bak`。
+- 接线：打开时不再生成 `.qrof/.qref/.qrsl` 副本，直接持有原路径；文档、表格、幻灯片三处 Ctrl+S 都走「能回写原格式就直写」的前置判断（Windows 键盘分支也补了）。
+- 修读侧两处：`.ppt` 的 `TextChars` 里 `0x0D` 要变成模型里的换行，否则整框挤成一行；存回后一页只有一条文字槽，读回时按首个换行拆成标题与正文。
+- 验证：Windows 侧八种格式逐个真开真存（`.xls 6656→3584`、`.xlsb 1194→3518`、`.doc 9216→5632`、`.ppt 462336→3072`、`.wri 242→242`、`.prc 151→147`、`.pdf 82718→82020`，全部生成 `.bak`），再用 `xlrd / pyxlsb / olefile / pypdf` 交叉校验：`.xls` 两表数值与中文全对、`.xlsb` 两表全对、`.doc/.ppt` 双流结构正确、`.pdf` 文字可抽。Linux 侧同一批文件 GUI 存回同样通过，另加 `读 a.ppt → 写 → 读回` 闭环，页数、标题、正文、多段换行完全一致。
+- 体积：Windows exe 1,685,023 B、Setup 2,368,526 B、portable 1,252,306 B；Linux 二进制 617,024 B、tar.gz 981,018 B、deb 751,440 B。
+- 已知限制：`.ppt` 只保留文字与页序，版式/图片/动画不写回（跨软件打开只剩文字层）；`.doc` 图片不写 `Data` 流、表格降级为制表符、列表降级普通段落、颜色走 16 色调色板；`.xls/.xlsb` 公式只写结果值不写公式文本。
+
 **1.4 — .xlsb 二进制工作簿只读、.doc 补上字符与段落格式（Windows / Linux 同一版号）**
 
 1.3 把老二进制打通但只出文字，1.4 补两块：`.xlsb` 从零做起，`.doc` 把 1.3 省掉的格式补齐。
@@ -364,10 +381,15 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 | .csv | ✓ | ✓ | 0.9.7 起直接读写：BOM 探测、UTF-8 / GBK、引号转义 |
 | .tsv | ✓ | ✓ | 同上，分隔符为制表符 |
 | .docx | ✓ | ✓ | 0.9.5 起直接改直接存回（原文件留 .bak）；0.9.0 的只读导入仍保留 |
-| .doc | 转换 | 转换 | 需要外部转换器，不做原生写回 |
+| .doc | ✓ | ✓ | 1.5 起打开即可改、Ctrl+S 直接写回 Word 97 原文件（写前留 .bak）；图片/表格/列表降级写回 |
 | .xlsx | ✓ | ✓ | 0.9.5 起直接改直接存回，0.9.6 补合并单元格与单元格图片；不做透视与图表全量 |
 | .pptx | ✓ | ✓ | 0.9.5 起直接改直接存回，0.9.6 保住占位符样式/图表/SmartArt；不做母版与动画 |
-| .pdf | 只读 | 导出 | 0.9.0 起可导出 PDF（A4 实物尺寸）；读入转 TXT/DOCX 仍待做 |
+| .xls | ✓ | ✓ | 1.3 只读，1.5 起写回 BIFF8 原格式 |
+| .xlsb | ✓ | ✓ | 1.4 只读，1.5 起写回 BIFF12 原格式（二进制工作簿） |
+| .ppt | ✓ | ✓ | 1.3 只读，1.5 起写回 PowerPoint 97；只保文字与页序，版式/图片不写回 |
+| .wri | ✓ | ✓ | 1.5 起写回 Windows Write（3.x 裸文件 / 95 后的 OLE） |
+| .prc / .pdb | ✓ | ✓ | 1.5 起写回 PalmDoc / Mobipocket，PDB 头大端 |
+| .pdf | ✓ | ✓ | 1.5 起导入改完存回：按当前排版重排导出，非逐字节回写，原件进 .bak |
 
 ## 路线
 
@@ -376,11 +398,13 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 3. ~~表格引擎：行=段落 + 零宽单元格分隔符、逐格断行、整行不跨页~~（0.8.0 完成）
 4. ~~表格增强：合并/独立边框/表头跨页/列宽拖拽~~（0.9.0 完成）
 5. ~~docx 解包：自带 INFLATE + 标签级 XML（不引 zlib/libxml2）~~（0.9.0 完成，只读）
-6. 幻灯片渲染（PPTX）
-7. PDF 判读与转换
+6. ~~幻灯片渲染（PPTX）~~（0.9.3 完成）
+7. ~~PDF 判读与转换~~（0.9.8 导入、1.5 重排存回）
 8. 体积压缩（目标安装包 12–15 MB）
 9. ~~Linux 版：平台垫层 + cairo 外壳 + 绿色版/.deb~~（0.8.0-linux 完成）
 10. ~~剪贴板与 JPEG 解码补齐~~（0.9.0 完成）
+11. 老二进制写回全量对齐 Office 原版版式（`.ppt` 母版/绘图树、`.doc` 图片与表格）
+12. 1.6：`.wps / .et / .dps` 之外的冷门补充与批量转换
 
 ## 版权
 
