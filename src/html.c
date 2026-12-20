@@ -273,13 +273,18 @@ static void RunHTML(HB *b, const QRun *r)
     }
     if (r->len <= 0) return;
 
-    int styled = (r->size != 12) || r->bold || r->under;
+    int styled = (r->size != 12) || r->bold || r->under || r->italic || r->vert || r->face || r->color;
     if (!styled) { HBe(b, r->text, r->len); return; }
 
     HBs(b, "<span style=\"");
     if (r->size != 12) HBf(b, "font-size:%dpt;", r->size);
     if (r->bold) HBs(b, "font-weight:bold;");
+    if (r->italic) HBs(b, "font-style:italic;");
     if (r->under) HBs(b, "text-decoration:underline;");
+    if (r->color) HBf(b, "color:#%06X;", r->color);
+    if (r->face) HBf(b, "font-family:'%s';", QDocFaceName(r->face));
+    if (r->vert == 1) HBs(b, "vertical-align:super;");
+    else if (r->vert == -1) HBs(b, "vertical-align:sub;");
     HBs(b, "\">");
     HBe(b, r->text, r->len);
     HBs(b, "</span>");
@@ -407,10 +412,25 @@ typedef struct {
     int      hadTh;
 } HTbl;
 
+static int EqIW(const wchar_t *a, const wchar_t *b)
+{
+    while (*a && *b)
+    {
+        wchar_t x = *a, y = *b;
+        if (x >= L'A' && x <= L'Z') x = (wchar_t)(x - L'A' + L'a');
+        if (y >= L'A' && y <= L'Z') y = (wchar_t)(y - L'A' + L'a');
+        if (x != y) return 0;
+        a++; b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
 typedef struct {
     QDoc *d;
     int   par;
     int   size, bold, under;
+    int   italic, vert, face;      /* 1.2 */
+    unsigned int color;
     int   align, list, indent, quote;
     int   inTbl;
     HTbl  tb;
@@ -641,6 +661,10 @@ static void Emit(HCtx *h, const wchar_t *s, int n)
     if (h->par < 0) return;
     QDoc *d = h->d;
     d->pos = d->anchor = QDocOffset(d, h->par, d->paras[h->par].len);
+    d->curItalic = h->italic;
+    d->curVert = h->vert;
+    d->curFace = h->face;
+    d->curColor = h->color;
     QDocInsert(d, s, n, h->size, h->bold, h->under);
 }
 
@@ -1026,16 +1050,53 @@ static void HandleTag(HCtx *h, const wchar_t *t, int tn, int closing, int selfcl
 
     if (EqI(name, nn, "b") || EqI(name, nn, "strong")) { h->bold = closing ? 0 : 1; return; }
     if (EqI(name, nn, "u") || EqI(name, nn, "ins")) { h->under = closing ? 0 : 1; return; }
-    if (EqI(name, nn, "i") || EqI(name, nn, "em") || EqI(name, nn, "del") || EqI(name, nn, "s")) return;
+    if (EqI(name, nn, "i") || EqI(name, nn, "em")) { h->italic = closing ? 0 : 1; return; }
+    if (EqI(name, nn, "del") || EqI(name, nn, "s")) return;
+    if (EqI(name, nn, "sup")) { h->vert = closing ? 0 : 1; return; }
+    if (EqI(name, nn, "sub")) { h->vert = closing ? 0 : -1; return; }
     if (EqI(name, nn, "a") || EqI(name, nn, "code") || EqI(name, nn, "small") ||
-        EqI(name, nn, "sub") || EqI(name, nn, "sup") || EqI(name, nn, "label")) return;
+        EqI(name, nn, "label")) return;
 
     if (EqI(name, nn, "span") || EqI(name, nn, "font"))
     {
-        if (closing) { h->size = 12; h->bold = 0; h->under = 0; return; }
+        if (closing)
+        {
+            h->size = 12; h->bold = 0; h->under = 0;
+            h->italic = 0; h->vert = 0; h->face = 0; h->color = 0;
+            return;
+        }
         if (Attr(t, tn, "style", style, 4096))
         {
             if (StyleVal(style, "font-size", val, 512)) { int v = PtVal(val); if (v > 0) h->size = v; }
+            if (StyleVal(style, "font-style", val, 512))
+            {
+                if (wcsstr(val, L"italic") || wcsstr(val, L"oblique")) h->italic = 1;
+            }
+            if (StyleVal(style, "vertical-align", val, 512))
+            {
+                if (wcsstr(val, L"super")) h->vert = 1;
+                else if (wcsstr(val, L"sub")) h->vert = -1;
+            }
+            if (StyleVal(style, "color", val, 512))
+            {
+                /* #RRGGBB；命名色只认 white/black/red/blue/green/gray */
+                if (val[0] == L'#')
+                {
+                    wchar_t hx[8]; int k = 0;
+                    for (int i = 1; i <= 6 && val[i]; i++) hx[k++] = val[i];
+                    hx[k] = 0;
+                    h->color = (unsigned int)wcstoul(hx, NULL, 16) & 0xFFFFFFu;
+                }
+                else if (!EqIW(val, L"black")) h->color = 0;
+                else if (!EqIW(val, L"red")) h->color = 0xC00000;
+                else if (!EqIW(val, L"blue")) h->color = 0x0000C0;
+                else if (!EqIW(val, L"green")) h->color = 0x008000;
+                else if (!EqIW(val, L"gray") || !EqIW(val, L"grey")) h->color = 0x808080;
+            }
+            if (StyleVal(style, "font-family", val, 512))
+            {
+                h->face = QDocFaceFromName(val);
+            }
             if (StyleVal(style, "font-weight", val, 512))
             {
                 if (HasI(val, "bold") || PtVal(val) >= 600) h->bold = 1;

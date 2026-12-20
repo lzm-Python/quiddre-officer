@@ -13,6 +13,7 @@
 
 /* 垫层里的编码转换与字体描述（见 shim.c） */
 PangoFontDescription *qplat_font_desc(int pt, int bold);
+PangoFontDescription *qplat_font_desc_ex(int pt, int bold, int italic, int face);
 
 static int g_guides = 1;
 
@@ -56,10 +57,19 @@ static PangoContext *PCtx(cairo_t *cr)
 
 /* 单字 PangoLayout 缓存：绘制与定位都靠它，避免每帧重建 */
 #define LC 4096
-struct LEnt { int pt, bold; wchar_t c; PangoLayout *lay; void *desc; };
+struct LEnt { int pt, bold, italic, face; wchar_t c; PangoLayout *lay; void *desc; };
 static struct LEnt g_lc[LC];
 
+static PangoLayout *CharLayoutEx(cairo_t *cr, int pt, int bold, int italic, int face,
+                                wchar_t c, int *w, int *baseline);
+
 static PangoLayout *CharLayout(cairo_t *cr, int pt, int bold, wchar_t c, int *w, int *baseline)
+{
+    return CharLayoutEx(cr, pt, bold, 0, 0, c, w, baseline);
+}
+
+static PangoLayout *CharLayoutEx(cairo_t *cr, int pt, int bold, int italic, int face,
+                                wchar_t c, int *w, int *baseline)
 {
     unsigned h = ((unsigned)pt * 131u) ^ ((unsigned)bold << 7) ^ (unsigned)c;
     struct LEnt *e = &g_lc[h % LC];
@@ -73,7 +83,7 @@ static PangoLayout *CharLayout(cairo_t *cr, int pt, int bold, wchar_t c, int *w,
     if (e->desc) { pango_font_description_free((PangoFontDescription *)e->desc); e->desc = NULL; }
 
     PangoLayout *lay = pango_cairo_create_layout(cr);
-    PangoFontDescription *d = qplat_font_desc(pt, bold);
+    PangoFontDescription *d = qplat_font_desc_ex(pt, bold, italic, face);
     pango_layout_set_font_description(lay, d);
     pango_layout_set_width(lay, -1);
     char u8[8];
@@ -91,7 +101,8 @@ static PangoLayout *CharLayout(cairo_t *cr, int pt, int bold, wchar_t c, int *w,
     }
     pango_layout_set_text(lay, u8, n);
 
-    e->pt = pt; e->bold = bold; e->c = c; e->lay = lay; e->desc = d;
+    e->pt = pt; e->bold = bold; e->italic = italic; e->face = face;
+    e->c = c; e->lay = lay; e->desc = d;
     if (w) { int pw = 0, ph = 0; pango_layout_get_pixel_size(lay, &pw, &ph); *w = pw; }
     if (baseline) *baseline = pango_layout_get_baseline(lay) / PANGO_SCALE;
     return lay;
@@ -111,20 +122,44 @@ void RenderFlushFontCache(void)
 
 int RenderCharW(int pt, int bold, wchar_t c)
 {
+    return RenderCharWEx(pt, bold, 0, 0, c);
+}
+
+int RenderCharWEx(int pt, int bold, int italic, int face, wchar_t c)
+{
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
     cairo_t *cr = cairo_create(s);
     int w = 0;
-    CharLayout(cr, pt, bold, c, &w, NULL);
+    CharLayoutEx(cr, pt, bold, italic, face, c, &w, NULL);
     cairo_destroy(cr);
     cairo_surface_destroy(s);
     return w;
 }
+
+static void DrawTextEx(cairo_t *cr, int pt, int bold, int under, int italic, int face,
+                       int vert, const wchar_t *s, int from, int to, int x, int baseline,
+                       double r, double g, double b);
 
 /* 画一串同格式文字：逐字走，位置与 LayoutCharW 完全对齐 */
 static void DrawText(cairo_t *cr, int pt, int bold, int under,
                      const wchar_t *s, int from, int to, int x, int baseline,
                      double r, double g, double b)
 {
+    DrawTextEx(cr, pt, bold, under, 0, 0, 0, s, from, to, x, baseline, r, g, b);
+}
+
+/* 1.2：斜体 / 字体族 / 颜色 / 上下标都从这里过 */
+static void DrawTextEx(cairo_t *cr, int pt, int bold, int under, int italic, int face,
+                       int vert, const wchar_t *s, int from, int to, int x, int baseline,
+                       double r, double g, double b)
+{
+    int eff = pt, dy = 0;
+    if (vert)
+    {
+        eff = (pt * 58 + 50) / 100;
+        if (eff < 4) eff = 4;
+        dy = (vert > 0) ? -(pt * 34 / 100) : (pt * 12 / 100);
+    }
     cairo_set_source_rgb(cr, r, g, b);
     int xx = x;
     for (int i = from; i < to; i++)
@@ -133,8 +168,8 @@ static void DrawText(cairo_t *cr, int pt, int bold, int under,
         if (c == QCELL_CH || c == QIMG_CH) continue;
         if (c == L'\r' || c == L'\n') continue;
         int w = 0, base = 0;
-        PangoLayout *lay = CharLayout(cr, pt, bold, c, &w, &base);
-        cairo_move_to(cr, xx, baseline - base);
+        PangoLayout *lay = CharLayoutEx(cr, eff, bold, italic, face, c, &w, &base);
+        cairo_move_to(cr, xx, baseline - base + dy);
         pango_cairo_show_layout(cr, lay);
         xx += w;
     }
@@ -436,11 +471,22 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
 
             /* a/b 是段落偏移，rn->text 从 run 头开始：减 rs 才是数组下标 */
             int ra = a - rs, rb = b - rs;
-            DrawText(cr, rn->size, rn->bold, rn->under, rn->text, ra, rb, x, baseline,
-                     0.09, 0.09, 0.09);
+            double cr_ = 0.09, cg_ = 0.09, cb_ = 0.09;
+            if (rn->color)
+            {
+                cr_ = ((rn->color >> 16) & 0xFF) / 255.0;
+                cg_ = ((rn->color >> 8) & 0xFF) / 255.0;
+                cb_ = (rn->color & 0xFF) / 255.0;
+            }
+            DrawTextEx(cr, rn->size, rn->bold, rn->under, rn->italic, rn->face, rn->vert,
+                       rn->text, ra, rb, x, baseline, cr_, cg_, cb_);
             for (int k = ra; k < rb; k++)
                 if (rn->text[k] != QCELL_CH && rn->text[k] != QIMG_CH)
-                    x += RenderCharW(rn->size, rn->bold, rn->text[k]);
+                {
+                    int eff = rn->vert ? (rn->size * 58 + 50) / 100 : rn->size;
+                    if (rn->vert && eff < 4) eff = 4;
+                    x += RenderCharWEx(eff, rn->bold, rn->italic, rn->face, rn->text[k]);
+                }
         }
     }
 

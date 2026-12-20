@@ -34,11 +34,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Quiddre"
             VALUE "FileDescription", "Quiddre Officer"
-            VALUE "FileVersion", "1.1"
+            VALUE "FileVersion", "1.2"
             VALUE "InternalName", "QuiddreOfficer"
             VALUE "OriginalFilename", "QuiddreOfficer.exe"
             VALUE "ProductName", "Quiddre Officer"
-            VALUE "ProductVersion", "1.1"
+            VALUE "ProductVersion", "1.2"
             VALUE "LegalCopyright", "© 2026 Quiddre (LZM). All Rights Reserved."
         END
     END

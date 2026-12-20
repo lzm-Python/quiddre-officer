@@ -175,6 +175,7 @@ static void UnescapeAppend(wchar_t **out, int *n, int *cap, const char *s, int l
 
 typedef struct {
     QDoc *d;
+    int ital, vert;      /* 1.2：当前 <i>/<sup> 状态（电子书正文不做嵌套） */
     int   first;
     int   dirty;
 } ECtx;
@@ -243,6 +244,8 @@ static void EpText(ECtx *c, const wchar_t *w, int n)
     d->curSize = 12;
     d->curBold = 0;
     d->curUnder = 0;
+    d->curItalic = c->ital;      /* 1.2 */
+    d->curVert = c->vert;
     for (int i = 0; i < n; i++)
     {
         wchar_t ch = w[i];
@@ -296,6 +299,36 @@ static void EplChapter(ECtx *c, const char *s, int len)
             else if (nn == 3 && CiEq(nm, "div", 3)) isBlock = 1;
             else if (nn == 4 && (CiEq(nm, "body", 4) || CiEq(nm, "html", 4))) isBlock = 1;
             else if (nn == 2 && CiEq(nm, "br", 2)) isBlock = 2;
+
+            /* 1.2：斜体与上下标：切换格式前先把缓冲区吐出去 */
+            if (nn == 1 && (nm[0] == 'i' || nm[0] == 'I'))
+            {
+                if (inBody && bn > 0) { EpText(c, buf, bn); bn = 0; }
+                c->ital = closing ? 0 : 1;
+                i = j + 1;
+                continue;
+            }
+            if (nn == 2 && CiEq(nm, "em", 2))
+            {
+                if (inBody && bn > 0) { EpText(c, buf, bn); bn = 0; }
+                c->ital = closing ? 0 : 1;
+                i = j + 1;
+                continue;
+            }
+            if (nn == 3 && CiEq(nm, "sup", 3))
+            {
+                if (inBody && bn > 0) { EpText(c, buf, bn); bn = 0; }
+                c->vert = closing ? 0 : 1;
+                i = j + 1;
+                continue;
+            }
+            if (nn == 3 && CiEq(nm, "sub", 3))
+            {
+                if (inBody && bn > 0) { EpText(c, buf, bn); bn = 0; }
+                c->vert = closing ? 0 : -1;
+                i = j + 1;
+                continue;
+            }
 
             if (!closing && nn == 6 && CiEq(nm, "script", 6)) skip = 1;
             else if (!closing && nn == 5 && CiEq(nm, "style", 5)) skip = 1;

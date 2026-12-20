@@ -27,6 +27,7 @@
 #include "qref.h"
 #include "qsl.h"
 #include "oofile.h"
+#include "ofd.h"
 #include "md.h"
 #include "csv.h"
 #include "rtf.h"
@@ -39,7 +40,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.1"
+#define APP_VER  "1.2"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -52,7 +53,9 @@ enum {
     B_COPY, B_CUT, B_PASTE,               /* 剪贴板 */
     B_PDF, B_PRINT,                       /* 导出 PDF、打印 */
     B_MERGE, B_MERGV, B_BORDER, B_THEAD,  /* 合并右、合并下、边框、表头 */
-    B_IMGSL, B_IMGSH                      /* 插图：幻灯片 / 表格格内 */
+    B_IMGSL, B_IMGSH,                     /* 插图：幻灯片 / 表格格内 */
+    B_ITAL, B_SUP, B_SUB, B_COLOR, B_FACE, /* 1.2 字符格式 */
+    B_SHEETADD, B_SHEETNEXT, B_NUMFMT      /* 1.2 表格：新表/切表/数字格式 */
 };
 
 #define TITLE_H   34
@@ -546,6 +549,69 @@ static void FmtToggleUnder(void)
     ApplyCharSel(2, u ? 0 : 1);
 }
 
+/* 1.2：取光标处扩展格式（斜体/上下标/字体族/颜色） */
+static void FmtGetExt(int *ital, int *vert, int *face, unsigned int *color)
+{
+    int sz, b, u;
+    *ital = 0; *vert = 0; *face = 0; *color = 0;
+    QDocCharFmtEx(&g_doc, g_doc.pos, &sz, &b, &u, ital, vert, face, color);
+}
+
+static void FmtToggleItalic(void)
+{
+    int it, v, f;
+    unsigned int c;
+    FmtGetExt(&it, &v, &f, &c);
+    ApplyCharSel(3, it ? 0 : 1);
+}
+
+static void FmtToggleSup(void)
+{
+    int it, v, f;
+    unsigned int c;
+    FmtGetExt(&it, &v, &f, &c);
+    ApplyCharSel(4, v == 1 ? 0 : 1);
+}
+
+static void FmtToggleSub(void)
+{
+    int it, v, f;
+    unsigned int c;
+    FmtGetExt(&it, &v, &f, &c);
+    ApplyCharSel(4, v == -1 ? 0 : -1);
+}
+
+static void FmtColor(void)
+{
+    static const unsigned int pal[5] = { 0x000000, 0xC00000, 0x0000C0, 0x007A33, 0xB8860B };
+    int it, v, f;
+    unsigned int c;
+    FmtGetExt(&it, &v, &f, &c);
+    int k = 0;
+    for (int i = 0; i < 5; i++) if (pal[i] == c) { k = i; break; }
+    unsigned int next = pal[(k + 1) % 5];
+    int a = g_doc.pos < g_doc.anchor ? g_doc.pos : g_doc.anchor;
+    int b = g_doc.pos < g_doc.anchor ? g_doc.anchor : g_doc.pos;
+    UndoPush();
+    QDocSetCharColor(&g_doc, a, b, next);
+    QDocSetCurExt(&g_doc, it, v, f, next);
+    char m[64];
+    snprintf(m, sizeof(m), "字色：%06X", next);
+    Say(m);
+}
+
+static void FmtFace(void)
+{
+    int it, v, f;
+    unsigned int c;
+    FmtGetExt(&it, &v, &f, &c);
+    int next = (f + 1) % 8;
+    ApplyCharSel(5, next);
+    char m[96];
+    snprintf(m, sizeof(m), "字体：%s", QDocFaceName(next));
+    Say(m);
+}
+
 static void FmtSize(int delta)
 {
     int s, b, u;
@@ -645,6 +711,7 @@ static void DoOpenPath(const char *path)
     int isHtml = ExtIs(path, ".html") || ExtIs(path, ".htm");
     int isTxt = ExtIs(path, ".txt");
     int isWpl = ExtIs(path, ".wpl");
+    int isOfdFmt = ExtIs(path, ".ofd");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
                    ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri");
     int ok;
@@ -655,6 +722,7 @@ static void DoOpenPath(const char *path)
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
     else if (isWpl) ok = WplLoad(&nd, wp);
+    else if (isOfdFmt) ok = OfdLoad(&nd, wp);
     else if (isOfdDoc) ok = OFDocOpen(&nd, wp);
     else ok = QrofLoad(&nd, wp);
     if (!ok)
@@ -680,7 +748,8 @@ static void DoOpenPath(const char *path)
     QDocSyncCaretFmt(&g_doc);
     Relayout();
     g_scroll = 0;
-    Say(isMd ? "已打开 Markdown，Ctrl+S 存回 .md"
+    Say(isOfdFmt ? "已打开 OFD 版式文件，Ctrl+S 另存"
+              : isMd ? "已打开 Markdown，Ctrl+S 存回 .md"
               : (isDocx ? "已导入 DOCX，保存时会存成 QROF"
                         : (isRtf ? "已打开 RTF，Ctrl+S 存回 .rtf"
                                  : (isPdf ? "已导入 PDF（重排成可编辑文字），保存时选格式"
@@ -725,6 +794,14 @@ static void DoSavePath(const char *path0)
         if (!TxtSaveEnc(&g_doc, wp, TXT_UTF8)) { Say("文本写不进去，看看路径"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
         Say("已存成纯文本（UTF-8）");
+        return;
+    }
+    if (ExtIs(path, ".ofd"))
+    {
+        U2W(path, wp, 1024);
+        if (!OfdSave(&g_doc, wp)) { Say("OFD 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存成 OFD 版式文件");
         return;
     }
     if (ExtIs(path, ".odt") || ExtIs(path, ".epub") || ExtIs(path, ".docx"))
@@ -807,6 +884,7 @@ enum {
     X_MC, X_MW, X_MN, X_BON, X_BOFF, X_BT, X_BR, X_BB, X_BL,
     X_QREF, X_ABOUT,
     X_SH_NEW, X_SH_ADDR, X_SH_ADDC, X_SH_DELR, X_SH_DELC, X_SH_CLR, X_SH_TXT, X_SH_BACK,
+    X_SH_SADD, X_SH_SNEXT, X_SH_FMT,      /* 1.2 */
     X_SL_NEW, X_SL_ADD, X_SL_DEL, X_SL_UP, X_SL_DOWN, X_SL_BOX, X_SL_DELBOX, X_SL_BACK,
     X_SL_SZUP, X_SL_SZDN, X_SL_BOLD, X_SL_AL, X_SL_AC, X_SL_AR,
     X_SL_IMG, X_SL_DELIMG, X_SL_FIT, X_SL_BIG, X_SL_SMALL,
@@ -846,7 +924,8 @@ enum {
     I_BOLD, I_UNDER, I_AL, I_AC, I_AR, I_LIST, I_NUM, I_SPACE, I_LINE, I_INDENT,
     I_UNDO, I_REDO, I_FIND, I_COPY, I_CUT, I_PASTE,
     I_TABLE, I_IMAGE, I_HEADER, I_FOOTER, I_MERGE_R, I_MERGE_D, I_BORDER, I_THEAD,
-    I_PAPER, I_MARGIN, I_ZIN, I_ZOUT, I_HELP
+    I_PAPER, I_MARGIN, I_ZIN, I_ZOUT, I_HELP,
+    I_ITAL, I_SUP, I_SUB, I_COLOR, I_FACE, I_SHEETADD, I_SHEETNEXT, I_NUMFMT
 };
 
 /* 配色 */
@@ -974,6 +1053,53 @@ static void DrawIco(cairo_t *cr, int ico, double x, double y, double s,
         break;
     case I_BOLD:
         MidText(cr, x, y, s, s, (int)(s * 0.95), 1, "B", r, g, b);
+        break;
+    case I_ITAL:
+        MidText(cr, x, y, s, s, (int)(s * 0.95), 0, "I", r, g, b);
+        cairo_move_to(cr, x + s * 0.34, y + s * 0.10);
+        cairo_line_to(cr, x + s * 0.30, y + s * 0.62);
+        cairo_line_to(cr, x + s * 0.64, y + s * 0.62);
+        cairo_stroke(cr);
+        break;
+    case I_SUP:
+        MidText(cr, x - s * 0.10, y + s * 0.18, s, s, (int)(s * 0.62), 0, "x", r, g, b);
+        MidText(cr, x + s * 0.42, y - s * 0.16, s * 0.6, s * 0.6, (int)(s * 0.42), 1, "2", r, g, b);
+        break;
+    case I_SUB:
+        MidText(cr, x - s * 0.10, y - s * 0.02, s, s, (int)(s * 0.62), 0, "x", r, g, b);
+        MidText(cr, x + s * 0.42, y + s * 0.26, s * 0.6, s * 0.6, (int)(s * 0.42), 1, "2", r, g, b);
+        break;
+    case I_COLOR:
+        cairo_set_source_rgb(cr, 0.75, 0.0, 0.0);
+        cairo_arc(cr, x + s * 0.36, y + s * 0.36, s * 0.20, 0, 6.2832);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 0.0, 0.25, 0.75);
+        cairo_arc(cr, x + s * 0.56, y + s * 0.56, s * 0.20, 0, 6.2832);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 0.0, 0.55, 0.20);
+        cairo_arc(cr, x + s * 0.32, y + s * 0.66, s * 0.16, 0, 6.2832);
+        cairo_fill(cr);
+        break;
+    case I_FACE:
+        MidText(cr, x, y, s, s, (int)(s * 0.80), 1, "A", r, g, b);
+        break;
+    case I_SHEETADD:
+        cairo_rectangle(cr, x + 2 * u, y + 2 * u, 9 * u, 11 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 8.5 * u, y + 6 * u);
+        cairo_line_to(cr, x + 13.5 * u, y + 6 * u);
+        cairo_move_to(cr, x + 11 * u, y + 3.5 * u);
+        cairo_line_to(cr, x + 11 * u, y + 8.5 * u);
+        cairo_stroke(cr);
+        break;
+    case I_SHEETNEXT:
+        cairo_rectangle(cr, x + 1.6 * u, y + 2 * u, 9 * u, 11 * u);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, x + 4.6 * u, y + 2 * u, 9 * u, 11 * u);
+        cairo_stroke(cr);
+        break;
+    case I_NUMFMT:
+        MidText(cr, x, y, s, s, (int)(s * 0.70), 0, "0.0", r, g, b);
         break;
     case I_UNDER:
         MidText(cr, x, y - s * 0.08, s, s, (int)(s * 0.95), 0, "U", r, g, b);
@@ -1290,6 +1416,12 @@ static void LayoutRibbon(void)
         x += 6;
         RibStack3(TAB_HOME, x, yb, 88,
                   B_COPY, I_COPY, "复制", B_CUT, I_CUT, "剪切", B_PASTE, I_PASTE, "粘贴");
+        x += 96;
+        RibStack2(TAB_HOME, x, yb, 84, B_ITAL, I_ITAL, "斜体", B_SUP, I_SUP, "上标");
+        x += 90;
+        RibStack2(TAB_HOME, x, yb, 84, B_SUB, I_SUB, "下标", B_COLOR, I_COLOR, "字色");
+        x += 90;
+        RibBig(TAB_HOME, &x, yb, B_FACE, I_FACE, "字体");
 
         /* 插入 */
         x = 14;
@@ -1373,6 +1505,10 @@ static void LayoutRibbon(void)
         x += 120;
         RibBig(TAB_TBL, &x, yb, X_SH_IMG,    I_IMAGE,  "插入图片");
         RibBig(TAB_TBL, &x, yb, X_SH_DELIMG, I_BORDER, "删图片");
+        x += 6;
+        RibBig(TAB_TBL, &x, yb, X_SH_SADD,  I_SHEETADD,  "新工作表");
+        RibBig(TAB_TBL, &x, yb, X_SH_SNEXT, I_SHEETNEXT, "切换工作表");
+        RibBig(TAB_TBL, &x, yb, X_SH_FMT,   I_NUMFMT,    "数字格式");
     }
 
     /* 视图 */
@@ -1515,6 +1651,9 @@ static void PaintRibbon(void)
         int on = 0;
         if (r->id == B_BOLD && g_doc.curBold) on = 1;
         if (r->id == B_UNDER && g_doc.curUnder) on = 1;
+        if (r->id == B_ITAL && g_doc.curItalic) on = 1;
+        if (r->id == B_SUP && g_doc.curVert == 1) on = 1;
+        if (r->id == B_SUB && g_doc.curVert == -1) on = 1;
         int al = CurAlign();
         if (r->id == B_LEFT && al == 0) on = 1;
         if (r->id == B_CENTER && al == 1) on = 1;
@@ -2110,7 +2249,8 @@ static void DrawSheetView(void)
             if (x + w < bl) continue;
             int cur = (r == g_sheet.cr && c == g_sheet.cc);
             FillR(cr, x, y, w, rh, cur ? 0.910 : 1.0, cur ? 0.929 : 1.0, cur ? 0.973 : 1.0);
-            const wchar_t *t = QRefCell(&g_sheet, r, c);
+            wchar_t dbuf[256];
+            const wchar_t *t = QRefDisp(&g_sheet, r, c, dbuf, 256);
             if (t[0]) ShCellText(cr, x, y, w, rh, t);
             /* 格内图片 */
             int il = 0;
@@ -2257,6 +2397,7 @@ static void ShAfterEdit(void)
 {
     if (g_sheet.ce > QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
         g_sheet.ce = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
+    QRefRecalc(&g_sheet);         /* 1.2：公式跟着重算 */
     QCImgClear();                 /* 格子内容动了，缓存的解码图作废 */
     ShEnsureVisible();
     g_caretOn = 1;
@@ -3984,6 +4125,37 @@ static void RunButton(int id)
         SheetMode(1);
         Say("新建了空表格（24 行 × 8 列）");
         break;
+    case X_SH_SADD:
+        if (QRefSheetAdd(&g_sheet, NULL) < 0) { Say("最多 16 张工作表"); break; }
+        g_shScroll = g_shScrollX = 0;
+        ShAfterEdit();
+        Say("加了一张工作表");
+        break;
+    case X_SH_SNEXT:
+    {
+        int n = QRefSheetCount(&g_sheet);
+        if (n <= 1) { Say("只有一张表，先点\"新工作表\""); break; }
+        QRefSheetSelect(&g_sheet, (QRefSheetCur(&g_sheet) + 1) % n);
+        g_shScroll = g_shScrollX = 0;
+        ShAfterEdit();
+        char m[128];
+        snprintf(m, sizeof(m), "当前工作表：%ls（%d/%d）",
+                 QRefSheetName(&g_sheet, QRefSheetCur(&g_sheet)), QRefSheetCur(&g_sheet) + 1, n);
+        Say(m);
+        break;
+    }
+    case X_SH_FMT:
+    {
+        int f = QRefCellFmt(&g_sheet, g_sheet.cr, g_sheet.cc);
+        int nx = (f + 1) % 6;
+        QRefSetFmt(&g_sheet, g_sheet.cr, g_sheet.cc, nx);
+        ShAfterEdit();
+        const char *nm[6] = { "常规", "两位小数", "千分位", "百分比", "货币", "整数" };
+        char m[64];
+        snprintf(m, sizeof(m), "数字格式：%s", nm[nx]);
+        Say(m);
+        break;
+    }
     case X_SH_ADDR:
         QRefAddRow(&g_sheet, g_sheet.rows);
         ShAfterEdit();
@@ -4165,6 +4337,11 @@ static void RunButton(int id)
     case B_REDO: RedoPop(); Relayout(); break;
     case B_BOLD: FmtToggleBold(); Relayout(); break;
     case B_UNDER: FmtToggleUnder(); Relayout(); break;
+    case B_ITAL: FmtToggleItalic(); Relayout(); break;
+    case B_SUP: FmtToggleSup(); Relayout(); break;
+    case B_SUB: FmtToggleSub(); Relayout(); break;
+    case B_COLOR: FmtColor(); Relayout(); break;
+    case B_FACE: FmtFace(); Relayout(); break;
     case B_SZDN: FmtSize(-1); Relayout(); break;
     case B_SZUP: FmtSize(1); Relayout(); break;
     case B_LEFT: FmtAlign(0); Relayout(); break;

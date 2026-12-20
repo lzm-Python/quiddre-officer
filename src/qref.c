@@ -103,18 +103,38 @@ int QRefRowsHeight(const QRef *s)
 
 /* ---------- 生命周期 ---------- */
 
+static void FreeGrid(QRefCellT *c, int n)
+{
+    if (!c) return;
+    for (int i = 0; i < n; i++) { free(c[i].t); free(c[i].f); free(c[i].v); free(c[i].img); }
+    free(c);
+}
+
 void QRefInit(QRef *s)
 {
     memset(s, 0, sizeof(*s));
+    s->slots = (QRefSheet *)calloc(QREF_MAXSHEET, sizeof(QRefSheet));
+    s->nslots = 1;
+    s->cur = 0;
+    if (s->slots) wcscpy(s->slots[0].name, L"工作表1");
     AllocGrid(s, 24, 8);
 }
 
 void QRefFree(QRef *s)
 {
-    if (!s->c) return;
-    for (int i = 0; i < s->rows * s->cols; i++) { free(s->c[i].t); free(s->c[i].img); }
-    free(s->c);
+    FreeGrid(s->c, s->rows * s->cols);
+    s->c = NULL;
     free(s->rh);
+    s->rh = NULL;
+    if (s->slots)
+    {
+        for (int i = 0; i < s->nslots; i++)
+        {
+            FreeGrid(s->slots[i].c, s->slots[i].rows * s->slots[i].cols);
+            free(s->slots[i].rh);
+        }
+        free(s->slots);
+    }
     memset(s, 0, sizeof(*s));
 }
 
@@ -122,11 +142,7 @@ void QRefReset(QRef *s, int rows, int cols)
 {
     int keepw[QREF_MAXCOL];
     memcpy(keepw, s->cw, sizeof(keepw));
-    if (s->c)
-    {
-        for (int i = 0; i < s->rows * s->cols; i++) { free(s->c[i].t); free(s->c[i].img); }
-        free(s->c);
-    }
+    FreeGrid(s->c, s->rows * s->cols);
     s->c = NULL;
     if (rows < 1) rows = 1;
     if (cols < 1) cols = 1;
@@ -153,6 +169,29 @@ int QRefCellLen(const QRef *s, int r, int c)
     return x ? x->len : 0;
 }
 
+/* 1.2：文本变了以后重认公式（= 开头） */
+static void CellSyncF(QRefCellT *x)
+{
+    int n = x->t ? x->len : 0;
+    if (n > 0 && x->t[0] == L'=')
+    {
+        if (x->fcap < n + 1)
+        {
+            int cap = x->fcap ? x->fcap : 64;
+            while (cap < n + 1) cap *= 2;
+            wchar_t *p = (wchar_t *)realloc(x->f, (size_t)cap * sizeof(wchar_t));
+            if (p) { x->f = p; x->fcap = cap; }
+        }
+        if (x->f && x->fcap >= n + 1)
+        {
+            memcpy(x->f, x->t, (size_t)n * sizeof(wchar_t));
+            x->f[n] = 0;
+            x->flen = n;
+        }
+    }
+    else x->flen = 0;
+}
+
 void QRefSetCell(QRef *s, int r, int c, const wchar_t *t)
 {
     QRefCellT *x = CellAt(s, r, c);
@@ -162,6 +201,7 @@ void QRefSetCell(QRef *s, int r, int c, const wchar_t *t)
     if (n) memcpy(x->t, t, (size_t)n * sizeof(wchar_t));
     x->t[n] = 0;
     x->len = n;
+    CellSyncF(x);
 }
 
 void QRefInsert(QRef *s, int r, int c, int at, const wchar_t *t, int n)
@@ -174,6 +214,7 @@ void QRefInsert(QRef *s, int r, int c, int at, const wchar_t *t, int n)
     memmove(x->t + at + n, x->t + at, (size_t)(x->len - at + 1) * sizeof(wchar_t));
     memcpy(x->t + at, t, (size_t)n * sizeof(wchar_t));
     x->len += n;
+    CellSyncF(x);
     s->dirty = 1;
 }
 
@@ -185,6 +226,7 @@ void QRefErase(QRef *s, int r, int c, int at, int n)
     if (at + n > x->len) n = x->len - at;
     memmove(x->t + at, x->t + at + n, (size_t)(x->len - at - n + 1) * sizeof(wchar_t));
     x->len -= n;
+    CellSyncF(x);
     s->dirty = 1;
 }
 
@@ -670,64 +712,228 @@ static unsigned char *B64Dec(const char *s, int n, int *outLen)
     return o;
 }
 
+/* ---------- 1.2：工作表单表快照换入换出 ---------- */
+
+static void SheetPack(QRefSheet *sh, QRef *s)
+{
+    sh->rows = s->rows; sh->cols = s->cols;
+    sh->c = s->c; sh->rh = s->rh;
+    memcpy(sh->cw, s->cw, sizeof(sh->cw));
+    memcpy(sh->mg, s->mg, sizeof(sh->mg));
+    sh->nmg = s->nmg;
+    s->c = NULL; s->rh = NULL; s->rows = s->cols = 0; s->nmg = 0;
+}
+
+static void SheetUnpack(QRef *s, QRefSheet *sh)
+{
+    s->rows = sh->rows; s->cols = sh->cols;
+    s->c = sh->c; s->rh = sh->rh;
+    memcpy(s->cw, sh->cw, sizeof(s->cw));
+    memcpy(s->mg, sh->mg, sizeof(s->mg));
+    s->nmg = sh->nmg;
+    sh->c = NULL; sh->rh = NULL;
+}
+
+int QRefSheetCount(const QRef *s) { return s->nslots; }
+int QRefSheetCur(const QRef *s) { return s->cur; }
+
+const wchar_t *QRefSheetName(const QRef *s, int i)
+{
+    if (i < 0 || i >= s->nslots || !s->slots) return L"";
+    return s->slots[i].name;
+}
+
+void QRefSheetRename(QRef *s, int i, const wchar_t *name)
+{
+    if (i < 0 || i >= s->nslots || !s->slots || !name) return;
+    wcsncpy(s->slots[i].name, name, 31);
+    s->slots[i].name[31] = 0;
+    s->dirty = 1;
+}
+
+int QRefSheetSelect(QRef *s, int i)
+{
+    if (i < 0 || i >= s->nslots || i == s->cur) return 1;
+    SheetPack(&s->slots[s->cur], s);
+    SheetUnpack(s, &s->slots[i]);
+    s->cur = i;
+    s->cr = s->cc = s->ce = 0;
+    QRefRecalc(s);
+    return 1;
+}
+
+int QRefSheetAdd(QRef *s, const wchar_t *name)
+{
+    if (!s->slots || s->nslots >= QREF_MAXSHEET) return -1;
+    SheetPack(&s->slots[s->cur], s);
+    memset(&s->slots[s->nslots], 0, sizeof(QRefSheet));
+    if (name && name[0]) { wcsncpy(s->slots[s->nslots].name, name, 31); }
+    else swprintf(s->slots[s->nslots].name, 32, L"工作表%d", s->nslots + 1);
+    s->cur = s->nslots;
+    s->nslots++;
+    AllocGrid(s, 24, 8);
+    s->nmg = 0;
+    s->cr = s->cc = s->ce = 0;
+    s->dirty = 1;
+    return s->cur;
+}
+
+int QRefSheetDel(QRef *s, int i)
+{
+    if (!s->slots || s->nslots <= 1 || i < 0 || i >= s->nslots) return 0;
+    if (i == s->cur)
+    {
+        int t = (i == 0) ? 1 : 0;
+        QRefSheetSelect(s, t);
+        if (t > i) t--;
+        i = t;
+    }
+    QRefSheet *sh = &s->slots[i];
+    if (sh->c)
+    {
+        for (int k = 0; k < sh->rows * sh->cols; k++)
+        { free(sh->c[k].t); free(sh->c[k].f); free(sh->c[k].v); free(sh->c[k].img); }
+        free(sh->c);
+    }
+    free(sh->rh);
+    for (int k = i; k + 1 < s->nslots; k++) s->slots[k] = s->slots[k + 1];
+    s->nslots--;
+    if (s->cur > i) s->cur--;
+    s->dirty = 1;
+    return 1;
+}
+
+/* ---------- 1.2：公式与数字格式 ---------- */
+
+QRefCellT *QRefCellP(QRef *s, int r, int c)
+{
+    if (!s->c || r < 0 || r >= s->rows || c < 0 || c >= s->cols) return NULL;
+    return &s->c[(size_t)r * s->cols + c];
+}
+
+void QRefSetFormula(QRef *s, int r, int c, const wchar_t *expr)
+{
+    QRefCellT *x = QRefCellP(s, r, c);
+    if (!x) return;
+    int n = expr ? (int)wcslen(expr) : 0;
+    if (x->fcap < n + 1)
+    {
+        int cap = x->fcap ? x->fcap : 64;
+        while (cap < n + 1) cap *= 2;
+        wchar_t *p = (wchar_t *)realloc(x->f, (size_t)cap * sizeof(wchar_t));
+        if (!p) return;
+        x->f = p; x->fcap = cap;
+    }
+    if (n) memcpy(x->f, expr, (size_t)n * sizeof(wchar_t));
+    x->f[n] = 0;
+    x->flen = n;
+    QRefRecalc(s);
+    s->dirty = 1;
+}
+
+const wchar_t *QRefFormula(const QRef *s, int r, int c)
+{
+    if (!s->c || r < 0 || r >= s->rows || c < 0 || c >= s->cols) return L"";
+    const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
+    return x->f ? x->f : L"";
+}
+
+void QRefSetFmt(QRef *s, int r, int c, int fmt)
+{
+    QRefCellT *x = QRefCellP(s, r, c);
+    if (!x) return;
+    x->fmt = (unsigned char)fmt;
+    QRefRecalc(s);
+    s->dirty = 1;
+}
+
+int QRefCellFmt(const QRef *s, int r, int c)
+{
+    if (!s->c || r < 0 || r >= s->rows || c < 0 || c >= s->cols) return 0;
+    return s->c[(size_t)r * s->cols + c].fmt;
+}
+
+/* ---------- 存储 ---------- */
+
+static void SaveOne(QBuf *b, const wchar_t *name, int rows, int cols, QRefCellT *c,
+                    const int *cw, const int *rh, const QRefMerge *mg, int nmg)
+{
+    char line[512];
+    BufStr(b, "SHEET ");
+    BufCell(b, name, (int)wcslen(name));
+    BufStr(b, "\r\n");
+    sprintf(line, "rows=%d cols=%d\r\n", rows, cols);
+    BufStr(b, line);
+    BufStr(b, "widths=");
+    for (int i = 0; i < cols; i++)
+    {
+        sprintf(line, i ? ",%d" : "%d", cw[i]);
+        BufStr(b, line);
+    }
+    BufStr(b, "\r\n");
+    if (rh)
+    {
+        BufStr(b, "heights=");
+        for (int i = 0; i < rows; i++)
+        {
+            sprintf(line, i ? ",%d" : "%d", rh[i] >= QREF_ROWH ? rh[i] : QREF_ROWH);
+            BufStr(b, line);
+        }
+        BufStr(b, "\r\n");
+    }
+    for (int i = 0; i < nmg; i++)
+    {
+        sprintf(line, "MERGE %d,%d,%d,%d\r\n", mg[i].r1, mg[i].c1, mg[i].r2, mg[i].c2);
+        BufStr(b, line);
+    }
+    BufStr(b, "\r\n");
+
+    for (int r = 0; r < rows; r++)
+    {
+        for (int ci = 0; ci < cols; ci++)
+        {
+            const QRefCellT *x = &c[(size_t)r * cols + ci];
+            if (ci) BufStr(b, "\t");
+            if (x->t && x->len) BufCell(b, x->t, x->len);
+        }
+        BufStr(b, "\r\n");
+    }
+
+    /* 数字格式：只写非 0 的 */
+    for (int r = 0; r < rows; r++)
+        for (int ci = 0; ci < cols; ci++)
+        {
+            const QRefCellT *x = &c[(size_t)r * cols + ci];
+            if (!x->fmt) continue;
+            sprintf(line, "FMT %d,%d,%d\r\n", r, ci, (int)x->fmt);
+            BufStr(b, line);
+        }
+
+    /* 图片 */
+    for (int r = 0; r < rows; r++)
+        for (int ci = 0; ci < cols; ci++)
+        {
+            const QRefCellT *x = &c[(size_t)r * cols + ci];
+            if (!x->img || x->imgLen <= 0) continue;
+            sprintf(line, "IMG %d,%d,%d\r\n", r, ci, x->imgLen);
+            BufStr(b, line);
+            BufB64(b, x->img, x->imgLen);
+        }
+}
+
 int QRefSave(const QRef *s, const QREF_PATH *path)
 {
     QBuf b;
     memset(&b, 0, sizeof(b));
-    char line[128];
+    BufStr(&b, "QREF 4\r\n");
 
-    BufStr(&b, "QREF 3\r\n");
-    sprintf(line, "rows=%d cols=%d\r\n", s->rows, s->cols);
-    BufStr(&b, line);
-
-    BufStr(&b, "widths=");
-    for (int c = 0; c < s->cols; c++)
+    for (int i = 0; i < s->nslots; i++)
     {
-        sprintf(line, c ? ",%d" : "%d", s->cw[c]);
-        BufStr(&b, line);
-    }
-    BufStr(&b, "\r\n");
-    /* 行高只在非默认时写，老读者看到没这行就按 24 走 */
-    if (s->rh)
-    {
-        BufStr(&b, "heights=");
-        for (int r = 0; r < s->rows; r++)
-        {
-            sprintf(line, r ? ",%d" : "%d", s->rh[r] >= QREF_ROWH ? s->rh[r] : QREF_ROWH);
-            BufStr(&b, line);
-        }
-        BufStr(&b, "\r\n");
-    }
-    /* 合并区：MERGE r1,c1,r2,c2（0 基，含端点），写在头部，空行之前 */
-    for (int i = 0; i < s->nmg; i++)
-    {
-        sprintf(line, "MERGE %d,%d,%d,%d\r\n", s->mg[i].r1, s->mg[i].c1, s->mg[i].r2, s->mg[i].c2);
-        BufStr(&b, line);
-    }
-    BufStr(&b, "\r\n");
-
-    for (int r = 0; r < s->rows; r++)
-    {
-        for (int c = 0; c < s->cols; c++)
-        {
-            const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
-            if (c) BufStr(&b, "\t");
-            if (x->t && x->len) BufCell(&b, x->t, x->len);
-        }
-        BufStr(&b, "\r\n");
-    }
-
-    /* 有图片的格子单独成块放在表格后面，格式：IMG 行,列,字节数 + base64 */
-    for (int r = 0; r < s->rows; r++)
-    {
-        for (int c = 0; c < s->cols; c++)
-        {
-            const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
-            if (!x->img || x->imgLen <= 0) continue;
-            sprintf(line, "IMG %d,%d,%d\r\n", r, c, x->imgLen);
-            BufStr(&b, line);
-            BufB64(&b, x->img, x->imgLen);
-        }
+        if (i == s->cur)
+            SaveOne(&b, s->slots[i].name, s->rows, s->cols, s->c, s->cw, s->rh, s->mg, s->nmg);
+        else
+            SaveOne(&b, s->slots[i].name, s->slots[i].rows, s->slots[i].cols, s->slots[i].c,
+                    s->slots[i].cw, s->slots[i].rh, s->slots[i].mg, s->slots[i].nmg);
     }
 
 #ifdef _WIN32
@@ -746,33 +952,31 @@ int QRefSave(const QRef *s, const QREF_PATH *path)
     return ok;
 }
 
-int QRefLoad(QRef *s, const QREF_PATH *path)
+static int SkipEol(const char *r, int len, int i)
 {
-    int len = 0;
-    char *raw = ReadAll(path, &len);
-    if (!raw) return 0;
+    if (i < len && r[i] == '\r') i++;
+    if (i < len && r[i] == '\n') i++;
+    else if (i < len && r[i] == '\r') i++;
+    return i;
+}
 
-    int off = 0;
-    if (len >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB &&
-        (unsigned char)raw[2] == 0xBF) off = 3;     /* 去掉 BOM */
-
-    /* 第一行必须是 QREF */
-    if (len - off < 4 || strncmp(raw + off, "QREF", 4) != 0) { free(raw); return 0; }
-
-    int rows = 0, cols = 0, widths[QREF_MAXCOL];
+/* 解析一个 SHEET 块（从块首到块尾） */
+static int LoadBlock(QRef *s, const char *raw, int len)
+{
+    int rows = 0, cols = 0;
+    int widths[QREF_MAXCOL];
     int *heights = NULL, nh = 0;
     for (int i = 0; i < QREF_MAXCOL; i++) widths[i] = 0;
     QRefMerge mgT[QREF_MAXMERGE];
     int nmgT = 0;
 
-    /* 逐行扫头部，直到空行 */
-    int i = off;
+    int i = 0;
     while (i < len)
     {
         int e = i;
         while (e < len && raw[e] != '\n' && raw[e] != '\r') e++;
         int n = e - i;
-        if (n == 0) { i = e + 1; while (i < len && (raw[i] == '\n' || raw[i] == '\r')) i++; break; }
+        if (n == 0) { i = SkipEol(raw, len, e); break; }
         if (strncmp(raw + i, "rows=", 5) == 0 && n > 5)
         {
             rows = atoi(raw + i + 5);
@@ -812,8 +1016,7 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
                 nmgT++;
             }
         }
-        i = e;
-        while (i < len && (raw[i] == '\r' || raw[i] == '\n')) { i++; if (raw[i - 1] == '\n') break; }
+        i = SkipEol(raw, len, e);
     }
 
     if (rows < 1) rows = 24;
@@ -822,8 +1025,8 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
 
     QRefReset(s, rows, cols);
     for (int c = 0; c < cols; c++) if (widths[c] >= 24) s->cw[c] = widths[c];
-    for (int i = 0; i < nmgT; i++)
-        QRefAddMerge(s, mgT[i].r1, mgT[i].c1, mgT[i].r2, mgT[i].c2);
+    for (int k = 0; k < nmgT; k++)
+        QRefAddMerge(s, mgT[k].r1, mgT[k].c1, mgT[k].r2, mgT[k].c2);
     if (heights)
     {
         for (int r = 0; r < rows && r < nh; r++)
@@ -831,35 +1034,40 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
         free(heights);
     }
 
-    /* 剩下的每行 = 一行格子 */
     int r = 0;
     while (i < len && r < rows)
     {
         int e = i;
         while (e < len && raw[e] != '\r' && raw[e] != '\n') e++;
-        int c = 0, p = i;
-        while (p <= e && c < cols)
+        int c = 0, p2 = i;
+        while (p2 <= e && c < cols)
         {
-            int q = p;
+            int q = p2;
             while (q < e && raw[q] != '\t') q++;
             wchar_t *w = NULL;
             int wl = 0;
-            Unescape(raw + p, q - p, &w, &wl);
+            Unescape(raw + p2, q - p2, &w, &wl);
             if (w) { QRefSetCell(s, r, c, w); free(w); }
             c++;
-            p = q + 1;
+            p2 = q + 1;
         }
         r++;
-        i = e;
-        while (i < len && (raw[i] == '\r' || raw[i] == '\n')) i++;
+        i = SkipEol(raw, len, e);
     }
 
-    /* 表格后面可能跟着 IMG 块：IMG 行,列,字节数 然后若干行 base64 */
     while (i < len)
     {
         int e = i;
         while (e < len && raw[e] != '\r' && raw[e] != '\n') e++;
         int n = e - i;
+        if (n > 5 && strncmp(raw + i, "FMT ", 4) == 0)
+        {
+            int fr = 0, fc = 0, fv = 0;
+            if (sscanf(raw + i + 4, "%d,%d,%d", &fr, &fc, &fv) == 3)
+                QRefSetFmt(s, fr, fc, fv);
+            i = SkipEol(raw, len, e);
+            continue;
+        }
         if (n > 5 && strncmp(raw + i, "IMG ", 4) == 0)
         {
             int ir = 0, ic = 0, ib = 0;
@@ -893,16 +1101,82 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
                 continue;
             }
         }
-        i = e;
-        while (i < len && (raw[i] == '\r' || raw[i] == '\n')) i++;
+        i = SkipEol(raw, len, e);
     }
 
-    free(raw);
     s->cr = s->cc = s->ce = 0;
     s->dirty = 0;
     return 1;
 }
 
+int QRefLoad(QRef *s, const QREF_PATH *path)
+{
+    int len = 0;
+    char *raw = ReadAll(path, &len);
+    if (!raw) return 0;
+
+    int off = 0;
+    if (len >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB &&
+        (unsigned char)raw[2] == 0xBF) off = 3;
+    if (len - off < 4 || strncmp(raw + off, "QREF", 4) != 0) { free(raw); return 0; }
+
+    /* 跳过版本行 */
+    int i = off;
+    while (i < len && raw[i] != '\r' && raw[i] != '\n') i++;
+
+    int first = 1;
+    while (i < len)
+    {
+        /* 下一行 */
+        i = SkipEol(raw, len, i);
+        if (i >= len) break;
+        int e = i;
+        while (e < len && raw[e] != '\r' && raw[e] != '\n') e++;
+
+        if (e - i > 6 && strncmp(raw + i, "SHEET ", 6) == 0)
+        {
+            wchar_t *nm = NULL;
+            int nl = 0;
+            Unescape(raw + i + 6, e - i - 6, &nm, &nl);
+            if (first)
+            {
+                if (nm) { wcsncpy(s->slots[s->cur].name, nm, 31); s->slots[s->cur].name[31] = 0; }
+                first = 0;
+            }
+            else QRefSheetAdd(s, nm ? nm : L"");
+            free(nm);
+
+            /* 收集该块直到下一个 SHEET */
+            int b0 = e;
+            int b1 = len;
+            int k = e;
+            while (k < len)
+            {
+                if (k < len && (raw[k] == '\r' || raw[k] == '\n')) { k++; continue; }
+                int e2 = k;
+                while (e2 < len && raw[e2] != '\r' && raw[e2] != '\n') e2++;
+                if (e2 - k > 6 && strncmp(raw + k, "SHEET ", 6) == 0) { b1 = k; break; }
+                k = e2;
+                if (k >= len) { b1 = len; break; }
+            }
+            b0 = SkipEol(raw, b1, b0);
+            LoadBlock(s, raw + b0, b1 - b0);
+            i = b1;
+            continue;
+        }
+        i = e;
+    }
+
+    free(raw);
+    if (first)
+    {
+        /* 没有 SHEET 行：老格式，整段当一个表 */
+        QRefReset(s, 24, 8);
+        LoadBlock(s, raw + off, len - off);
+    }
+    QRefRecalc(s);
+    return 1;
+}
 int QRefTxtSave(const QRef *s, const QREF_PATH *path)
 {
     QBuf b;

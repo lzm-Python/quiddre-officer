@@ -16,6 +16,7 @@
 #include <pango/pangocairo.h>
 
 #include "windows.h"
+#include "qdoc.h"
 
 /* ---------------- UTF-8 ---------------- */
 
@@ -200,6 +201,7 @@ BOOL CloseHandle(HANDLE h)
 
 struct QFontRec {
     int pt, bold;
+    int italic, face;
     PangoFontDescription *desc;
     int h, asc, ext;
 };
@@ -231,27 +233,53 @@ static PangoContext *Ctx(void)
     return g_ctx;
 }
 
-/* 由 pt / 粗体造一个字体描述：家族按候选表取第一个系统里存在的 */
-PangoFontDescription *qplat_font_desc(int pt, int bold)
+/* 1.2：按字体族挑候选，再决定斜体/粗体 */
+static const char *FACE_CANDS[8][3] = {
+    { "Noto Serif CJK SC",   "AR PL UMing CN",   "Noto Sans CJK SC" },  /* 默认 */
+    { "Noto Serif CJK SC",   "AR PL UMing CN",   "Noto Sans CJK SC" },  /* 宋体 */
+    { "Noto Sans CJK SC",    "AR PL UKai CN",    "Noto Serif CJK SC" }, /* 黑体 */
+    { "AR PL UKai CN",       "AR PL KaitiM GB",  "Noto Serif CJK SC" }, /* 楷体 */
+    { "AR PL UMing CN",      "Noto Serif CJK SC","Noto Sans CJK SC" },  /* 仿宋 */
+    { "Noto Sans CJK SC",    "DejaVu Sans",      "Noto Serif CJK SC" }, /* 雅黑 */
+    { "Liberation Sans",     "DejaVu Sans",      "Noto Sans CJK SC" },  /* Arial */
+    { "Liberation Serif",    "DejaVu Serif",     "Noto Serif CJK SC" }, /* Times */
+};
+
+static int HaveFamily(const char *name, PangoFontFamily **fams, int nfam)
+{
+    for (int j = 0; j < nfam; j++)
+        if (strcmp(pango_font_family_get_name(fams[j]), name) == 0) return 1;
+    return 0;
+}
+
+PangoFontDescription *qplat_font_desc_ex(int pt, int bold, int italic, int face)
 {
     PangoContext *ctx = Ctx();
     PangoFontDescription *d = pango_font_description_new();
     PangoFontFamily **fams = NULL;
     int nfam = 0;
     pango_context_list_families(ctx, &fams, &nfam);
-    const char *pick = g_families[0];
-    for (int i = 0; i < FAMILY_CANDIDATES; i++)
-    {
-        int hit = 0;
-        for (int j = 0; j < nfam; j++)
-            if (strcmp(pango_font_family_get_name(fams[j]), g_families[i]) == 0) { hit = 1; break; }
-        if (hit) { pick = g_families[i]; break; }
-    }
+    if (face < 0 || face > 7) face = 0;
+    const char *pick = NULL;
+    for (int i = 0; i < 3 && !pick; i++)
+        if (FACE_CANDS[face][i] && HaveFamily(FACE_CANDS[face][i], fams, nfam))
+            pick = FACE_CANDS[face][i];
+    if (!pick)
+        for (int i = 0; i < FAMILY_CANDIDATES; i++)
+            if (HaveFamily(g_families[i], fams, nfam)) { pick = g_families[i]; break; }
+    if (!pick) pick = g_families[0];
     if (fams) g_free(fams);
     pango_font_description_set_family(d, pick);
     pango_font_description_set_size(d, pt * PANGO_SCALE);
     pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_style(d, italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
     return d;
+}
+
+/* 由 pt / 粗体造一个字体描述：家族按候选表取第一个系统里存在的 */
+PangoFontDescription *qplat_font_desc(int pt, int bold)
+{
+    return qplat_font_desc_ex(pt, bold, 0, 0);
 }
 
 HDC CreateCompatibleDC(HDC like)
@@ -275,7 +303,15 @@ HFONT CreateFontW(int height, int width, int esc, int orient, int weight,
     struct QFontRec *f = (struct QFontRec *)calloc(1, sizeof(*f));
     f->pt = pt;
     f->bold = (weight >= FW_BOLD) ? 1 : 0;
-    f->desc = qplat_font_desc(pt, f->bold);
+    f->italic = italic ? 1 : 0;
+    /* 高度 96dpi 磅值反推；face 用族名首字母散列不现实，这里用描述里的族名反查 */
+    f->face = 0;
+    for (int i = 1; i < 8; i++)
+    {
+        const wchar_t *nm = QDocFaceW(i);
+        if (nm && nm[0] && face && !wcscmp(face, nm)) { f->face = i; break; }
+    }
+    f->desc = qplat_font_desc_ex(pt, f->bold, f->italic, f->face);
 
     PangoFontMetrics *m = pango_context_get_metrics(Ctx(), f->desc, NULL);
     if (m)

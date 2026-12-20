@@ -417,6 +417,8 @@ typedef struct {
     int cell;         /* 当前行第几格（从 0 开始） */
     int curPar;       /* 当前表格行段落号 */
     int size, bold, under, align;
+    int italic, vert, face;       /* 1.2 */
+    unsigned int color;           /* 1.2 */
     wchar_t row[4096];    /* 当前行累积：格与格之间 QCELL_CH */
     int rowLen;
     int rowDirty;
@@ -691,6 +693,10 @@ static void AppendText(Ctx *c, const char *s, int n)
     d->curSize = c->size;
     d->curBold = c->bold;
     d->curUnder = c->under;
+    d->curItalic = c->italic;
+    d->curVert = c->vert;
+    d->curFace = c->face;
+    d->curColor = c->color;
     if (c->tbl >= 0)
     {
         for (int i = 0; i < wn && c->rowLen < 4000; i++) c->row[c->rowLen++] = w[i];
@@ -848,6 +854,10 @@ static void FlushRow(Ctx *c)
     d->curSize = c->size > 0 ? c->size : 12;
     d->curBold = c->bold ? 1 : 0;
     d->curUnder = c->under ? 1 : 0;
+    d->curItalic = c->italic;
+    d->curVert = c->vert;
+    d->curFace = c->face;
+    d->curColor = c->color;
 
     int cols = d->tbls[c->tbl].cols;
     int need = cols - 1 - c->rowExtra;
@@ -992,6 +1002,36 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
             }
             else if (!strcmp(name, "w:b")) c.bold = 1;
             else if (!strcmp(name, "w:u")) c.under = 1;
+            else if (!strcmp(name, "w:i")) c.italic = 1;
+            else if (!strcmp(name, "w:color"))
+            {
+                char body[128], v[32];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "w:val", v, sizeof(v)) && strcmp(v, "auto"))
+                    c.color = (unsigned int)strtoul(v, NULL, 16) & 0xFFFFFFu;
+            }
+            else if (!strcmp(name, "w:vertAlign"))
+            {
+                char body[128], v[32];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "w:val", v, sizeof(v)))
+                {
+                    if (!strcmp(v, "superscript")) c.vert = 1;
+                    else if (!strcmp(v, "subscript")) c.vert = -1;
+                    else c.vert = 0;
+                }
+            }
+            else if (!strcmp(name, "w:rFonts"))
+            {
+                char body[256], v[64];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "w:eastAsia", v, sizeof(v)))
+                {
+                    int wn = 0;
+                    wchar_t *ws = Utf8ToW(v, (int)strlen(v), &wn);
+                    if (ws) { c.face = QDocFaceFromName(ws); free(ws); }
+                }
+            }
             else if (!strcmp(name, "w:tab")) AppendText(&c, " ", 1);
             else if (!strcmp(name, "w:br"))
             {
@@ -1049,7 +1089,7 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
                 c.tbl = -1;          /* 表格结束：后面的图片、正文不再是表格内容 */
             }
             else if (!strcmp(name, "w:tr") && c.tbl >= 0) FlushRow(&c);
-            else if (!strcmp(name, "w:r")) { c.bold = 0; c.under = 0; }
+            else if (!strcmp(name, "w:r")) { c.bold = 0; c.under = 0; c.italic = 0; c.vert = 0; c.face = 0; c.color = 0; }
         }
     }
 

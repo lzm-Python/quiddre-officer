@@ -250,21 +250,27 @@ static int ImageLine(const Line *l, int *altS, int *altE, int *srcS, int *srcE)
 
 /* ---------------- 段内文字（行内标记） ---------------- */
 
-static void FlushRun(QDoc *d, wchar_t *buf, int *bl, int size, int bold)
+static void FlushRun2(QDoc *d, wchar_t *buf, int *bl, int size, int bold, int italic)
 {
     if (*bl <= 0) return;
     d->curSize = size;
     d->curBold = bold;
     d->curUnder = 0;
+    d->curItalic = italic;
     QDocInsert(d, buf, *bl, size, bold, 0);
     *bl = 0;
+}
+
+static void FlushRun(QDoc *d, wchar_t *buf, int *bl, int size, int bold)
+{
+    FlushRun2(d, buf, bl, size, bold, 0);
 }
 
 /* 把带 **粗体** `代码` [链接](url) 的一行写进当前段落 */
 static void InlineText(QDoc *d, const wchar_t *s, int n, int size, int bold0)
 {
     wchar_t buf[8192];
-    int bl = 0, i = 0, b = bold0;
+    int bl = 0, i = 0, b = bold0, it = 0;
 
     while (i < n)
     {
@@ -278,12 +284,18 @@ static void InlineText(QDoc *d, const wchar_t *s, int n, int size, int bold0)
         }
         if ((c == L'*' || c == L'_') && i + 1 < n && s[i + 1] == c)
         {
-            FlushRun(d, buf, &bl, size, b);
+            FlushRun2(d, buf, &bl, size, b, it);
             b = b ? 0 : 1;
             i += 2;
             continue;
         }
-        if (c == L'*' || c == L'_') { i++; continue; }          /* 斜体：模型没有斜体位，只去标记 */
+        if (c == L'*' || c == L'_')                              /* 1.2：单星号 = 斜体 */
+        {
+            FlushRun2(d, buf, &bl, size, b, it);
+            it = it ? 0 : 1;
+            i++;
+            continue;
+        }
         if (c == L'`') { i++; continue; }                        /* 行内代码：去标记留文字 */
         if (c == L'~' && i + 1 < n && s[i + 1] == L'~') { i += 2; continue; }
 
@@ -325,7 +337,7 @@ static void InlineText(QDoc *d, const wchar_t *s, int n, int size, int bold0)
         if (bl < 8000) buf[bl++] = c;
         i++;
     }
-    FlushRun(d, buf, &bl, size, b);
+    FlushRun2(d, buf, &bl, size, b, it);
 }
 
 /* ---------------- 段落构建 ---------------- */
@@ -679,7 +691,9 @@ static int AppendText2(QDoc *d, wchar_t *out, int *ol, int cap, int par, int wra
             continue;
         }
         int bold = wrapBold && r->bold;
+        int ital = r->italic;
         if (bold) AppendW(out, ol, cap, L"**");
+        if (ital) AppendW(out, ol, cap, L"*");
         for (int q = 0; q < r->len; q++)
         {
             wchar_t c = r->text[q];
@@ -687,6 +701,7 @@ static int AppendText2(QDoc *d, wchar_t *out, int *ol, int cap, int par, int wra
             if (c == QIMG_CH) continue;
             if (*ol < cap - 1) out[(*ol)++] = c;
         }
+        if (ital) AppendW(out, ol, cap, L"*");
         if (bold) AppendW(out, ol, cap, L"**");
     }
     out[*ol] = 0;

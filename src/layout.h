@@ -64,7 +64,9 @@ int  LayoutTopLine(const QLayout *L, int par);   /* 该段第一行所在页，�
 
 /* 绘制与度量用 */
 HFONT LayoutFont(int pt, int bold, int *h, int *asc);
+HFONT LayoutFontEx(int pt, int bold, int italic, int face, int *h, int *asc);  /* 1.2 */
 int   LayoutCharW(int pt, int bold, wchar_t c);
+int   LayoutCharWEx(int pt, int bold, int italic, int face, wchar_t c);         /* 1.2 */
 int   LayoutRangeW(const QPara *p, int from, int to);
 
 #endif

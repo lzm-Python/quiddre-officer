@@ -19,6 +19,8 @@
 typedef struct {
     wchar_t ch;
     int size, bold, under;
+    int italic, vert, face;       /* 1.2 */
+    unsigned int color;
     int img;      /* 图片在 para->runs 里的下标；-1 = 普通字符 */
 } DCh;
 
@@ -54,6 +56,7 @@ static void Flatten(const QPara *p, DChBuf *out)
             c.size = r->size;
             c.bold = r->bold;
             c.under = r->under;
+            c.italic = r->italic; c.vert = r->vert; c.face = r->face; c.color = r->color;
             c.img = i;
             DChPut(out, c);
             continue;
@@ -65,19 +68,28 @@ static void Flatten(const QPara *p, DChBuf *out)
             c.size = r->size;
             c.bold = r->bold;
             c.under = r->under;
+            c.italic = r->italic; c.vert = r->vert; c.face = r->face; c.color = r->color;
             c.img = -1;
             DChPut(out, c);
         }
     }
 }
 
-static void PutRPr(SX *x, int size, int bold, int under)
+static void PutRPr(SX *x, const DCh *c)
 {
-    if (!bold && !under && size <= 0) return;
+    int size = c->size, bold = c->bold, under = c->under;
+    if (!bold && !under && size <= 0 && !c->italic && !c->vert && !c->face && !c->color) return;
     SXs(x, "<w:rPr>");
+    if (c->face && QDocFaceName(c->face)[0])
+        SXf(x, "<w:rFonts w:eastAsia=\"%s\" w:ascii=\"%s\" w:hAnsi=\"%s\"/>",
+            QDocFaceName(c->face), QDocFaceName(c->face), QDocFaceName(c->face));
     if (bold) SXs(x, "<w:b/><w:bCs/>");
-    if (under) SXs(x, "<w:u w:val=\"single\"/>");
+    if (c->italic) SXs(x, "<w:i/><w:iCs/>");
+    if (c->color) SXf(x, "<w:color w:val=\"%06X\"/>", c->color);
     if (size > 0) SXf(x, "<w:sz w:val=\"%d\"/><w:szCs w:val=\"%d\"/>", size * 2, size * 2);
+    if (under) SXs(x, "<w:u w:val=\"single\"/>");
+    if (c->vert == 1) SXs(x, "<w:vertAlign w:val=\"superscript\"/>");
+    else if (c->vert == -1) SXs(x, "<w:vertAlign w:val=\"subscript\"/>");
     SXs(x, "</w:rPr>");
 }
 
@@ -160,11 +172,13 @@ static void PutRuns(SX *x, const QPara *p, const DCh *c, int from, int to,
 
         int j = i + 1;
         while (j < to && c[j].ch != QIMG_CH && c[j].size == c[i].size &&
-               c[j].bold == c[i].bold && c[j].under == c[i].under)
+               c[j].bold == c[i].bold && c[j].under == c[i].under &&
+               c[j].italic == c[i].italic && c[j].vert == c[i].vert &&
+               c[j].face == c[i].face && c[j].color == c[i].color)
             j++;
 
         SXs(x, "<w:r>");
-        PutRPr(x, c[i].size, c[i].bold, c[i].under);
+        PutRPr(x, &c[i]);
         SXs(x, "<w:t xml:space=\"preserve\">");
         /* 逐字符转义 */
         for (int k = i; k < j; k++)

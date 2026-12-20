@@ -88,6 +88,19 @@ static void PutPicture(Buf *b, const QRun *r)
 }
 
 /* isTable=1 时遇到 QCELL_CH 要收格并重新起段 */
+/* 1.2 写侧颜色表：0 号固定黑，其余按出现顺序 */
+static unsigned int g_colors[32];
+static int g_ncolor;
+
+static int ColorIdx(unsigned int c)
+{
+    if (!c) return 0;
+    for (int i = 1; i < g_ncolor; i++) if (g_colors[i] == c) return i;
+    if (g_ncolor >= 31) return 0;
+    g_colors[g_ncolor] = c;
+    return g_ncolor++;
+}
+
 static void PutRuns(Buf *b, const QPara *p, int isTable)
 {
     for (int i = 0; i < p->nrun; i++)
@@ -102,7 +115,16 @@ static void PutRuns(Buf *b, const QPara *p, int isTable)
             while (d < r->len && r->text[d] != QCELL_CH) d++;
             if (d > c)
             {
-                BFmt(b, "{\\fs%d%s%s ", r->size * 2, r->bold ? "\\b" : "", r->under ? "\\ul" : "");
+                {
+                    char extra[64];
+                    extra[0] = 0;
+                    if (r->italic) strcat(extra, "\\i");
+                    if (r->under) strcat(extra, "\\ul");
+                    if (r->vert == 1) strcat(extra, "\\super");
+                    else if (r->vert == -1) strcat(extra, "\\sub");
+                    if (r->color) { int ci = ColorIdx(r->color); if (ci) sprintf(extra + strlen(extra), "\\cf%d", ci); }
+                    BFmt(b, "{\\fs%d%s%s ", r->size * 2, r->bold ? "\\b" : "", extra);
+                }
                 for (int k = c; k < d; k++) PutChar(b, r->text[k]);
                 BCh(b, '}');
             }
@@ -144,9 +166,21 @@ int RtfSave(const QDoc *d, const wchar_t *path)
     Buf b;
     BInit(&b);
 
+    g_ncolor = 1; g_colors[0] = 0;
+
+    /* 1.2：先把全文档用到的颜色收齐，再写 colortbl */
+    for (int pi = 0; pi < d->npar; pi++)
+        for (int ri = 0; ri < d->paras[pi].nrun; ri++)
+            if (d->paras[pi].runs[ri].kind == 0 && d->paras[pi].runs[ri].color)
+                ColorIdx(d->paras[pi].runs[ri].color);
+
     BStr(&b, "{\\rtf1\\ansi\\ansicpg936\\deff0\\uc1\n");
     BStr(&b, "{\\fonttbl{\\f0\\fnil\\fcharset134 \\'cb\\'ce\\'cc\\'e5;}}\n");
-    BStr(&b, "{\\colortbl;\\red0\\green0\\blue0;}\n");
+    BStr(&b, "{\\colortbl;");
+    for (int ci = 1; ci < g_ncolor; ci++)
+        BFmt(&b, "\\red%d\\green%d\\blue%d;", (g_colors[ci] >> 16) & 0xFF,
+             (g_colors[ci] >> 8) & 0xFF, g_colors[ci] & 0xFF);
+    BStr(&b, "}\n");
 
     if (d->header[0])
     {
@@ -234,6 +268,10 @@ typedef struct {
 
     /* 字符状态 */
     int bold, under, size;
+    int italic, vert;              /* 1.2 */
+    unsigned int color;            /* 1.2，0 = 默认 */
+    unsigned int palette[32];      /* 1.2：\colortbl 解析结果 */
+    int npal;
     int uc, skipChars;
 
     /* 段落状态 */
@@ -292,6 +330,9 @@ static void FlushRun(Rd *r)
 {
     if (r->runn > 0)
     {
+        r->d->curItalic = r->italic;
+        r->d->curVert = r->vert;
+        r->d->curColor = r->color;
         QDocInsert(r->d, r->run, r->runn, r->size, r->bold, r->under);
         r->runn = 0;
     }
@@ -488,7 +529,7 @@ static int ReadGroupText(Rd *r, wchar_t *out, int cap)
     {
         unsigned char c = r->s[r->i];
         if (c == '{') { depth++; r->i++; continue; }
-        if (c == '}') { depth--; r->i++; continue; }
+        if (c == '}') { if (depth == 1) break; depth--; r->i++; continue; }
         if (c == '\\')
         {
             r->i++;
@@ -558,6 +599,50 @@ static int ReadGroupText(Rd *r, wchar_t *out, int cap)
     return n;
 }
 
+/* 1.2：解析 {\colortbl;\redR\greenG\blueB;...}，最多 32 色。
+   r->i 指向组内第一个字符，一直读到配对的 '}'。 */
+static void ParseColorTbl(Rd *r)
+{
+    int depth = 1;
+    int cr = 0, cg = 0, cb = 0;
+    r->npal = 0;
+    while (r->i < r->n && depth > 0)
+    {
+        unsigned char c = r->s[r->i];
+        if (c == '{') { depth++; r->i++; continue; }
+        if (c == '}') { if (depth == 1) break; depth--; r->i++; continue; }
+        if (c == '\\')
+        {
+            char w[32];
+            int k = 0;
+            r->i++;
+            while (r->i < r->n && k < 31 &&
+                   ((r->s[r->i] >= 'a' && r->s[r->i] <= 'z') ||
+                    (r->s[r->i] >= 'A' && r->s[r->i] <= 'Z')))
+                w[k++] = (char)r->s[r->i++];
+            w[k] = 0;
+            int neg = 0, v = 0, has = 0;
+            if (r->i < r->n && r->s[r->i] == '-') { neg = 1; r->i++; }
+            while (r->i < r->n && r->s[r->i] >= '0' && r->s[r->i] <= '9')
+            { v = v * 10 + (r->s[r->i] - '0'); r->i++; has = 1; }
+            if (r->i < r->n && r->s[r->i] == ' ') r->i++;
+            if (!strcmp(w, "red") && has) cr = neg ? 0 : v;
+            else if (!strcmp(w, "green") && has) cg = neg ? 0 : v;
+            else if (!strcmp(w, "blue") && has) cb = neg ? 0 : v;
+            continue;
+        }
+        if (c == ';')
+        {
+            if (r->npal < 32)
+                r->palette[r->npal++] = ((unsigned)cr << 16) | ((unsigned)cg << 8) | (unsigned)cb;
+            cr = cg = cb = 0;
+            r->i++;
+            continue;
+        }
+        r->i++;
+    }
+}
+
 /* ---- 控制字 ---- */
 
 static void HandleWord(Rd *r, const char *w, int hp, int v)
@@ -568,7 +653,9 @@ static void HandleWord(Rd *r, const char *w, int hp, int v)
         /* 占位，具体在下面逐条处理 */
     }
 
-    if (!strcmp(w, "fonttbl") || !strcmp(w, "colortbl") || !strcmp(w, "stylesheet") ||
+    if (!strcmp(w, "colortbl")) { ParseColorTbl(r); r->skip = 1; return; }
+
+    if (!strcmp(w, "fonttbl") || !strcmp(w, "stylesheet") ||
         !strcmp(w, "info") || !strcmp(w, "listtable") || !strcmp(w, "listoverridetable") ||
         !strcmp(w, "xmlnstbl") || !strcmp(w, "generator") || !strcmp(w, "fldinst") ||
         !strcmp(w, "datastore") || !strcmp(w, "themedata") || !strcmp(w, "colorschememapping")
@@ -605,15 +692,30 @@ static void HandleWord(Rd *r, const char *w, int hp, int v)
         r->inTbl = 0;
         return;
     }
-    if (!strcmp(w, "plain")) { r->bold = 0; r->under = 0; return; }
+    if (!strcmp(w, "plain")) {
+        FlushRun(r);
+        r->bold = 0; r->under = 0; r->italic = 0; r->vert = 0; r->color = 0;
+        return;
+    }
 
-    if (!strcmp(w, "b")) { r->bold = hp ? (v != 0) : 1; return; }
-    if (!strcmp(w, "b0")) { r->bold = 0; return; }
-    if (!strcmp(w, "ul")) { r->under = hp ? (v != 0) : 1; return; }
-    if (!strcmp(w, "ulnone")) { r->under = 0; return; }
-    if (!strcmp(w, "i") || !strcmp(w, "i0")) return;
+    if (!strcmp(w, "b")) { FlushRun(r); r->bold = hp ? (v != 0) : 1; return; }
+    if (!strcmp(w, "b0")) { FlushRun(r); r->bold = 0; return; }
+    if (!strcmp(w, "ul")) { FlushRun(r); r->under = hp ? (v != 0) : 1; return; }
+    if (!strcmp(w, "ulnone")) { FlushRun(r); r->under = 0; return; }
+    if (!strcmp(w, "i")) { FlushRun(r); r->italic = hp ? (v != 0) : 1; return; }
+    if (!strcmp(w, "i0")) { FlushRun(r); r->italic = 0; return; }
+    if (!strcmp(w, "super")) { FlushRun(r); r->vert = 1; return; }
+    if (!strcmp(w, "sub")) { FlushRun(r); r->vert = -1; return; }
+    if (!strcmp(w, "nosupersub")) { FlushRun(r); r->vert = 0; return; }
+    if (!strcmp(w, "cf") && hp)
+    {
+        FlushRun(r);
+        if (v >= 0 && v < r->npal) r->color = r->palette[v];
+        return;
+    }
+    if (!strcmp(w, "cf0")) { FlushRun(r); r->color = 0; return; }
 
-    if (!strcmp(w, "fs") && hp) { if (v > 0) r->size = v / 2; return; }
+    if (!strcmp(w, "fs") && hp) { FlushRun(r); if (v > 0) r->size = v / 2; return; }
     if (!strcmp(w, "f") && hp) return;
 
     if (!strcmp(w, "ql")) { r->align = 0; return; }
@@ -749,6 +851,8 @@ static void ParseCtrl(Rd *r)
 static void ParseGroup(Rd *r)
 {
     int sBold = r->bold, sUnder = r->under, sSize = r->size;
+    int sItalic = r->italic, sVert = r->vert;
+    unsigned int sColor = r->color;
     int sAlign = r->align, sLine = r->line, sIndent = r->indent, sSb = r->sb, sSa = r->sa, sList = r->list;
     int sSkip = r->skip, sInTbl = r->inTbl, sUc = r->uc, sPict = r->inPict;
 
@@ -811,10 +915,12 @@ static void ParseGroup(Rd *r)
     }
 
     FlushBytes(r);
+    FlushRun(r);
 
     if (r->inPict && !sPict) FinishPict(r);
 
     r->bold = sBold; r->under = sUnder; r->size = sSize;
+    r->italic = sItalic; r->vert = sVert; r->color = sColor;
     r->align = sAlign; r->line = sLine; r->indent = sIndent;
     r->sb = sSb; r->sa = sSa; r->list = sList;
     r->skip = sSkip; r->inTbl = sInTbl; r->uc = sUc;

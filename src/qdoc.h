@@ -33,6 +33,10 @@ typedef struct {
     int      size;      /* 磅 */
     int      bold;
     int      under;
+    int      italic;    /* 1.2：斜体 */
+    int      vert;      /* 1.2：0 正常 1 上标 -1 下标 */
+    int      face;      /* 1.2：字体族 0 默认 1 宋体 2 黑体 3 楷体 4 仿宋 5 雅黑 6 Arial 7 Times */
+    unsigned int color; /* 1.2：0xRRGGBB，0 = 默认黑 */
     int      kind;      /* 0 文字 1 图片 */
     unsigned char *img; /* 图片原始字节（PNG / JPEG / BMP / GIF），kind=1 时有效 */
     int      imglen;
@@ -68,6 +72,10 @@ typedef struct {
     int    curSize;     /* 输入格式 */
     int    curBold;
     int    curUnder;
+    int    curItalic;
+    int    curVert;
+    int    curFace;
+    unsigned int curColor;
     wchar_t header[256];/* 页眉，{P} 当前页 {N} 总页数 */
     wchar_t footer[256];/* 页脚 */
     QTable *tbls;
@@ -102,9 +110,19 @@ void QDocDeleteRange(QDoc *d, int from, int to);
 void QDocSplitPara(QDoc *d);
 void QDocAppendChar(QDoc *d, wchar_t c);   /* 用 curSize/curBold/curUnder */
 void QDocSetParaAttr(QDoc *d, int from, int to, int what, int val);
-void QDocSetCharAttr(QDoc *d, int from, int to, int what, int val);
+void QDocSetCharAttr(QDoc *d, int from, int to, int what, int val); /* what 3 斜体 4 上下标 5 字体族 */
+void QDocSetCharColor(QDoc *d, int from, int to, unsigned int rgb); /* 1.2：0xRRGGBB */
 void QDocSyncCaretFmt(QDoc *d);
 int  QDocCharFmtAt(const QDoc *d, int pos, int *size, int *bold, int *under);
+/* 1.2：取光标处的完整字符格式（含斜体/上下标/字体族/颜色） */
+int  QDocCharFmtEx(const QDoc *d, int pos, int *size, int *bold, int *under,
+                   int *italic, int *vert, int *face, unsigned int *color);
+/* 1.2：批量设当前输入格式（斜体/上下标/字体族/颜色），不影响已有文字 */
+void QDocSetCurExt(QDoc *d, int italic, int vert, int face, unsigned int color);
+/* 1.2：字体族名（face 索引 → UTF-8 名，写文件用） */
+const char *QDocFaceName(int face);
+const wchar_t *QDocFaceW(int face);
+int  QDocFaceFromName(const wchar_t *name);
 
 /* ---- 图片 ---- */
 int  QDocImgProbe(const wchar_t *path, int *w, int *h);            /* 读文件头取宽高 */

@@ -29,6 +29,11 @@ static void RunEnsure(QPara *p, int need)
     }
 }
 
+/* 1.2：当前"扩展格式"。size/bold/under 走参数，其余四项从这里取，
+   这样 ParaInsertRun 的签名不用变，所有老的调用点都不用改。 */
+typedef struct { int italic, vert, face; unsigned int color; } QExtFmt;
+static QExtFmt g_ext;
+
 static void RunInitEmpty(QRun *r, int size, int bold, int under)
 {
     memset(r, 0, sizeof(*r));
@@ -38,6 +43,10 @@ static void RunInitEmpty(QRun *r, int size, int bold, int under)
     r->size = size;
     r->bold = bold;
     r->under = under;
+    r->italic = g_ext.italic;
+    r->vert = g_ext.vert;
+    r->face = g_ext.face;
+    r->color = g_ext.color;
 }
 
 static void ParaInit(QPara *p, int size)
@@ -153,7 +162,9 @@ static void RunMerge(QPara *p)
     {
         QRun *a = &p->runs[i], *b = &p->runs[i + 1];
         if (a->kind == 0 && b->kind == 0 &&
-            a->size == b->size && a->bold == b->bold && a->under == b->under)
+            a->size == b->size && a->bold == b->bold && a->under == b->under &&
+            a->italic == b->italic && a->vert == b->vert &&
+            a->face == b->face && a->color == b->color)
         {
             int nl = a->len + b->len;
             a->text = (wchar_t *)realloc(a->text, (size_t)(nl + 1) * sizeof(wchar_t));
@@ -270,6 +281,10 @@ static void ParaInsertRun(QPara *p, int idx, const wchar_t *s, int n, int size, 
     r->size = size;
     r->bold = bold;
     r->under = under;
+    r->italic = g_ext.italic;
+    r->vert = g_ext.vert;
+    r->face = g_ext.face;
+    r->color = g_ext.color;
     p->nrun++;
     ParaRecalcLen(p);
 }
@@ -502,6 +517,8 @@ void QDocDeleteSel(QDoc *d)
 
 void QDocInsert(QDoc *d, const wchar_t *s, int n, int size, int bold, int under)
 {
+    g_ext.italic = d->curItalic; g_ext.vert = d->curVert;
+    g_ext.face = d->curFace; g_ext.color = d->curColor;
     if (n <= 0) return;
     QDocDeleteSel(d);
 
@@ -577,13 +594,28 @@ void QDocSetParaAttr(QDoc *d, int from, int to, int what, int val)
     }
 }
 
+static void SetRunWhat(QRun *r, int what, int val)
+{
+    if (what == 0) r->size = val;
+    else if (what == 1) r->bold = val;
+    else if (what == 2) r->under = val;
+    else if (what == 3) r->italic = val;
+    else if (what == 4) r->vert = val;
+    else if (what == 5) r->face = val;
+    else if (what == 6) r->color = (unsigned int)val;
+}
+
 void QDocSetCharAttr(QDoc *d, int from, int to, int what, int val)
 {
     if (to <= from)
     {
         if (what == 0) d->curSize = val;
         else if (what == 1) d->curBold = val;
-        else d->curUnder = val;
+        else if (what == 2) d->curUnder = val;
+        else if (what == 3) d->curItalic = val;
+        else if (what == 4) d->curVert = val;
+        else if (what == 5) d->curFace = val;
+        else if (what == 6) d->curColor = (unsigned int)val;
         return;
     }
     int p1, o1, p2, o2;
@@ -598,12 +630,7 @@ void QDocSetCharAttr(QDoc *d, int from, int to, int what, int val)
         int b = to - st;   if (b > p->len) b = p->len;
         if (b <= a)
         {
-            if (a == 0 && p->nrun > 0)
-            {
-                if (what == 0) p->runs[0].size = val;
-                else if (what == 1) p->runs[0].bold = val;
-                else p->runs[0].under = val;
-            }
+            if (a == 0 && p->nrun > 0) SetRunWhat(&p->runs[0], what, val);
             continue;
         }
         RunSplit(p, a);
@@ -613,18 +640,105 @@ void QDocSetCharAttr(QDoc *d, int from, int to, int what, int val)
         {
             int s0 = acc, e0 = acc + p->runs[j].len;
             if (s0 >= a && e0 <= b && p->runs[j].len > 0)
-            {
-                if (what == 0) p->runs[j].size = val;
-                else if (what == 1) p->runs[j].bold = val;
-                else p->runs[j].under = val;
-            }
+                SetRunWhat(&p->runs[j], what, val);
             acc = e0;
         }
         RunMerge(p);
     }
-    d->curSize = (what == 0) ? val : d->curSize;
-    d->curBold = (what == 1) ? val : d->curBold;
-    d->curUnder = (what == 2) ? val : d->curUnder;
+    if (what == 0) d->curSize = val;
+    else if (what == 1) d->curBold = val;
+    else if (what == 2) d->curUnder = val;
+    else if (what == 3) d->curItalic = val;
+    else if (what == 4) d->curVert = val;
+    else if (what == 5) d->curFace = val;
+    else if (what == 6) d->curColor = (unsigned int)val;
+}
+
+void QDocSetCharColor(QDoc *d, int from, int to, unsigned int rgb)
+{
+    QDocSetCharAttr(d, from, to, 6, (int)rgb);
+}
+
+void QDocSetCurExt(QDoc *d, int italic, int vert, int face, unsigned int color)
+{
+    d->curItalic = italic; d->curVert = vert; d->curFace = face; d->curColor = color;
+}
+
+static const char *FACE_LATIN[] = { "", "SimSun", "SimHei", "KaiTi", "FangSong",
+                                    "Microsoft YaHei", "Arial", "Times New Roman" };
+static const wchar_t *FACE_CJK[] = { L"", L"宋体", L"黑体", L"楷体", L"仿宋",
+                                     L"微软雅黑", L"Arial", L"Times New Roman" };
+#define FACE_N ((int)(sizeof(FACE_LATIN) / sizeof(FACE_LATIN[0])))
+
+const wchar_t *QDocFaceW(int face)
+{
+    if (face < 0 || face >= FACE_N) face = 0;
+    return FACE_CJK[face];
+}
+
+const char *QDocFaceName(int face)
+{
+    if (face < 0 || face >= FACE_N) face = 0;
+    return FACE_LATIN[face];
+}
+
+static int WcsEqI(const wchar_t *a, const wchar_t *b)
+{
+    while (*a && *b)
+    {
+        wchar_t x = *a, y = *b;
+        if (x >= L'A' && x <= L'Z') x = (wchar_t)(x - L'A' + L'a');
+        if (y >= L'A' && y <= L'Z') y = (wchar_t)(y - L'A' + L'a');
+        if (x != y) return 0;
+        a++; b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+int QDocFaceFromName(const wchar_t *name)
+{
+    if (!name || !name[0]) return 0;
+    for (int i = 1; i < FACE_N; i++)
+        if (!wcscmp(name, FACE_CJK[i])) return i;
+    /* 西文名逐个比 */
+    for (int i = 1; i < FACE_N; i++)
+    {
+        const char *n = FACE_LATIN[i];
+        wchar_t wb[64];
+        int k = 0;
+        for (; n[k] && k < 63; k++) wb[k] = (wchar_t)(unsigned char)n[k];
+        wb[k] = 0;
+        if (WcsEqI(name, wb)) return i;
+    }
+    return 0;
+}
+
+int QDocCharFmtEx(const QDoc *d, int pos, int *size, int *bold, int *under,
+                  int *italic, int *vert, int *face, unsigned int *color)
+{
+    int p, o;
+    QDocLocate(d, pos, &p, &o);
+    if (p < 0 || p >= d->npar) return 0;
+    const QPara *pa = &d->paras[p];
+    int acc = 0, found = -1;
+    for (int i = 0; i < pa->nrun; i++)
+    {
+        int s0 = acc, e0 = acc + pa->runs[i].len;
+        if (o > s0 && o <= e0) { found = i; break; }
+        if (i == 0 && o <= e0) { found = 0; break; }
+        acc = e0;
+    }
+    if (found < 0) found = pa->nrun - 1;
+    if (found < 0) return 0;
+    const QRun *r = &pa->runs[found];
+    if (size) *size = r->size;
+    if (bold) *bold = r->bold;
+    if (under) *under = r->under;
+    if (italic) *italic = r->italic;
+    if (vert) *vert = r->vert;
+    if (face) *face = r->face;
+    if (color) *color = r->color;
+    return 1;
 }
 
 int QDocCharFmtAt(const QDoc *d, int pos, int *size, int *bold, int *under)
@@ -1190,7 +1304,7 @@ int QrofSave(const QDoc *d, const wchar_t *path)
     int len = 0, cap = 0;
     char line[512];
 
-    const char *head = "QROF 4\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
+    const char *head = "QROF 5\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
     BufPut(&buf, &len, &cap, head, (int)strlen(head));
     sprintf(line, "page w=%d h=%d ml=%d mt=%d mr=%d mb=%d\r\n\r\n",
             d->pw, d->ph, d->ml, d->mt, d->mr, d->mb);
@@ -1256,7 +1370,14 @@ int QrofSave(const QDoc *d, const wchar_t *path)
                 continue;
             }
 
-            sprintf(line, "R b=%d u=%d size=%d\r\n", r->bold, r->under, r->size);
+            {
+                int k = sprintf(line, "R b=%d u=%d size=%d", r->bold, r->under, r->size);
+                if (r->italic) k += sprintf(line + k, " i=1");
+                if (r->vert)   k += sprintf(line + k, " v=%d", r->vert);
+                if (r->face)   k += sprintf(line + k, " f=%d", r->face);
+                if (r->color)  k += sprintf(line + k, " c=%06x", r->color);
+                strcat(line, "\r\n");
+            }
             BufPut(&buf, &len, &cap, line, (int)strlen(line));
             BufPut(&buf, &len, &cap, "T ", 2);
             for (int k = 0; k < r->len; k++)
@@ -1355,6 +1476,8 @@ int QrofLoad(QDoc *d, const wchar_t *path)
     QDocClear(d);
 
     int curSize = 12, curBold = 0, curUnder = 0;
+    int curItalic = 0, curVert = 0, curFace = 0;
+    unsigned int curColor = 0;
     int newPara = 0;
     int curImg = 0, imgW = 0, imgH = 0;
 
@@ -1460,6 +1583,21 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                     curUnder = ParseInt(p, L"u=", 0);
                     curSize = ParseInt(p, L"size=", 12);
                     if (curSize < 6 || curSize > 72) curSize = 12;
+                    curItalic = LineHas(p, n, L" i=") ? ParseInt(p, L" i=", 0) : 0;
+                    curVert = LineHas(p, n, L" v=") ? ParseInt(p, L" v=", 0) : 0;
+                    curFace = LineHas(p, n, L" f=") ? ParseInt(p, L" f=", 0) : 0;
+                    curColor = 0;
+                    if (LineHas(p, n, L" c="))
+                    {
+                        /* c= 后面是 16 进制 */
+                        const wchar_t *cp = p;
+                        for (int ci = 0; ci + 3 <= n; ci++)
+                            if (wcsncmp(p + ci, L" c=", 3) == 0) { cp = p + ci + 3; break; }
+                        curColor = (unsigned int)wcstoul(cp, NULL, 16) & 0xFFFFFFu;
+                    }
+                    if (curVert < -1) curVert = -1;
+                    if (curVert > 1) curVert = 1;
+                    if (curFace < 0 || curFace > 7) curFace = 0;
                 }
             }
             else if (curImg && p[0] == L'D' && p[1] == L' ')
@@ -1550,6 +1688,8 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 txt[k] = 0;
                 QPara *pa = &d->paras[d->npar - 1];
                 if (pa->nrun == 1 && pa->runs[0].len == 0) { free(pa->runs[0].text); pa->nrun = 0; }
+                g_ext.italic = curItalic; g_ext.vert = curVert;
+                g_ext.face = curFace; g_ext.color = curColor;
                 ParaInsertRun(pa, pa->nrun, txt, k, curSize, curBold, curUnder);
                 RunMerge(pa);
                 free(txt);

@@ -12,7 +12,7 @@
 
 #define FACE L"\x5B8B\x4F53"   /* 宋体 */
 
-typedef struct { int pt, bold; HFONT f; int h, asc, ext; } QFont;
+typedef struct { int pt, bold, italic, face; HFONT f; int h, asc, ext; } QFont;
 static QFont s_fonts[32];
 static int   s_nfont = 0;
 static HDC   s_dc = NULL;
@@ -27,10 +27,12 @@ static HDC MDC(void)
     return s_dc;
 }
 
-static QFont *FontGet(int pt, int bold, int *outH, int *outAsc)
+static QFont *FontGet(int pt, int bold, int italic, int face, int *outH, int *outAsc)
 {
+    if (s_nfont >= 32) s_nfont = 0;   /* 1.2：字体族/斜体组合变多，满了就整表重来 */
     for (int i = 0; i < s_nfont; i++)
-        if (s_fonts[i].pt == pt && s_fonts[i].bold == bold)
+        if (s_fonts[i].pt == pt && s_fonts[i].bold == bold &&
+            s_fonts[i].italic == italic && s_fonts[i].face == face)
         {
             *outH = s_fonts[i].h + s_fonts[i].ext;
             *outAsc = s_fonts[i].asc;
@@ -40,9 +42,12 @@ static QFont *FontGet(int pt, int bold, int *outH, int *outAsc)
     QFont *f = &s_fonts[s_nfont++];
     f->pt = pt;
     f->bold = bold;
+    f->italic = italic;
+    f->face = face;
+    const wchar_t *nm = QDocFaceW(face);
     f->f = CreateFontW(-MulDiv(pt, 96, 72), 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
-                       0, 0, 0, GB2312_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                       CLEARTYPE_QUALITY, DEFAULT_PITCH, FACE);
+                       italic ? 1 : 0, 0, 0, GB2312_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH, (nm && nm[0]) ? nm : FACE);
     HGDIOBJ old = SelectObject(MDC(), f->f);
     TEXTMETRICW tm;
     GetTextMetricsW(s_dc, &tm);
@@ -55,15 +60,22 @@ static QFont *FontGet(int pt, int bold, int *outH, int *outAsc)
     return f;
 }
 
-static int CharW(int pt, int bold, wchar_t c)
+static int CharW(int pt, int bold, int italic, int face, wchar_t c)
 {
     int h = 0, a = 0;
-    QFont *f = FontGet(pt, bold, &h, &a);
+    QFont *f = FontGet(pt, bold, italic, face, &h, &a);
     HGDIOBJ old = SelectObject(MDC(), f->f);
     SIZE sz;
     GetTextExtentPoint32W(s_dc, &c, 1, &sz);
     SelectObject(MDC(), old);
     return sz.cx;
+}
+
+/* 1.2：上下标按 58% 字号排版，行高仍按原字号算 */
+#define QVERT_SCALE(sz) (((sz) * 58 + 50) / 100)
+static int RunEffSize(const QRun *r)
+{
+    return r->vert ? QVERT_SCALE(r->size) : r->size;
 }
 
 static int RangeW(const QPara *p, int from, int to)
@@ -82,7 +94,7 @@ static int RangeW(const QPara *p, int from, int to)
         for (int k = a; k < b; k++)
         {
             if (r->text[k - s] == QCELL_CH) continue;   /* 单元格分隔符零宽 */
-            total += CharW(r->size, r->bold, r->text[k - s]);
+            total += CharW(RunEffSize(r), r->bold, r->italic, r->face, r->text[k - s]);
         }
     }
     return total;
@@ -265,7 +277,7 @@ static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
         {
             const QRun *rn = &p->runs[r];
             int hh = 0, aa = 0;
-            FontGet(rn->size, rn->bold, &hh, &aa);
+            FontGet(rn->size, rn->bold, rn->italic, rn->face, &hh, &aa);
             for (int k = 0; k < rn->len; k++)
             {
                 ch[n] = rn->text[k];
@@ -283,7 +295,7 @@ static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
                 }
                 else
                 {
-                    cw[n] = CharW(rn->size, rn->bold, rn->text[k]);
+                    cw[n] = CharW(RunEffSize(rn), rn->bold, rn->italic, rn->face, rn->text[k]);
                     ch2[n] = hh;
                     ca[n] = aa;
                 }
@@ -347,7 +359,7 @@ static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
     if (maxH == 0)
     {
         int hh = 0, aa = 0;
-        FontGet(p->runs[0].size, p->runs[0].bold, &hh, &aa);
+        FontGet(p->runs[0].size, p->runs[0].bold, p->runs[0].italic, p->runs[0].face, &hh, &aa);
         maxH = hh;
         maxAsc = aa;
     }
@@ -430,13 +442,13 @@ static void MeasureRow(RowLay *R, const QDoc *d, int first, int r, const QTable 
         {
             const QRun *rn = &p->runs[ri];
             int hh = 0, aa = 0;
-            FontGet(rn->size, rn->bold, &hh, &aa);
+            FontGet(rn->size, rn->bold, rn->italic, rn->face, &hh, &aa);
             for (int k = 0; k < rn->len; k++)
             {
                 ch[n] = rn->text[k];
                 if (rn->kind == 1) { cw[n] = rn->imgW; ch2[n] = rn->imgH; ca[n] = rn->imgH; }
                 else if (rn->text[k] == QCELL_CH) { cw[n] = 0; ch2[n] = hh; ca[n] = aa; }
-                else { cw[n] = CharW(rn->size, rn->bold, rn->text[k]); ch2[n] = hh; ca[n] = aa; }
+                else { cw[n] = CharW(RunEffSize(rn), rn->bold, rn->italic, rn->face, rn->text[k]); ch2[n] = hh; ca[n] = aa; }
                 n++;
             }
         }
@@ -723,12 +735,22 @@ void LayoutBuild(QLayout *L, const QDoc *d)
 
 HFONT LayoutFont(int pt, int bold, int *h, int *asc)
 {
-    return FontGet(pt, bold, h, asc)->f;
+    return FontGet(pt, bold, 0, 0, h, asc)->f;
+}
+
+HFONT LayoutFontEx(int pt, int bold, int italic, int face, int *h, int *asc)
+{
+    return FontGet(pt, bold, italic, face, h, asc)->f;
 }
 
 int LayoutCharW(int pt, int bold, wchar_t c)
 {
-    return CharW(pt, bold, c);
+    return CharW(pt, bold, 0, 0, c);
+}
+
+int LayoutCharWEx(int pt, int bold, int italic, int face, wchar_t c)
+{
+    return CharW(pt, bold, italic, face, c);
 }
 
 int LayoutRangeW(const QPara *p, int from, int to)
@@ -805,7 +827,7 @@ int LayoutHitTest(const QLayout *L, const QDoc *d, int page, int x, int y)
             int w = 0, a = 0;
             for (int r = 0; r < p->nrun; r++)
             {
-                if (k < a + p->runs[r].len) { w = CharW(p->runs[r].size, p->runs[r].bold, p->runs[r].text[k - a]); break; }
+                if (k < a + p->runs[r].len) { w = CharW(RunEffSize(&p->runs[r]), p->runs[r].bold, p->runs[r].italic, p->runs[r].face, p->runs[r].text[k - a]); break; }
                 a += p->runs[r].len;
             }
             if (x < accX + w / 2) { best = k; break; }

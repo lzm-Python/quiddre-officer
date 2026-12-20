@@ -6,6 +6,19 @@
 
 ## 当前状态
 
+**1.2 — 字符级格式、多工作表加公式、OFD 版式文件（Windows / Linux 同一版号）**
+
+1.1 版还写着三样「没有」，这一版一次补齐，不留尾巴。
+
+- 字符级格式：斜体、字色（0xRRGGBB）、上标 / 下标、字体族（宋体 / 黑体 / 楷体 / 仿宋 / 雅黑 / Arial / Times）。模型层 `QRun` 加 `italic / vert / face / color`，`QDoc` 加对应 `cur*` 与 `QDocSetCurExt`；排版层上下标按 58% 字号算宽、行高仍按原字号，渲染侧上标基线抬 34%、下标压 12%。QROF 升到 5（R 行只在非默认时追加 `i= / v= / f= / c=`，旧 QROF 4 原样读）。六种格式全接：`.docx` 读写 `w:i / w:color / w:vertAlign / w:rFonts`，`.odt` 走 `fo:font-style / fo:color / style:text-position / fo:font-family` 与样式去重表，`.md` 只落斜体（语法没有颜色与上下标），`.html` 落 `span style` 四属性，`.rtf` 落 `\i / \super / \sub / \cfN / \fN` 加 colortbl，`.epub` 落 `i / sup / sub`。
+- 顺手修掉两个自写自读的坑：ODT 保存时正文分支还在调旧的 `RunToXml`（只带粗体下划线），改成 `RunToXmlFmt` 后六种格式往返才齐；RTF 解析器有三处错位——`ParseColorTbl` 把组的 `}` 吃掉导致后面整段被跳过、文字在组内累积到出组才 flush 导致格式被还原成默认、colortbl 多写一格黑占掉索引 1，全部修掉。
+- 多工作表与公式：`QRef` 从单表变 16 张表（当前表内容仍在本体，其余存 `QRefSheet` 快照，换表只是换入换出，公式与 GUI 代码零改动）。新建 `qcalc.c`（约 640 行）手写递归下降求值：`A1 / $A$1` 引用、`A1:B9` 区域、`+ - * / ^`、括号、一元负、`= <> < > <= >=`，函数 `SUM / AVG / MIN / MAX / COUNT / ABS / INT / ROUND / SQRT / IF`，浮点尾巴自动裁掉（`0.1+0.2` 不出 `0.30000000000000004`），带递归求值与防环（`#CIRC!`、`#ERR!`）。数字格式六档：常规 / 两位小数 / 千分位 / 百分比 / 货币 / 整数。QREF 升到 4，多表用 `SHEET <名字>` 分段，新增 `FMT r,c,v` 行，读侧兼容 1/2/3。
+- QREF 读盘两个死循环 / 错位也一并修掉：块扫描在文件末尾只剩单个 `\n` 时原地打转、重写后头部把整张网格吃光，统一换成 `SkipEol()` 逐处只跳一个行终止符。
+- OFD 版式文件：新建 `ofd.h` + `ofd.c`（约 560 行，纯 C 走自家 OOZip store 打包）。写侧出 `OFD.xml`、`Doc_0/Document.xml`、`DocumentRes.xml`（八个字体）、`MultiMedia.xml`、每页 `Pages/Page_N/Content.xml` 与 `Res/Image_N.*`；坐标按 mm（96dpi 换算），每排版行一个 `TextObject`，非默认色写 `FillColor`，图片按文件头判 png/jpg/gif 只在该段首行摆一次。读侧扫所有 `Content.xml`，解 `TextObject` 的 Boundary/Size 与 `TextCode`、`ImageObject` 的 ResourceID，按 y 容差 3mm 聚成行、行内按 x 排序，一行一段，图片单独成段。
+- 两侧界面都加了按钮：文档「开始」页多出斜体 / 上标 / 下标 / 字色 / 字体五组，表格「表格」页多出新工作表 / 切换工作表 / 数字格式。表格网格显示改走 `QRefDisp`，公式格显示结果、按数字格式排版；编辑后自动重算。打开与保存过滤器都加了 `.ofd`。
+- 体积：Windows exe 1,585,163 B、Setup 2,268,666 B、portable 1,200,003 B；Linux 二进制 531,576 B、tar.gz 905,385 B、deb 712,688 B。
+- 已知限制：OFD 读回只还原文字与图片，字色与字号不保留（版式页当「图文快照」用）；`.md` 天生没有颜色、上下标、字体族；`.rtf` 读回不回字体族；`.docx` 读回偶有尾随空 run。老二进制 `.doc / .xls / .ppt / .xlsb` 按约定留到 1.3。
+
 **1.1 — ODF 三件套、EPUB、老写字板的 WRI/PRC 全部接线（Windows / Linux 同一版号）**
 
 0.9.x 起一直挂着的一批冷门格式，这版先落地能做的：ODF、EPUB、老写字板。老二进制（`.doc/.xls/.ppt/.xlsb`）按约定继续不做，等冷门这批稳定后再开。

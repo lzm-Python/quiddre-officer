@@ -27,6 +27,11 @@ typedef struct {
     int      cap;
     unsigned char *img;   /* 格里内嵌的图片原始字节，无则 NULL */
     int      imgLen;
+    wchar_t *f;      /* 1.2：公式源（含开头的 =），无则 NULL */
+    int      flen, fcap;
+    wchar_t *v;      /* 公式求值结果缓存 */
+    int      vlen, vcap;
+    unsigned char fmt;   /* 数字格式：0 常规 1 两位小数 2 千分位 3 百分比 4 货币 5 整数 */
 } QRefCellT;
 
 typedef struct {
@@ -34,16 +39,31 @@ typedef struct {
 } QRefMerge;
 
 #define QREF_MAXMERGE 64
+#define QREF_MAXSHEET 16
+
+/* 1.2：非当前工作表的快照 */
+typedef struct {
+    wchar_t name[32];
+    int rows, cols;
+    QRefCellT *c;
+    int cw[QREF_MAXCOL];
+    int *rh;
+    QRefMerge mg[QREF_MAXMERGE];
+    int nmg;
+} QRefSheet;
 
 typedef struct {
     int rows, cols;
-    QRefCellT *c;                 /* rows*cols，行优先 */
+    QRefCellT *c;                 /* rows*cols，行优先（当前工作表） */
     int cw[QREF_MAXCOL];         /* 列宽 px */
     int *rh;                     /* 每行行高 px，NULL = 全部 QREF_ROWH */
     QRefMerge mg[QREF_MAXMERGE]; /* 合并单元格区 */
     int nmg;
     int cr, cc, ce;              /* 当前格行列 + 格内光标 */
     int dirty;
+    QRefSheet *slots;            /* 1.2：各表元信息；cur 位置为空壳（内容在本体） */
+    int nslots;
+    int cur;
 } QRef;
 
 /* ---- 生命周期 ---- */
@@ -82,8 +102,30 @@ int  QRefMergeAt(const QRef *s, int r, int c, int *r1, int *c1, int *r2, int *c2
 void QRefDelMerge(QRef *s, int r, int c);                      /* 拆掉盖住该格的合并 */
 int  QRefMergeCount(const QRef *s);
 
+QRefCellT *QRefCellP(QRef *s, int r, int c);
+
+/* ---- 1.2：多工作表 ---- */
+int  QRefSheetCount(const QRef *s);
+int  QRefSheetCur(const QRef *s);
+const wchar_t *QRefSheetName(const QRef *s, int i);
+void QRefSheetRename(QRef *s, int i, const wchar_t *name);
+int  QRefSheetSelect(QRef *s, int i);
+int  QRefSheetAdd(QRef *s, const wchar_t *name);
+int  QRefSheetDel(QRef *s, int i);
+
+/* ---- 1.2：公式与数字格式 ---- */
+void QRefSetFormula(QRef *s, int r, int c, const wchar_t *expr);
+const wchar_t *QRefFormula(const QRef *s, int r, int c);
+void QRefRecalc(QRef *s);
+const wchar_t *QRefDisp(const QRef *s, int r, int c, wchar_t *buf, int cap);
+void QRefFormatNum(const QRef *s, int r, int c, double v, wchar_t *out, int cap);
+void QRefSetFmt(QRef *s, int r, int c, int fmt);
+int  QRefCellFmt(const QRef *s, int r, int c);
+double QCalcEvalExpr(QRef *s, const wchar_t *expr, int *ok);
+void QCalcNumStr(double v, wchar_t *out, int cap);
+
 /* ---- 存储 ---- */
-int  QRefSave(const QRef *s, const QREF_PATH *path);   /* QREF 3，UTF-8（读兼容 1/2） */
+int  QRefSave(const QRef *s, const QREF_PATH *path);   /* QREF 4，UTF-8（读兼容 1/2/3） */
 int  QRefLoad(QRef *s, const QREF_PATH *path);
 int  QRefTxtSave(const QRef *s, const QREF_PATH *path);/* TSV，给 Excel/WPS 吃 */
 

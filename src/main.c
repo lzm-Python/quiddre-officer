@@ -35,9 +35,10 @@
 #include "pnm.h"
 #include "pngenc.h"
 #include "wpl.h"
+#include "ofd.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"1.1"
+#define APP_VER    L"1.2"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -69,7 +70,8 @@ enum {
     IC_LINE, IC_UNDO, IC_REDO, IC_FIND, IC_REPL, IC_COPY, IC_CUT, IC_PASTE,
     IC_TABLE, IC_IMAGE, IC_HEADER, IC_FOOTER, IC_MERGE_R, IC_MERGE_D, IC_BORDER,
     IC_HDR, IC_PAGE, IC_ZIN, IC_ZOUT, IC_HELP, IC_PAPER, IC_MARGIN, IC_DOC, IC_QREF,
-    IC_SIZE_UP, IC_SIZE_DN, IC_PARA, IC_CHAR
+    IC_SIZE_UP, IC_SIZE_DN, IC_PARA, IC_CHAR, IC_ITAL, IC_SUP, IC_SUB, IC_COLOR,
+    IC_FACE, IC_SHEETADD, IC_SHEETNEXT, IC_NUMFMT
 };
 
 #define ID_NEW      1013
@@ -165,6 +167,14 @@ enum {
 #define ID_EXP_DOCX  1094
 #define ID_EXP_XLSX  1095
 #define ID_EXP_PPTX  1096
+#define ID_ITAL      1097
+#define ID_SUP       1098
+#define ID_SUB       1099
+#define ID_COLOR     1100
+#define ID_FACE      1101
+#define ID_SHEETADD  1102
+#define ID_SHEETNEXT 1103
+#define ID_NUMFMT    1104
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -673,13 +683,22 @@ static void DrawPageContent(HDC d, int pi, int screen)
             }
 
             int h = 0, asc = 0;
-            HFONT f = LayoutFont(rn->size, rn->bold, &h, &asc);
+            /* 1.2：上下标按 58% 字号画，基线按原字号上下偏 */
+            int eff = rn->vert ? ((rn->size * 58 + 50) / 100) : rn->size;
+            HFONT f = LayoutFontEx(eff, rn->bold, rn->italic, rn->face, &h, &asc);
             int x = ln->x0 + LayoutRangeW(p, ln->s, a);
-            int y = ln->y + ln->base - asc;
+            int fullpx = rn->size * 96 / 72;
+            int dy = 0;
+            if (rn->vert > 0) dy = -(fullpx * 34) / 100;
+            else if (rn->vert < 0) dy = (fullpx * 12) / 100;
+            int y = ln->y + ln->base - asc + dy;
             int wpx = LayoutRangeW(p, a, b);
 
             HGDIOBJ old = SelectObject(d, f);
-            SetTextColor(d, RGB(26, 26, 26));
+            if (rn->color)
+                SetTextColor(d, RGB((rn->color >> 16) & 0xFF, (rn->color >> 8) & 0xFF, rn->color & 0xFF));
+            else
+                SetTextColor(d, RGB(26, 26, 26));
 
             int hasSep = 0;
             for (int k = a; k < b; k++)
@@ -694,7 +713,7 @@ static void DrawPageContent(HDC d, int pi, int screen)
                     wchar_t c = rn->text[k - rs];
                     if (c == QCELL_CH) continue;
                     TextOutW(d, xx, y, &c, 1);
-                    xx += LayoutCharW(rn->size, rn->bold, c);
+                    xx += LayoutCharWEx(rn->size, rn->bold, rn->italic, rn->face, c);
                 }
             }
             SelectObject(d, old);
@@ -959,6 +978,60 @@ static void DrawIco(HDC dc, int id, int x, int y, int s, COLORREF c)
         SelectObject(dc, of);
         SelectObject(dc, ot);
         DeleteObject(thin);
+        break; }
+    case IC_ITAL:
+        LINE(8,5,16,5); LINE(8,19,16,19); LINE(13,5,11,19);
+        break;
+    case IC_SUP: {
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
+        HGDIOBJ of = SelectObject(dc, g_fontTiny);
+        TextOutW(dc, SX(2), SY(9), L"x", 1);
+        TextOutW(dc, SX(13), SY(1), L"2", 1);
+        SelectObject(dc, of);
+        break; }
+    case IC_SUB: {
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
+        HGDIOBJ of = SelectObject(dc, g_fontTiny);
+        TextOutW(dc, SX(2), SY(6), L"x", 1);
+        TextOutW(dc, SX(13), SY(14), L"2", 1);
+        SelectObject(dc, of);
+        break; }
+    case IC_COLOR: {
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
+        HGDIOBJ of = SelectObject(dc, g_fontUI);
+        TextOutW(dc, SX(6), SY(1), L"A", 1);
+        SelectObject(dc, of);
+        HBRUSH b1 = CreateSolidBrush(RGB(192,0,0));
+        HBRUSH b2 = CreateSolidBrush(RGB(0,112,192));
+        HBRUSH b3 = CreateSolidBrush(RGB(0,122,51));
+        RECT r1 = { SX(3), SY(18), SX(9), SY(21) };
+        RECT r2 = { SX(9), SY(18), SX(15), SY(21) };
+        RECT r3 = { SX(15), SY(18), SX(21), SY(21) };
+        FillRect(dc, &r1, b1); FillRect(dc, &r2, b2); FillRect(dc, &r3, b3);
+        DeleteObject(b1); DeleteObject(b2); DeleteObject(b3);
+        break; }
+    case IC_FACE: {
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
+        HGDIOBJ of = SelectObject(dc, g_fontDoc);
+        TextOutW(dc, SX(7), SY(1), L"A", 1);
+        SelectObject(dc, of);
+        LINE(4,21,20,21);
+        break; }
+    case IC_SHEETADD:
+        Rectangle(dc, SX(3), SY(5), SX(15), SY(19));
+        Rectangle(dc, SX(8), SY(2), SX(20), SY(14));
+        LINE(15,18,21,18); LINE(18,15,18,21);
+        break;
+    case IC_SHEETNEXT:
+        Rectangle(dc, SX(2), SY(6), SX(13), SY(20));
+        Rectangle(dc, SX(9), SY(3), SX(21), SY(16));
+        LINE(12,16,19,16); LINE(16,13,19,16); LINE(16,19,19,16);
+        break;
+    case IC_NUMFMT: {
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
+        HGDIOBJ of = SelectObject(dc, g_fontTiny);
+        TextOutW(dc, SX(2), SY(8), L"0.0", 3);
+        SelectObject(dc, of);
         break; }
     case IC_SPACE:
         LINE(4,4,20,4); LINE(4,20,20,20);
@@ -1238,7 +1311,18 @@ static void LayoutRibbon(void)
             { IC_UNDER, L"下划线", ID_UNDER } });
         x += 90;
         RibGroup(TAB_HOME, s, x - 6, L"字体");
+        x += 8; s = x;
+        RibBig(TAB_HOME, &x, yb, IC_ITAL, L"斜体", ID_ITAL);
+        RibStack(TAB_HOME, x, yb, 96, 2, (const MDef[]){
+            { IC_SUP, L"上标", ID_SUP },
+            { IC_SUB, L"下标", ID_SUB } });
+        x += 102;
+        RibGroup(TAB_HOME, s, x - 6, L"字符效果");
 
+        x += 8; s = x;
+        RibBig(TAB_HOME, &x, yb, IC_COLOR, L"字色", ID_COLOR);
+        RibBig(TAB_HOME, &x, yb, IC_FACE,  L"字体", ID_FACE);
+        RibGroup(TAB_HOME, s, x - 6, L"字体与颜色");
         x += 8; s = x;
         RibBig(TAB_HOME, &x, yb, IC_AL, L"左对齐", ID_LEFT);
         RibBig(TAB_HOME, &x, yb, IC_AC, L"居中",   ID_CENTER);
@@ -1319,7 +1403,11 @@ static void LayoutRibbon(void)
         RibBig(TAB_TBL, &x, yb, IC_IMAGE, L"插入图片", ID_SH_IMG);
         RibBig(TAB_TBL, &x, yb, IC_BORDER, L"删图片",  ID_SH_DELIMG);
         RibGroup(TAB_TBL, s, x - 6, L"格内图片");
-    }
+        x += 8; s = x;
+        RibBig(TAB_TBL, &x, yb, IC_SHEETADD,  L"新工作表",   ID_SHEETADD);
+        RibBig(TAB_TBL, &x, yb, IC_SHEETNEXT, L"切换工作表", ID_SHEETNEXT);
+        RibBig(TAB_TBL, &x, yb, IC_NUMFMT,    L"数字格式",   ID_NUMFMT);
+        RibGroup(TAB_TBL, s, x - 6, L"工作簿与格式");    }
     else
     {
         RibBig(TAB_TBL, &x, yb, IC_PAGE,   L"加一页",   ID_SL_ADD);
@@ -2059,7 +2147,8 @@ static void DrawSheet(HDC dc, int width, int bottom)
                 if (x + w < bl) continue;
                 int cur = (r == g_sheet.cr && c == g_sheet.cc);
                 FillBox(dc, x, y, w, rh, cur ? C_WASH : C_WHITE);
-                const wchar_t *t = QRefCell(&g_sheet, r, c);
+                wchar_t dbuf[256];
+                const wchar_t *t = QRefDisp(&g_sheet, r, c, dbuf, 256);
                 if (t[0])
                 {
                     int s2 = SaveDC(dc);
@@ -2119,7 +2208,8 @@ static void DrawSheet(HDC dc, int width, int bottom)
         Frame(dc, r, C_BLUE);
         if (GetFocus() == g_main && g_caretOn)
         {
-            int px = ShTextW(dc, QRefCell(&g_sheet, g_sheet.cr, g_sheet.cc), g_sheet.ce);
+            wchar_t db2[256];
+            int px = ShTextW(dc, QRefDisp(&g_sheet, g_sheet.cr, g_sheet.cc, db2, 256), g_sheet.ce);
             FillBox(dc, cx + 5 + px, cy + 4, 1, cH - 8, C_BLUE);
         }
     }
@@ -2219,6 +2309,7 @@ static BOOL ShHit(int mx, int my, int *rr, int *cc)
 
 static void ShAfterEdit(void)
 {
+    QRefRecalc(&g_sheet);          /* 1.2：编辑后重算公式 */
     if (g_sheet.ce > QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
         g_sheet.ce = QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc);
     ShImgClear();                 /* 格子内容动了，缓存的解码图作废 */
@@ -2666,6 +2757,7 @@ static void DoOpen(void)
                             L"Markdown (*.md)\0*.md;*.markdown\0"
                             L"CSV / TSV (*.csv;*.tsv)\0*.csv;*.tsv\0"
                             L"RTF 文档 (*.rtf)\0*.rtf\0PDF 文档 (*.pdf)\0*.pdf\0"
+                            L"OFD 版式文件 (*.ofd)\0*.ofd\0"
                             L"HTML 网页 (*.html;*.htm)\0*.html;*.htm\0"
                             L"JSON 表格 (*.json)\0*.json\0"
                             L"纯文本 (*.txt)\0*.txt\0"
@@ -2702,11 +2794,14 @@ static void DoSave(void)
         const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Word 文档 (*.docx)\0*.docx\0"
                                 L"ODF 文档 (*.odt)\0*.odt\0EPUB 电子书 (*.epub)\0*.epub\0"
                                 L"RTF 文档 (*.rtf)\0*.rtf\0"
+                                L"OFD 版式文件 (*.ofd)\0*.ofd\0"
                                 L"HTML 网页 (*.html)\0*.html\0"
                                 L"纯文本 (*.txt)\0*.txt\0";
         if (!PickPath(TRUE, filter, L"qrof", path)) return;
     }
-    if (!OFDocSave(&g_doc, path))
+    BOOL wok = EndsWithI(path, L".ofd") ? (OfdSave(&g_doc, path) ? TRUE : FALSE)
+                                       : (OFDocSave(&g_doc, path) ? TRUE : FALSE);
+    if (!wok)
     {
         MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
         return;
@@ -3045,6 +3140,7 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".txt")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".ofd")) { QDocClear(&g_doc); ok = OfdLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL) ||
              ExtIn6(path, L".odt", L".epub", L".prc", L".pdb", L".wri", NULL))
     { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
@@ -4117,6 +4213,65 @@ static void DoItem(int id)
             int s, b, u;
             QDocCharFmtAt(&g_doc, g_doc.pos, &s, &b, &u);
             ApplyCharSel(2, u ? 0 : 1);
+            break;
+        }
+        case ID_ITAL:
+        {
+            int s, b, u, it, v, fc; unsigned int co;
+            QDocCharFmtEx(&g_doc, g_doc.pos, &s, &b, &u, &it, &v, &fc, &co);
+            ApplyCharSel(3, it ? 0 : 1);
+            break;
+        }
+        case ID_SUP:
+        {
+            int s, b, u, it, v, fc; unsigned int co;
+            QDocCharFmtEx(&g_doc, g_doc.pos, &s, &b, &u, &it, &v, &fc, &co);
+            ApplyCharSel(4, v == 1 ? 0 : 1);
+            break;
+        }
+        case ID_SUB:
+        {
+            int s, b, u, it, v, fc; unsigned int co;
+            QDocCharFmtEx(&g_doc, g_doc.pos, &s, &b, &u, &it, &v, &fc, &co);
+            ApplyCharSel(4, v == -1 ? 0 : -1);
+            break;
+        }
+        case ID_COLOR:
+        {
+            static const unsigned int PAL[5] = { 0x000000, 0xC00000, 0x0000C0, 0x007A33, 0xB8860B };
+            int s, b, u, it, v, fc; unsigned int co;
+            QDocCharFmtEx(&g_doc, g_doc.pos, &s, &b, &u, &it, &v, &fc, &co);
+            int idx = 0;
+            for (int k = 0; k < 5; k++) if (PAL[k] == co) { idx = (k + 1) % 5; break; }
+            ApplyCharSel(6, (int)PAL[idx]);
+            break;
+        }
+        case ID_FACE:
+        {
+            int s, b, u, it, v, fc; unsigned int co;
+            QDocCharFmtEx(&g_doc, g_doc.pos, &s, &b, &u, &it, &v, &fc, &co);
+            ApplyCharSel(5, (fc + 1) % 8);
+            break;
+        }
+        case ID_SHEETADD:
+            int n = QRefSheetCount(&g_sheet);
+            wchar_t nm[32];
+            wsprintfW(nm, L"工作表%d", n + 1);
+            QRefSheetAdd(&g_sheet, nm);
+            ShAfterEdit();
+            break;
+        case ID_SHEETNEXT:
+        {
+            int n = QRefSheetCount(&g_sheet);
+            if (n > 1) QRefSheetSelect(&g_sheet, (QRefSheetCur(&g_sheet) + 1) % n);
+            ShAfterEdit();
+            break;
+        }
+        case ID_NUMFMT:
+        {
+            QRefCellT *cp = QRefCellP(&g_sheet, g_sheet.cr, g_sheet.cc);
+            if (cp) QRefSetFmt(&g_sheet, g_sheet.cr, g_sheet.cc, (cp->fmt + 1) % 6);
+            ShAfterEdit();
             break;
         }
         case ID_SIZE:

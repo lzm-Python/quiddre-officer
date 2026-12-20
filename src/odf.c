@@ -166,7 +166,10 @@ typedef struct {
     int  bold;
     int  under;
     int  size;      /* 0 = 未指定 */
-    int  italic;    /* 只记录，不落到模型（模型还没有这个字段） */
+    int  italic;
+    int  vert;      /* 1.2：1 上标 -1 下标 */
+    int  face;      /* 1.2：字体族 */
+    unsigned int color;   /* 1.2 */
 } Sty;
 
 typedef struct {
@@ -234,6 +237,31 @@ static void ParseStyles(const char *p, const char *end, StyTab *t)
             if (v && vl == 4 && strncmp(v, "bold", 4) == 0) st->bold = 1;
             v = Attr(r, pe, "fo:font-style=", &vl);
             if (v && vl == 6 && strncmp(v, "italic", 6) == 0) st->italic = 1;
+            v = Attr(r, pe, "fo:color=", &vl);
+            if (v && vl == 7 && v[0] == '#')
+            {
+                char hx[8];
+                memcpy(hx, v + 1, 6); hx[6] = 0;
+                st->color = (unsigned int)strtoul(hx, NULL, 16) & 0xFFFFFFu;
+            }
+            v = Attr(r, pe, "style:text-position=", &vl);
+            if (v && vl >= 3)
+            {
+                if (!strncmp(v, "super", 5)) st->vert = 1;
+                else if (!strncmp(v, "sub", 3)) st->vert = -1;
+            }
+            v = Attr(r, pe, "style:font-name=", &vl);
+            if (!v || vl <= 0) v = Attr(r, pe, "fo:font-family=", &vl);
+            if (v && vl > 0)
+            {
+                char nb[64];
+                int k = vl < 63 ? vl : 63;
+                memcpy(nb, v, (size_t)k); nb[k] = 0;
+                wchar_t wb[64]; int o = 0;
+                for (int i2 = 0; i2 < k && o < 63; i2++) wb[o++] = (wchar_t)(unsigned char)nb[i2];
+                wb[o] = 0;
+                st->face = QDocFaceFromName(wb);
+            }
             v = Attr(r, pe, "style:text-underline-style=", &vl);
             if (v && vl > 0 && !(vl == 4 && strncmp(v, "none", 4) == 0)) st->under = 1;
             v = Attr(r, pe, "fo:font-size=", &vl);
@@ -392,6 +420,8 @@ static void OdtCellSpill(OdtCtx *c, const wchar_t *w, int n, int bold, int under
 /* 当前段落状态 */
 typedef struct {
     int bold, under, size;
+    int italic, vert, face;   /* 1.2 */
+    unsigned int color;
 } Fmt;
 
 static void OdtText(OdtCtx *c, const wchar_t *w, int n, Fmt *f)
@@ -401,6 +431,10 @@ static void OdtText(OdtCtx *c, const wchar_t *w, int n, Fmt *f)
     if (f->size > 0) d->curSize = f->size;
     d->curBold = f->bold;
     d->curUnder = f->under;
+    d->curItalic = f->italic;
+    d->curVert = f->vert;
+    d->curFace = f->face;
+    d->curColor = f->color;
     if (c->inTable) { OdtCellSpill(c, w, n, f->bold, f->under, f->size); return; }
     PutW(d, w, n);
 }
@@ -566,12 +600,17 @@ static int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
             {
                 if (sp > 0) sp--;
                 f.bold = 0; f.under = 0; f.size = 0;
+                f.italic = 0; f.vert = 0; f.face = 0; f.color = 0;
                 for (int i = 0; i < sp; i++)
                 {
                     Sty *s = StyFind(&c.sty, spanName[i], (int)strlen(spanName[i]));
                     if (!s) continue;
                     if (s->bold) f.bold = 1;
                     if (s->under) f.under = 1;
+                    if (s->italic) f.italic = 1;
+                    if (s->vert) f.vert = s->vert;
+                    if (s->face) f.face = s->face;
+                    if (s->color) f.color = s->color;
                     if (s->size) f.size = s->size;
                 }
                 p = te;
@@ -600,6 +639,7 @@ static int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
             OdtNewPara(d, c.firstPara);
             c.firstPara = 0;
             f.bold = 0; f.under = 0; f.size = 0;
+            f.italic = 0; f.vert = 0; f.face = 0; f.color = 0;
             if (!strncmp(lt, "<text:h", 7))
             {
                 int lvl = AttrInt(lt, te, "text:outline-level=", 1);
@@ -629,6 +669,10 @@ static int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
                 {
                     f.bold = s->bold;
                     f.under = s->under;
+                    f.italic = s->italic;
+                    f.vert = s->vert;
+                    f.face = s->face;
+                    f.color = s->color;
                     if (s->size) f.size = s->size;
                 }
             }
@@ -792,36 +836,58 @@ static void Bw(Buf *x, const wchar_t *w, int n, int esc)
     }
 }
 
-/* 字符样式去重表：size<<16 | bold<<1 | under */
-static int g_styKey[64];
+/* 1.2：字符样式组合表，八个字段每个一格 */
+typedef struct {
+    int size, bold, under, italic, vert, face;
+    unsigned int color;
+} StyKey;
+static StyKey g_styKey[96];
 static int g_styN;
 
-static int StyIdx(int size, int bold, int under)
+static int StyIdx(int size, int bold, int under, int italic, int vert, int face, unsigned int color)
 {
-    int key = ((size & 0xFF) << 16) | (bold ? 2 : 0) | (under ? 1 : 0);
-    for (int i = 0; i < g_styN; i++) if (g_styKey[i] == key) return i + 1;
-    if (g_styN >= 63) return 1;
-    g_styKey[g_styN++] = key;
+    for (int i = 0; i < g_styN; i++)
+    {
+        StyKey *k = &g_styKey[i];
+        if (k->size == size && k->bold == bold && k->under == under && k->italic == italic &&
+            k->vert == vert && k->face == face && k->color == color) return i + 1;
+    }
+    if (g_styN >= 95) return 1;
+    StyKey *k = &g_styKey[g_styN++];
+    k->size = size; k->bold = bold; k->under = under;
+    k->italic = italic; k->vert = vert; k->face = face; k->color = color;
     return g_styN;
 }
 
 static void StyXml(Buf *x, int idx)
 {
-    int key = g_styKey[idx - 1];
-    int size = (key >> 16) & 0xFF;
-    int bold = (key & 2) ? 1 : 0;
-    int under = key & 1;
+    StyKey *k = &g_styKey[idx - 1];
     Bf(x, "<style:style style:name=\"T%d\" style:family=\"text\"><style:text-properties", idx);
-    if (bold) Bs(x, " fo:font-weight=\"bold\"");
-    if (under) Bs(x, " style:text-underline-style=\"solid\" style:text-underline-color=\"font-color\"");
-    if (size > 0) Bf(x, " fo:font-size=\"%dpt\"", size);
+    if (k->face && QDocFaceName(k->face)[0])
+        Bf(x, " style:font-name=\"%s\"", QDocFaceName(k->face));
+    if (k->bold) Bs(x, " fo:font-weight=\"bold\"");
+    if (k->italic) Bs(x, " fo:font-style=\"italic\"");
+    if (k->color) Bf(x, " fo:color=\"#%06X\"", k->color);
+    if (k->under) Bs(x, " style:text-underline-style=\"solid\" style:text-underline-color=\"font-color\"");
+    if (k->vert == 1) Bs(x, " style:text-position=\"super 58%\"");
+    else if (k->vert == -1) Bs(x, " style:text-position=\"sub 58%\"");
+    if (k->size > 0) Bf(x, " fo:font-size=\"%dpt\"", k->size);
     Bs(x, "/></style:style>");
 }
 
 /* 一段里按 run 输出；遇到 QCELL_CH 由调用方处理 */
 static void RunToXml(Buf *x, const wchar_t *t, int n, int size, int bold, int under)
 {
-    int si = StyIdx(size, bold, under);
+    int si = StyIdx(size, bold, under, 0, 0, 0, 0);
+    Bf(x, "<text:span text:style-name=\"T%d\">", si);
+    Bw(x, t, n, 1);
+    Bs(x, "</text:span>");
+}
+
+/* 1.2：带完整字符格式的版本 */
+static void RunToXmlFmt(Buf *x, const wchar_t *t, int n, const QRun *r)
+{
+    int si = StyIdx(r->size, r->bold, r->under, r->italic, r->vert, r->face, r->color);
     Bf(x, "<text:span text:style-name=\"T%d\">", si);
     Bw(x, t, n, 1);
     Bs(x, "</text:span>");
@@ -917,7 +983,7 @@ int OdtSave(const QDoc *d, const wchar_t *path)
         {
             const QRun *rn = &p->runs[r];
             if (rn->kind != 0 || rn->len <= 0) continue;
-            StyIdx(rn->size, rn->bold, rn->under);
+            StyIdx(rn->size, rn->bold, rn->under, rn->italic, rn->vert, rn->face, rn->color);
         }
     }
     for (int i = 1; i <= g_styN; i++) StyXml(&sty, i);
@@ -1002,7 +1068,7 @@ int OdtSave(const QDoc *d, const wchar_t *path)
                 {
                     int s0 = k;
                     while (k < rn->len && rn->text[k] != QCELL_CH) k++;
-                    if (k > s0) RunToXml(&c, rn->text + s0, k - s0, rn->size, rn->bold, rn->under);
+                    if (k > s0) RunToXmlFmt(&c, rn->text + s0, k - s0, rn);
                     if (k < rn->len && rn->text[k] == QCELL_CH)
                     {
                         Bs(&c, "</text:p></table:table-cell>");
@@ -1042,7 +1108,7 @@ int OdtSave(const QDoc *d, const wchar_t *path)
         {
             const QRun *rn = &p->runs[r];
             if (rn->kind != 0 || rn->len <= 0) continue;
-            RunToXml(&c, rn->text, rn->len, rn->size, rn->bold, rn->under);
+            RunToXmlFmt(&c, rn->text, rn->len, rn);
         }
         Bs(&c, "</text:p>");
     }
@@ -1618,7 +1684,7 @@ int OdpSave(const QSl *d, const wchar_t *path)
                             if (b->pt != 18 || b->bold)
                             {
                                 int key = ((b->pt & 0xFF) << 16) | (b->bold ? 2 : 0);
-                                int si = StyIdx(b->pt, b->bold, 0);
+                                int si = StyIdx(b->pt, b->bold, 0, 0, 0, 0, 0);
                                 (void)key;
                                 Bf(&c, "<text:span text:style-name=\"T%d\">", si);
                                 Bw(&c, t + s0, k - s0, 1);
@@ -1693,7 +1759,7 @@ int OdpSave(const QSl *d, const wchar_t *path)
                         if (k == n || t[k] == L'\n')
                         {
                             Bs(&c, "<text:p text:style-name=\"pr1\">");
-                            int si = StyIdx(b->pt, b->bold, 0);
+                            int si = StyIdx(b->pt, b->bold, 0, 0, 0, 0, 0);
                             Bf(&c, "<text:span text:style-name=\"T%d\">", si);
                             Bw(&c, t + s0, k - s0, 1);
                             Bs(&c, "</text:span></text:p>");
