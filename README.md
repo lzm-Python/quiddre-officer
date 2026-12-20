@@ -6,9 +6,9 @@
 
 ## 当前状态
 
-**0.9.10 — 11 个 Office 变体认得回来、PNM 一族能看图能插图、WPL 播放列表能读写（Windows / Linux 同一版号）**
+**1.0 — 11 个 Office 变体认得回来、PNM 一族能看图能插图、WPL 播放列表能读写（Windows / Linux 同一版号）**
 
-上一版发出去才发现一个硬伤：注册表把 .docm/.dotx/.xlsm/.pptm 这些都指过来了，程序里却只认 .docx/.xlsx/.pptx，双击一律弹「读不出来」。这一版补掉，顺手加了两个冷门格式和一张安装器的老账。
+0.9.x 阶段发出去才发现一个硬伤：注册表把 .docm/.dotx/.xlsm/.pptm 这些都指过来了，程序里却只认 .docx/.xlsx/.pptx，双击一律弹「读不出来」。这一版补掉，顺手加了两个冷门格式和一张安装器的老账。
 
 - 11 个 OOXML 变体：`.docm / .dotx / .dotm` 归 docx，`.xlsm / .xltx / .xltm` 归 xlsx，`.pptm / .potx / .potm / .ppsx / .ppsm` 归 pptx。Windows 侧新增 `ExtIn6()`（六个后缀任一命中），`LoadAny()` 三个分支改后缀组判断；`OFKind` 只认容器不认扩展名，所以打开、保存、另存都跟着通。
 - PNM 一族（`.pbm / .pgm / .ppm / .pnm`）：新建 `pnm.c|h`，P1–P6 六种子格式全解，支持注释行、ASCII 与二进制分流、maxval>255 的两字节大端样本，尺寸上限 30000、总像素上限 64M。看图能显示，插图自动转 PNG 塞进 docx。

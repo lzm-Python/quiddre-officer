@@ -37,7 +37,7 @@
 #include "wpl.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.10"
+#define APP_VER    L"1.0"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
