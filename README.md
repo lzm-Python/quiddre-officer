@@ -6,6 +6,21 @@
 
 ## 当前状态
 
+**1.4 — .xlsb 二进制工作簿只读、.doc 补上字符与段落格式（Windows / Linux 同一版号）**
+
+1.3 把老二进制打通但只出文字，1.4 补两块：`.xlsb` 从零做起，`.doc` 把 1.3 省掉的格式补齐。
+
+- `.xlsb`（Excel 二进制工作簿 / BIFF12）：新建 `xlsb.c|h`（约 560 行）。关键在于它不是 OLE2 复合文档，而是 zip 里装 `*.bin` 记录流——`xl/workbook.bin` 给表名与 rId、`xl/_rels/workbook.bin.rels` 把 rId 换成 sheet 文件名、`xl/sharedStrings.bin` 是共享字符串池、`xl/worksheets/sheetN.bin` 才是格子。
+- BIFF12 记录头是变长的：类型 1–2 字节（首字节最高位为 1 再读第二字节），长度 1–4 字节、每字节低 7 位有效，且实际文件用最短编码而非固定 4 字节。按固定 4 字节读会把 198 字节的 `workbook.bin` 读成一整条记录，第一版就栽在这，拿 `pyxlsb` 的 dump 对照才定位。
+- 单元格记录是 `col(4) + style(4) + 值`，**没有行号**：行号取自上一条 `BrtRowHdr`。按「行+列+值」取会整表错位（A1 变 `#ERR7`），这是第二个坑。
+- 单元格吃 `BrtCellBlank/Rk/Err/Bool/Real/St/Isst` 与 `BrtFmla*`，`RK` 的整数/浮点/除 100 三种编码都解；`BrtCellBool/BrtCellErr` 只有 9 字节（col+style+1），门槛压在 9 字节，否则纯布尔行整行丢失。列宽按 `coldx/256*7+5` 夹到 24–400，`BrtMergeCell` 转合并区，一表一页最多 16 张。图表页（rels 里 Target 是 `chartsheets/...`）跳过，不重复显示上一张表。
+- `.doc` 补格式：`doc.c` 整篇重写（506 行）。`PlcfBteChpx`(fc 0x00FA) 找 CHPX FKP、`PlcfBtePapx`(0x0102) 找 PAPX FKP，FC 坐标统一按 `(PCD.fc & 0x3FFFFFFF) + 2k` 算，压缩与非压缩 piece 都成立。字符 sprm：`0x0835` 粗体、`0x0836` 斜体、`0x2A3E` 下划线、`0x2A42` 颜色索引（16 色调色板）、`0x6870` COLORREF 颜色、`0x4A43` 字号（半点）、`0x2A48` 上下标。段落 sprm：`0x2403/0x2461` 对齐、`0x8411/0x8460` 首行缩进、`0xA413/0xA414` 段前段后。sprm 操作数长度按 `spra=(s>>13)&7` 推断，变长的那几个识别 2 字节长度。
+- 修两个坑：PAPX 的 `grpprl` 前 2 字节是 istd（样式号）要跳过，`cb` 语义与实际不符时按「解析到末尾不完整就停」容错；`QDocSplitPara` 会克隆上一段的段属性，导致「居中」之后所有段都居中——改成每段无条件写默认值再叠 PAPX。
+- 接线：Linux `main_linux.c` 的 `QrefIsPath` / `QrefOpenPath` / `QrefSavePath` 接 `.xlsb`（只读，Ctrl+S 落到 `.qref`）；Windows `LoadAny` 同一套、打开过滤器补 `.xlsb`；`Makefile.linux` 与 `build.bat` 各加一个源文件。`.xlsb` 走 `XlsbLoadPath()` 一个入口，Windows 传宽字符路径、Linux 传 UTF-8 路径。
+- 验证：`.xlsb` 三个真实样本（8×8 混排、日期序列值、含图表页）与 `pyxlsb` 基准逐格一致，另加一个自造中文双表（含合并单元格）在两侧打开正确；`.doc` 用 `python-docx` 生成带全套格式的样本转 `.doc`，粗体/斜体/14 磅红色/居中/上标/下划线/右对齐/段前 12 段后 6 段后首行缩进半英寸全部正确，另两个纯文字样本无回归。
+- 体积：Windows exe 1,615,513 B、Setup 2,299,016 B、portable 1,216,539 B；Linux 二进制 561,992 B、tar.gz 938,709 B、deb 730,282 B。
+- 已知限制：`.xlsb` 只读、只取值不还原公式文本，`BrtCellIsst` 之外的富文本按纯文本取；`.doc` 的样式表（STSH）继承未实现——`istd > 0` 的命名样式（标题、正文缩进、题注）里的字号与字体不会套用，只认 CHPX/PAPX 直接格式；页眉页脚仍不导入。
+
 **1.3 — 老式二进制只读：.doc / .xls / .ppt 直接打开（Windows / Linux 同一版号）**
 
 1.2 结尾留的那句「老二进制按约定留到 1.3」，这一版收账。三样一起落地，全部只读。

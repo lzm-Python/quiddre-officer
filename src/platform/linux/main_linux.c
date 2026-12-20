@@ -26,6 +26,7 @@
 #include "render.h"
 #include "qref.h"
 #include "oldbin.h"
+#include "xlsb.h"
 #include "qsl.h"
 #include "oofile.h"
 #include "ofd.h"
@@ -41,7 +42,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.3"
+#define APP_VER  "1.4"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -2558,13 +2559,30 @@ static int QrefIsPath(const char *path)
 {
     return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") || ExtIs(path, ".ods") ||
            ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json") ||
-           ExtIs(path, ".xls");
+           ExtIs(path, ".xls") || ExtIs(path, ".xlsb");
 }
 
 static void QrefOpenPath(const char *path)
 {
     QRef tmp;
     QRefInit(&tmp);
+    if (ExtIs(path, ".xlsb"))
+    {
+        if (!XlsbLoadPath(&tmp, path))
+        {
+            QRefFree(&tmp);
+            Say("这个 .xlsb 读不出来（只支持 Excel 二进制工作簿）");
+            return;
+        }
+        if (g_sheetInit) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInit = 1;
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_shScroll = g_shScrollX = 0;
+        SheetMode(1);
+        Say("已导入 XLSB 二进制工作簿（只读，Ctrl+S 另存为 QREF / XLSX）");
+        return;
+    }
     if (ExtIs(path, ".xls"))
     {
         if (!OldBinLoadXls(&tmp, path))
@@ -2654,7 +2672,8 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
-    if (ExtIs(path, ".xls")) SwapExt(path, ".qref");   /* 1.3：老 .xls 只读，存成 .qref */
+    if (ExtIs(path, ".xls")) SwapExt(path, ".qref");    /* 1.3：老 .xls 只读，存成 .qref */
+    if (ExtIs(path, ".xlsb")) SwapExt(path, ".qref");   /* 1.4：.xlsb 只读，存成 .qref */
     if (ExtIs(path, ".json"))
     {
         wchar_t wp[1024];
