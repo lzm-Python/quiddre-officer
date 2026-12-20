@@ -25,6 +25,7 @@
 #include "layout.h"
 #include "render.h"
 #include "qref.h"
+#include "oldbin.h"
 #include "qsl.h"
 #include "oofile.h"
 #include "ofd.h"
@@ -40,7 +41,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.2"
+#define APP_VER  "1.3"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -663,6 +664,7 @@ static void DefaultPath(char *out, int cap)
 
 static int g_pageTab;
 static int  ExtIs(const char *path, const char *ext);
+static void SwapExt(char *path, const char *newext);
 static int  QrefIsPath(const char *path);
 static int  QslIsPath(const char *path);
 static void QslOpenPath(const char *path);
@@ -712,6 +714,7 @@ static void DoOpenPath(const char *path)
     int isTxt = ExtIs(path, ".txt");
     int isWpl = ExtIs(path, ".wpl");
     int isOfdFmt = ExtIs(path, ".ofd");
+    int isDocBin = ExtIs(path, ".doc");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
                    ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri");
     int ok;
@@ -722,6 +725,7 @@ static void DoOpenPath(const char *path)
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
     else if (isWpl) ok = WplLoad(&nd, wp);
+    else if (isDocBin) ok = OldBinLoadDoc(&nd, path);
     else if (isOfdFmt) ok = OfdLoad(&nd, wp);
     else if (isOfdDoc) ok = OFDocOpen(&nd, wp);
     else ok = QrofLoad(&nd, wp);
@@ -729,13 +733,14 @@ static void DoOpenPath(const char *path)
     {
         QDocFree(&nd);
         Say(isMd ? "这个 Markdown 读不出来（文件可能是空的）"
-                  : (isDocx ? "DOCX 读不出来（只支持 .docx，老 .doc 不支持）"
+                  : (isDocBin ? "这个 .doc 读不出来（只支持 Word 97-2003）"
+                  : (isDocx ? "DOCX 读不出来（只支持 .docx）"
                             : (isRtf ? "RTF 读不出来（试过新解析器和旧通道都不行）"
                                      : (isPdf ? "PDF 读不出来（可能是加密 PDF 或扫描件）"
                                               : (isHtml ? "HTML 读不出来（文件可能是空的）"
                                                         : (isTxt ? "文本读不出来（文件可能是空的）"
                                                                  : (isWpl ? "播放列表读不出来（不是 .wpl）"
-                                                                          : "打不开这个文件（只认 QROF 3 / QROF 4）")))))));
+                                                                          : "打不开这个文件（只认 QROF 3 / QROF 4）"))))))));
         return;
     }
     if (g_pageTab == 1) SheetMode(0);
@@ -748,7 +753,8 @@ static void DoOpenPath(const char *path)
     QDocSyncCaretFmt(&g_doc);
     Relayout();
     g_scroll = 0;
-    Say(isOfdFmt ? "已打开 OFD 版式文件，Ctrl+S 另存"
+    Say(isDocBin ? "已导入 Word 97-2003（只读，Ctrl+S 另存为 QROF / DOCX）"
+              : isOfdFmt ? "已打开 OFD 版式文件，Ctrl+S 另存"
               : isMd ? "已打开 Markdown，Ctrl+S 存回 .md"
               : (isDocx ? "已导入 DOCX，保存时会存成 QROF"
                         : (isRtf ? "已打开 RTF，Ctrl+S 存回 .rtf"
@@ -763,6 +769,7 @@ static void DoSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".doc")) SwapExt(path, ".qrof");   /* 1.3：老 .doc 只读，存成 .qrof */
     wchar_t wp[1024];
     if (ExtIs(path, ".md") || ExtIs(path, ".markdown"))
     {
@@ -2534,16 +2541,47 @@ static int ExtIs(const char *path, const char *ext)
     return 1;
 }
 
+/* 把扩展名换掉：老二进制只读导入后，保存落到自家格式，原文件一个字节都不动 */
+static void SwapExt(char *path, const char *newext)
+{
+    int L = (int)strlen(path), i = L - 1;
+    while (i > 0 && path[i] != '.' && path[i] != '/') i--;
+    if (i > 0 && path[i] == '.')
+    {
+        path[i] = 0;
+        strncat(path, newext, 1100 - strlen(path));
+    }
+    else strncat(path, newext, 1100 - strlen(path));
+}
+
 static int QrefIsPath(const char *path)
 {
     return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") || ExtIs(path, ".ods") ||
-           ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json");
+           ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json") ||
+           ExtIs(path, ".xls");
 }
 
 static void QrefOpenPath(const char *path)
 {
     QRef tmp;
     QRefInit(&tmp);
+    if (ExtIs(path, ".xls"))
+    {
+        if (!OldBinLoadXls(&tmp, path))
+        {
+            QRefFree(&tmp);
+            Say("这个 .xls 读不出来（只支持 Excel 97-2003）");
+            return;
+        }
+        if (g_sheetInit) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInit = 1;
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_shScroll = g_shScrollX = 0;
+        SheetMode(1);
+        Say("已导入 Excel 97-2003（只读，Ctrl+S 另存为 QREF / XLSX）");
+        return;
+    }
     if (ExtIs(path, ".json"))
     {
         wchar_t jw[1024];
@@ -2616,6 +2654,7 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".xls")) SwapExt(path, ".qref");   /* 1.3：老 .xls 只读，存成 .qref */
     if (ExtIs(path, ".json"))
     {
         wchar_t wp[1024];
@@ -3107,22 +3146,37 @@ static void SlideMode(int on)
 
 static int QslIsPath(const char *path)
 {
-    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx") || ExtIs(path, ".odp");
+    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx") || ExtIs(path, ".odp") ||
+           ExtIs(path, ".ppt");
 }
 
 static void QslOpenPath(const char *path)
 {
     QSl tmp;
     QSlInit(&tmp);
+    int isPptBin = ExtIs(path, ".ppt");
+    if (isPptBin)
+    {
+        if (!OldBinLoadPpt(&tmp, path))
+        {
+            QSlFree(&tmp);
+            Say("这个 .ppt 读不出来（只支持 PowerPoint 97-2003）");
+            return;
+        }
+    }
     int isPptx = ExtIs(path, ".pptx") || ExtIs(path, ".odp");
-    if (isPptx)
+    if (isPptBin)
+    {
+        /* 上面已经导进来了，这里什么都不做 */
+    }
+    else if (isPptx)
     {
         wchar_t wp[1024];
         U2W(path, wp, 1024);
         if (!OFDeckOpen(&tmp, wp))
         {
             QSlFree(&tmp);
-            Say("这个 .pptx 读不出来（只支持 pptx，老 .ppt 不支持）");
+            Say("这个 .pptx 读不出来（只支持 pptx）");
             return;
         }
     }
@@ -3141,11 +3195,12 @@ static void QslOpenPath(const char *path)
     g_deck.care = 0;
     SlideMode(1);
     char m[300];
-    snprintf(m, sizeof(m), isPptx ? "已打开 PPTX（%d 页，Ctrl+S 直接回写）：%s" : "已打开幻灯片：%s（%d 页）", isPptx ? g_deck.np : 0, path);
-    if (isPptx)
-    {
+    if (isPptBin)
+        snprintf(m, sizeof(m), "已导入 PowerPoint 97-2003（%d 页，只读，Ctrl+S 另存）：%s", g_deck.np, path);
+    else if (isPptx)
         snprintf(m, sizeof(m), "已打开 PPTX（%d 页，Ctrl+S 直接回写，原文件留 .bak）：%s", g_deck.np, path);
-    }
+    else
+        snprintf(m, sizeof(m), "已打开幻灯片：%s（%d 页）", path, g_deck.np);
     Say(m);
 }
 
@@ -3153,6 +3208,7 @@ static void QslSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".ppt")) SwapExt(path, ".qrsl");   /* 1.3：老 .ppt 只读，存成 .qrsl */
     if (ExtIs(path, ".pptx") || ExtIs(path, ".odp"))
     {
         wchar_t wp[1024];

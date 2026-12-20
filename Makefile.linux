@@ -10,7 +10,7 @@ CFLAGS  += -DUNICODE -D_UNICODE -Isrc/platform/linux/shim -Isrc/platform/linux -
 LDFLAGS += $(shell pkg-config --libs $(PKGS)) -lm -lpthread -ljpeg
 
 OUT     := build/linux
-OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qcalc.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o $(OUT)/odf.o $(OUT)/ofd.o $(OUT)/epub.o $(OUT)/legacy.o
+OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qcalc.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o $(OUT)/odf.o $(OUT)/ofd.o $(OUT)/epub.o $(OUT)/legacy.o $(OUT)/cfb.o $(OUT)/doc.o $(OUT)/xls.o $(OUT)/ppt.o $(OUT)/oldbin.o
 GUI_OBJ := $(OUT)/main_linux.o
 
 all: green render
@@ -58,6 +58,21 @@ $(OUT)/odf.o: src/odf.c src/odf.h src/oozip.h src/qdoc.h src/qref.h src/qsl.h | 
 	$(CC) $(CFLAGS) -c src/odf.c -o $@
 $(OUT)/ofd.o: src/ofd.c src/ofd.h src/layout.h src/oozip.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/ofd.c -o $@
+$(OUT)/cfb.o: src/cfb.c src/cfb.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/cfb.c -o $@
+
+$(OUT)/doc.o: src/doc.c src/doc.h src/qdoc.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/doc.c -o $@
+
+$(OUT)/xls.o: src/xls.c src/xls.h src/qref.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/xls.c -o $@
+
+$(OUT)/ppt.o: src/ppt.c src/ppt.h src/qsl.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/ppt.c -o $@
+
+$(OUT)/oldbin.o: src/oldbin.c src/oldbin.h src/cfb.h src/doc.h src/xls.h src/ppt.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/oldbin.c -o $@
+
 $(OUT)/epub.o: src/epub.c src/epub.h src/oozip.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/epub.c -o $@
 $(OUT)/legacy.o: src/legacy.c src/legacy.h src/qdoc.h | $(OUT)

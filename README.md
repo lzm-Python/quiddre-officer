@@ -6,6 +6,21 @@
 
 ## 当前状态
 
+**1.3 — 老式二进制只读：.doc / .xls / .ppt 直接打开（Windows / Linux 同一版号）**
+
+1.2 结尾留的那句「老二进制按约定留到 1.3」，这一版收账。三样一起落地，全部只读。
+
+- 自写 OLE2 复合文档解析器 `cfb.c|h`（约 470 行，纯 C 零第三方库）：512 字节头（magic、扇区大小、MiniFAT 阈值）、DIFAT → FAT 扇区链、目录项（128 字节/项，UTF-16 名字、起始扇区、长度）、MiniFAT 与 mini stream（小于 4096 字节的流走 64 字节小扇区）、按链拼流。真样本 9 KB/6 KB/462 KB 三个文件全部解出，顶层流名与大小一一对上。
+- `.doc`（Word 97-2003）：`FIB` 里取 `fWhichTblStm` 决定读 `0Table` 还是 `1Table`，`fcClx/lcbClx` 定位 `Clx`，跳过前面的 Prc 取末尾 `PlcPcd`，把 CP 区间映射成 FC 偏移，再按 piece 的 `fCompressed` 位区分 CP1252 单字节与 UTF-16LE 双字节拼正文。特殊字符按 Word 语义处理：`0x0D/0x0B/0x0C` 断段、`0x07` 表格单元格转制表符、`0x13/0x14/0x15` 域代码只留结果、`0x01` 图片占位与脚注引用等控制符丢弃。字符级格式（CHPX）这一版不解析，只保证文字与分段准确。
+- `.xls`（Excel 97-2003 / BIFF8）：全局区收 `BOUNDSHEET`（子流偏移 + 表名）与 `SST`。`SST` 是这一版最费劲的地方——字符串池会跨 `CONTINUE` 记录断开，断点后第一字节是新的压缩标志，所以单独写了一个跨块字节流（`SsByte/SsU16/SsU32` 无缝、字符数据遇块边界读新 flag），富文本 run 与扩展段按长度跳过。单元格吃 `LABELSST / LABEL / RSTRING / NUMBER / RK / MULRK / FORMULA / BOOLERR`，`RK` 的整数/浮点/除 100 三种编码都解，`FORMULA` 结果是字符串时按后面的 `STRING` 记录回填到同一格。多工作表一表一页（最多 16 张），`COLINFO` 的 1/256 字符宽换算成像素列宽，`MERGEDCELLS` 转合并区。
+- `.ppt`（PowerPoint 97-2003）：记录树按 `[ver/inst 2][type 2][len 4]` 遍历，`ver==0xF` 是容器。每张幻灯片是顶层一个 `Slide`(1006) 容器，页内形状树里 `ClientTextbox`(0xF00D) 容器装文字，`TextCharsAtom`(4000) 是 UTF-16、`TextBytesAtom`(4008) 是单字节。一个文本框一条文字，第一个框当标题、其余按行拼进正文框；没有 ClientTextbox 的老文件退回全页扫文字原子，再不行退回 `SlideListWithText` 大纲。版式、图片、动画不导入。
+- 统一入口 `oldbin.c|h`：先按流名判类型（`WordDocument` / `Workbook|Book` / `PowerPoint Document`），再分派；三个格式一律「只读导入」，保存落到自家格式（`.doc → .qrof`、`.xls → .qref`、`.ppt → .qrsl`），原文件一个字节都不动。
+- 两侧界面接线：Windows `LoadAny` 加三条分支、打开过滤器补 `.doc/.xls/.ppt`；Linux `DoOpenPath` 加 `.doc`、`QrefIsPath` 认 `.xls`、`QslIsPath` 认 `.ppt`，三个保存函数在落盘前换扩展名。
+- 修掉三个跨平台坑：`.xls` 列宽把 BIFF 的 1/256 字符单位当成像素（14341px，整表挤成一列），改成 `/256*7+5` 并夹到 24–400；`.ppt` 只在 `SlideListWithText` 里找文字，而 LibreOffice/新版 PowerPoint 把文字放在 Slide 容器的 ClientTextbox 里，改成走形状树；Linux `QslOpenPath` 里 `.ppt` 分支进来后又被 `QSlLoad` 覆盖，改成互斥分支。
+- 验证：Windows 截图——`.doc` 三段中文 60 字 3 段、`.xls` 两表 8×4 且公式值 42/14/56 全对、`.ppt` 2 页标题与正文齐全；Linux 同三个文件同样结果（Xvfb 截图）。
+- 体积：Windows exe 1,605,019 B、Setup 2,288,522 B、portable 1,211,111 B；Linux 二进制 549,280 B、tar.gz 927,753 B、deb 723,954 B。
+- 已知限制：`.doc` 的字符级格式（粗体/斜体/字号/颜色）与页眉页脚不导入；`.xls` 公式只取结果值、不还原公式文本；`.ppt` 不导入版式、图片、动画，标题/正文之外的同页文本框按顺序并进正文。`.xlsb` 排在 1.4。
+
 **1.2 — 字符级格式、多工作表加公式、OFD 版式文件（Windows / Linux 同一版号）**
 
 1.1 版还写着三样「没有」，这一版一次补齐，不留尾巴。
@@ -17,7 +32,7 @@
 - OFD 版式文件：新建 `ofd.h` + `ofd.c`（约 560 行，纯 C 走自家 OOZip store 打包）。写侧出 `OFD.xml`、`Doc_0/Document.xml`、`DocumentRes.xml`（八个字体）、`MultiMedia.xml`、每页 `Pages/Page_N/Content.xml` 与 `Res/Image_N.*`；坐标按 mm（96dpi 换算），每排版行一个 `TextObject`，非默认色写 `FillColor`，图片按文件头判 png/jpg/gif 只在该段首行摆一次。读侧扫所有 `Content.xml`，解 `TextObject` 的 Boundary/Size 与 `TextCode`、`ImageObject` 的 ResourceID，按 y 容差 3mm 聚成行、行内按 x 排序，一行一段，图片单独成段。
 - 两侧界面都加了按钮：文档「开始」页多出斜体 / 上标 / 下标 / 字色 / 字体五组，表格「表格」页多出新工作表 / 切换工作表 / 数字格式。表格网格显示改走 `QRefDisp`，公式格显示结果、按数字格式排版；编辑后自动重算。打开与保存过滤器都加了 `.ofd`。
 - 体积：Windows exe 1,585,163 B、Setup 2,268,666 B、portable 1,200,003 B；Linux 二进制 531,576 B、tar.gz 905,385 B、deb 712,688 B。
-- 已知限制：OFD 读回只还原文字与图片，字色与字号不保留（版式页当「图文快照」用）；`.md` 天生没有颜色、上下标、字体族；`.rtf` 读回不回字体族；`.docx` 读回偶有尾随空 run。老二进制 `.doc / .xls / .ppt / .xlsb` 按约定留到 1.3。
+- 已知限制：OFD 读回只还原文字与图片，字色与字号不保留（版式页当「图文快照」用）；`.md` 天生没有颜色、上下标、字体族；`.rtf` 读回不回字体族；`.docx` 读回偶有尾随空 run。老二进制 `.doc / .xls / .ppt / .xlsb` 按约定留到 1.3（1.3 已交付前三样）。
 
 **1.1 — ODF 三件套、EPUB、老写字板的 WRI/PRC 全部接线（Windows / Linux 同一版号）**
 

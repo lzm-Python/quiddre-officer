@@ -36,9 +36,10 @@
 #include "pngenc.h"
 #include "wpl.h"
 #include "ofd.h"
+#include "oldbin.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"1.2"
+#define APP_VER    L"1.3"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2700,7 +2701,7 @@ static void SheetSave(void)
 static void DoExportXlsx(void)
 {
     wchar_t path[MAX_PATH] = L"未命名.xlsx";
-    if (!PickPath(TRUE, L"Excel 工作簿 (*.xlsx)\0*.xlsx\0", L"xlsx", path)) return;
+    if (!PickPath(TRUE, L"Excel 工作簿 (*.xlsx;*.xls)\0*.xlsx;*.xls\0", L"xlsx", path)) return;
     if (!OFSheetSave(&g_sheet, path))
         MessageBoxW(g_main, L"写 .xlsx 失败，看看是不是被 Excel / WPS 占着。", APP_NAME, MB_ICONERROR);
 }
@@ -2720,7 +2721,7 @@ static void SheetExportTxt(void)
 static void DoExportPptx(void)
 {
     wchar_t path[MAX_PATH] = L"未命名.pptx";
-    if (!PickPath(TRUE, L"PowerPoint (*.pptx)\0*.pptx\0", L"pptx", path)) return;
+    if (!PickPath(TRUE, L"PowerPoint (*.pptx;*.ppt)\0*.pptx;*.ppt\0", L"pptx", path)) return;
     if (!OFDeckSave(&g_deck, path))
         MessageBoxW(g_main, L"写 .pptx 失败，看看是不是被 PowerPoint 占着。", APP_NAME, MB_ICONERROR);
 }
@@ -2751,9 +2752,9 @@ static void DoOpen(void)
     wchar_t path[MAX_PATH] = L"";
     const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Qref 表格 (*.qref)\0*.qref\0"
                             L"QRSL 幻灯片 (*.qrsl)\0*.qrsl\0"
-                            L"Word 文档 (*.docx)\0*.docx\0"
-                            L"Excel 工作簿 (*.xlsx)\0*.xlsx\0"
-                            L"PowerPoint (*.pptx)\0*.pptx\0"
+                            L"Word 文档 (*.docx;*.doc)\0*.docx;*.doc\0"
+                            L"Excel 工作簿 (*.xlsx;*.xls)\0*.xlsx;*.xls\0"
+                            L"PowerPoint (*.pptx;*.ppt)\0*.pptx;*.ppt\0"
                             L"Markdown (*.md)\0*.md;*.markdown\0"
                             L"CSV / TSV (*.csv;*.tsv)\0*.csv;*.tsv\0"
                             L"RTF 文档 (*.rtf)\0*.rtf\0PDF 文档 (*.pdf)\0*.pdf\0"
@@ -2776,7 +2777,7 @@ static void DoOpen(void)
 static void DoOpenDocx(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    if (!PickPath(FALSE, L"Word 文档 (*.docx)\0*.docx\0所有文件 (*.*)\0*.*\0", L"docx", path)) return;
+    if (!PickPath(FALSE, L"Word 文档 (*.docx;*.doc)\0*.docx;*.doc\0所有文件 (*.*)\0*.*\0", L"docx", path)) return;
     if (!LoadAny(path))
         MessageBoxW(g_main, L"这个 .docx 打不开：要么文件坏了，要么里面用了我们还没解析的部件。",
                     APP_NAME, MB_ICONWARNING);
@@ -2813,7 +2814,7 @@ static void DoSave(void)
 static void DoExportDocx(void)
 {
     wchar_t path[MAX_PATH] = L"未命名.docx";
-    if (!PickPath(TRUE, L"Word 文档 (*.docx)\0*.docx\0", L"docx", path)) return;
+    if (!PickPath(TRUE, L"Word 文档 (*.docx;*.doc)\0*.docx;*.doc\0", L"docx", path)) return;
     if (!OFDocSave(&g_doc, path))
         MessageBoxW(g_main, L"写 .docx 失败，看看是不是被 Office / WPS 占着。", APP_NAME, MB_ICONERROR);
 }
@@ -3032,9 +3033,59 @@ static BOOL ExtIn6(const wchar_t *path, const wchar_t *a, const wchar_t *b,
     return FALSE;
 }
 
+/* 1.3：把扩展名换掉，老二进制只读导入后保存不碰原文件 */
+static void ReplaceExt(const wchar_t *src, const wchar_t *newext, wchar_t *out)
+{
+    lstrcpynW(out, src, MAX_PATH);
+    wchar_t *dot = wcsrchr(out, L'.');
+    wchar_t *bar = wcsrchr(out, L'\\');
+    if (dot && (!bar || dot > bar)) *dot = 0;
+    lstrcatW(out, newext);
+}
+
 static BOOL LoadAny(const wchar_t *path)
 {
     BOOL ok;
+    wchar_t sp[MAX_PATH];
+    lstrcpynW(sp, path, MAX_PATH);
+
+    /* 1.3：Excel 97-2003（.xls）只读导入 */
+    if (EndsWithI(path, L".xls"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!OldBinLoadXls(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        ReplaceExt(path, L".qref", sp);
+        lstrcpynW(g_sheetFile, sp, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        SetTitle();
+        return TRUE;
+    }
+
+    /* 1.3：PowerPoint 97-2003（.ppt）只读导入 */
+    if (EndsWithI(path, L".ppt"))
+    {
+        QSl tmp;
+        QSlInit(&tmp);
+        if (!OldBinLoadPpt(&tmp, path)) { QSlFree(&tmp); return FALSE; }
+        if (g_deckInit) QSlFree(&g_deck);
+        g_deck = tmp;
+        g_deckInit = 1;
+        ReplaceExt(path, L".qrsl", sp);
+        lstrcpynW(g_deckFile, sp, MAX_PATH);
+        g_deck.cur = 0;
+        g_deck.cb = 0;
+        g_deck.care = 0;
+        SlideMode(1);
+        SetTitle();
+        return TRUE;
+    }
+
     if (EndsWithI(path, L".qrsl"))
     {
         QSl tmp;
@@ -3136,6 +3187,12 @@ static BOOL LoadAny(const wchar_t *path)
         ok = RtfLoad(&g_doc, path) ? TRUE : FALSE;
         if (!ok) ok = ImportRtf(path);          /* 新解析器失败时退回旧的 RichEdit 通道 */
     }
+    else if (EndsWithI(path, L".doc"))
+    {
+        QDocClear(&g_doc);
+        ok = OldBinLoadDoc(&g_doc, path) ? TRUE : FALSE;
+        if (ok) ReplaceExt(path, L".qrof", sp);
+    }
     else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".txt")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
@@ -3156,7 +3213,7 @@ static BOOL LoadAny(const wchar_t *path)
         if (g_pageTab != 0) { g_pageTab = 0; ShowScrollBar(g_main, SB_VERT, TRUE); LayoutRibbon(); }
         ClearUndo();
         ImgCacheClear();
-        lstrcpynW(g_file, path, MAX_PATH);
+        lstrcpynW(g_file, sp, MAX_PATH);
         SetTitle();
         QDocSyncCaretFmt(&g_doc);
         Relayout();
