@@ -207,6 +207,6 @@ int OFDeckSave(const QSl *d, const wchar_t *path)
     int k = OFKind(path);
     if (k == OO_PPTX) return ExportDeck(d, path);
     if (k == OO_DOCX || k == OO_XLSX || k == OO_RTF || k == OO_PDF ||
-        k == OO_HTML || k == OO_JSON || k == OO_TXT) return 0;
+        k == OO_HTML || k == OO_JSON || k == OO_TXT || k == OO_WPL) return 0;
     return QSlSave((QSl *)d, path) ? 1 : 0;
 }

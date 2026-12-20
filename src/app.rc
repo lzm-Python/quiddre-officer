@@ -20,8 +20,8 @@
 10 ICON "build\\pptx.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,9,9,0
- PRODUCTVERSION 0,9,9,0
+ FILEVERSION 0,9,10,0
+ PRODUCTVERSION 0,9,10,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -34,11 +34,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Quiddre"
             VALUE "FileDescription", "Quiddre Officer"
-            VALUE "FileVersion", "0.9.9"
+            VALUE "FileVersion", "0.9.10"
             VALUE "InternalName", "QuiddreOfficer"
             VALUE "OriginalFilename", "QuiddreOfficer.exe"
             VALUE "ProductName", "Quiddre Officer"
-            VALUE "ProductVersion", "0.9.9"
+            VALUE "ProductVersion", "0.9.10"
             VALUE "LegalCopyright", "© 2026 Quiddre (LZM). All Rights Reserved."
         END
     END

@@ -21,7 +21,7 @@
 #include <string.h>
 
 #define APP_NAME  L"Quiddre Officer"
-#define APP_VER   L"0.9.9"
+#define APP_VER   L"0.9.10"
 #define PROG_EXE  L"QuiddreOfficer.exe"
 #define MAGIC     "QOINST01"
 #define FOOT      16
@@ -291,6 +291,9 @@ static void RegisterAssoc(void)
     wsprintfW(un, L"\"%s\" /uninstall", g_exe);
     SetStr(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuiddreOfficer",
            L"UninstallString", un);
+
+    /* 让资源管理器立刻重建图标缓存，不然装完还是老图标 */
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
 }
 
 static void UnregisterAssoc(void)

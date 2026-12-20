@@ -32,9 +32,12 @@
 #include "html.h"
 #include "json.h"
 #include "txt.h"
+#include "pnm.h"
+#include "pngenc.h"
+#include "wpl.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"0.9.9"
+#define APP_VER    L"0.9.10"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2666,6 +2669,7 @@ static void DoOpen(void)
                             L"HTML 网页 (*.html;*.htm)\0*.html;*.htm\0"
                             L"JSON 表格 (*.json)\0*.json\0"
                             L"纯文本 (*.txt)\0*.txt\0"
+                            L"播放列表 (*.wpl)\0*.wpl\0"
                             L"所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
@@ -2916,6 +2920,19 @@ static void DoExportRtf(void)
     if (!RtfSave(&g_doc, path)) MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
 }
 
+/* 1.0：一个后缀组里任一个算命中。OOXML 的变体（docm/dotx/xlsm/pptm…）与正体同构。 */
+static BOOL ExtIn6(const wchar_t *path, const wchar_t *a, const wchar_t *b,
+                   const wchar_t *c, const wchar_t *d, const wchar_t *e, const wchar_t *f)
+{
+    if (a && EndsWithI(path, a)) return TRUE;
+    if (b && EndsWithI(path, b)) return TRUE;
+    if (c && EndsWithI(path, c)) return TRUE;
+    if (d && EndsWithI(path, d)) return TRUE;
+    if (e && EndsWithI(path, e)) return TRUE;
+    if (f && EndsWithI(path, f)) return TRUE;
+    return FALSE;
+}
+
 static BOOL LoadAny(const wchar_t *path)
 {
     BOOL ok;
@@ -2981,7 +2998,7 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
-    if (EndsWithI(path, L".xlsx"))
+    if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", NULL, NULL))
     {
         QRef tmp;
         QRefInit(&tmp);
@@ -2996,7 +3013,7 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
-    if (EndsWithI(path, L".pptx"))
+    if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm"))
     {
         QSl tmp;
         QSlInit(&tmp);
@@ -3023,7 +3040,8 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".txt")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
-    else if (EndsWithI(path, L".docx")) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL)) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
     {
         QDocClear(&g_doc);
@@ -3531,17 +3549,72 @@ static BOOL PromptText(const wchar_t *title, const wchar_t *label,
 
 /* ---------- 插图 ---------- */
 
+/* PNM 没有现成解码器：自己解开，再转成 PNG 字节，后面的插图流程照旧。
+   返回 1 成功，*png 为 malloc 缓冲（调用方 free）。 */
+static unsigned char *ReadAllW(const wchar_t *path, int *len)
+{
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 256L * 1024 * 1024) { fclose(f); return NULL; }
+    unsigned char *b = (unsigned char *)malloc((size_t)sz);
+    if (!b) { fclose(f); return NULL; }
+    size_t got = fread(b, 1, (size_t)sz, f);
+    fclose(f);
+    if ((long)got != sz) { free(b); return NULL; }
+    *len = (int)sz;
+    return b;
+}
+
+static int PnmToPngBytes(const wchar_t *path, unsigned char **png, int *pn, int *w, int *h)
+{
+    int n = 0;
+    unsigned char *b = ReadAllW(path, &n);
+    if (!b) return 0;
+    unsigned char *rgba = NULL;
+    int W = 0, H = 0;
+    int ok = PnmDecode(b, n, &rgba, &W, &H);
+    free(b);
+    if (!ok) return 0;
+
+    unsigned char *out = NULL;
+    int outn = 0;
+    ok = PngEncodeRGBA(rgba, W, H, &out, &outn);
+    free(rgba);
+    if (!ok) return 0;
+
+    *png = out;
+    *pn = outn;
+    *w = W;
+    *h = H;
+    return 1;
+}
+
 static void DoInsertImage(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    const wchar_t *filter = L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif\0"
+    const wchar_t *filter = L"图片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.pnm;*.pbm;*.pgm;*.ppm)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.pnm;*.pbm;*.pgm;*.ppm\0"
                             L"所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"png", path)) return;
 
     int w = 0, h = 0;
-    if (!QDocImgProbe(path, &w, &h))
+    unsigned char *png = NULL;
+    int pn = 0;
+
+    if (ExtIn6(path, L".pnm", L".pbm", L".pgm", L".ppm", NULL, NULL))
     {
-        MessageBoxW(g_main, L"读不出这张图的尺寸，目前只支持 PNG / JPEG / BMP / GIF。",
+        if (!PnmToPngBytes(path, &png, &pn, &w, &h))
+        {
+            MessageBoxW(g_main, L"这个 PNM 读不出来：文件头坏了，或者像素数据不完整。",
+                        APP_NAME, MB_ICONWARNING);
+            return;
+        }
+    }
+    else if (!QDocImgProbe(path, &w, &h))
+    {
+        MessageBoxW(g_main, L"读不出这张图的尺寸，目前只支持 PNG / JPEG / BMP / GIF / PNM。",
                     APP_NAME, MB_ICONWARNING);
         return;
     }
@@ -3554,7 +3627,10 @@ static void DoInsertImage(void)
     if (nh < 1) nh = 1;
 
     UndoPush();
-    if (!QDocInsertImage(&g_doc, path, nw, nh))
+    int ok = png ? QDocInsertImageBytes(&g_doc, png, pn, nw, nh)
+                 : QDocInsertImage(&g_doc, path, nw, nh);
+    free(png);
+    if (!ok)
     {
         MessageBoxW(g_main, L"这张图读进内存失败。", APP_NAME, MB_ICONERROR);
         return;
