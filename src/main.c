@@ -37,9 +37,10 @@
 #include "wpl.h"
 #include "ofd.h"
 #include "oldbin.h"
+#include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"1.3"
+#define APP_VER    L"1.4"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2633,7 +2634,7 @@ static void SheetNew(void)
 static void SheetOpen(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    if (!PickPath(FALSE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx)\0*.xlsx\0所有文件\0*.*\0",
+    if (!PickPath(FALSE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx;*.xls;*.xlsb)\0*.xlsx;*.xls;*.xlsb\0所有文件\0*.*\0",
                   L"qref", path)) return;
 
     if (OFKind(path) == OO_XLSX)
@@ -2701,7 +2702,7 @@ static void SheetSave(void)
 static void DoExportXlsx(void)
 {
     wchar_t path[MAX_PATH] = L"未命名.xlsx";
-    if (!PickPath(TRUE, L"Excel 工作簿 (*.xlsx;*.xls)\0*.xlsx;*.xls\0", L"xlsx", path)) return;
+    if (!PickPath(TRUE, L"Excel 工作簿 (*.xlsx;*.xls;*.xlsb)\0*.xlsx;*.xls;*.xlsb\0", L"xlsx", path)) return;
     if (!OFSheetSave(&g_sheet, path))
         MessageBoxW(g_main, L"写 .xlsx 失败，看看是不是被 Excel / WPS 占着。", APP_NAME, MB_ICONERROR);
 }
@@ -2753,7 +2754,7 @@ static void DoOpen(void)
     const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Qref 表格 (*.qref)\0*.qref\0"
                             L"QRSL 幻灯片 (*.qrsl)\0*.qrsl\0"
                             L"Word 文档 (*.docx;*.doc)\0*.docx;*.doc\0"
-                            L"Excel 工作簿 (*.xlsx;*.xls)\0*.xlsx;*.xls\0"
+                            L"Excel 工作簿 (*.xlsx;*.xls;*.xlsb)\0*.xlsx;*.xls;*.xlsb\0"
                             L"PowerPoint (*.pptx;*.ppt)\0*.pptx;*.ppt\0"
                             L"Markdown (*.md)\0*.md;*.markdown\0"
                             L"CSV / TSV (*.csv;*.tsv)\0*.csv;*.tsv\0"
@@ -2769,7 +2770,7 @@ static void DoOpen(void)
                             L"所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / ODT / ODS / ODP / EPUB / WRI / PRC / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt / .xlsb 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / ODT / ODS / ODP / EPUB / WRI / PRC / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt / .xlsb 已支持（只读导入）。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -3048,6 +3049,24 @@ static BOOL LoadAny(const wchar_t *path)
     BOOL ok;
     wchar_t sp[MAX_PATH];
     lstrcpynW(sp, path, MAX_PATH);
+
+    /* 1.4：Excel 二进制工作簿（.xlsb / BIFF12）只读导入 */
+    if (EndsWithI(path, L".xlsb"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!XlsbLoadPath(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        ReplaceExt(path, L".qref", sp);
+        lstrcpynW(g_sheetFile, sp, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        SetTitle();
+        return TRUE;
+    }
 
     /* 1.3：Excel 97-2003（.xls）只读导入 */
     if (EndsWithI(path, L".xls"))
