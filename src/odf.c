@@ -1,0 +1,1719 @@
+/*
+ * odf.c - ODF 三件套（.odt / .ods / .odp）读写（1.1）
+ *
+ *   ODF 就是 zip 装 XML，和 docx 一个路子，所以直接站在 oozip 上。
+ *   读侧不用完整 XML 解析器，按标签扫描（引号感知，跳过注释与 <? >），
+ *   和 docx.c 的做法一致；写侧按 store 打包，第一个条目是 mimetype，
+ *   ODF 规范要求它不压缩，正好对上。
+ *
+ *   已映射：
+ *     odt 段落 / 标题（按 outline-level 放大）/ 列表 / 粗体 / 下划线 / 字号 / 表格
+ *     ods 第一张 sheet、合并单元格、列宽、行高、数值单元格
+ *     odp 每页若干文本框架与图片框，坐标按 cm→px 换算
+ *
+ *   已知不做：样式继承链、页眉页脚、脚注、公式（ODF 里是 math 命名空间）、
+ *   图片在 odt 正文里的锚定位置（只保留文字）。
+ *
+ * © 2026 Quiddre (LZM). All Rights Reserved.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <stdarg.h>
+
+#include "odf.h"
+#include "oozip.h"
+#include "ooxml.h"
+
+#ifndef CP_UTF8
+#define CP_UTF8 65001
+#endif
+
+/* ================= 小工具 ================= */
+
+static char *ZipCopy(const OOZip *z, const char *name, int *outLen)
+{
+    int len = 0;
+    const char *p = OOZipText(z, name, &len);
+    if (p && len > 0)
+    {
+        char *b = (char *)malloc((size_t)len + 1);
+        if (!b) return NULL;
+        memcpy(b, p, (size_t)len);
+        b[len] = 0;
+        if (outLen) *outLen = len;
+        return b;
+    }
+    unsigned char *q = OOZipGet(z, name, &len);
+    if (q && len > 0)
+    {
+        char *b = (char *)malloc((size_t)len + 1);
+        if (!b) { free(q); return NULL; }
+        memcpy(b, q, (size_t)len);
+        b[len] = 0;
+        free(q);
+        if (outLen) *outLen = len;
+        return b;
+    }
+    free(q);
+    if (outLen) *outLen = 0;
+    return NULL;
+}
+
+static wchar_t *U8ToW(const char *s, int n, int *wn)
+{
+    if (!s || n <= 0) { if (wn) *wn = 0; return NULL; }
+    int len = MultiByteToWideChar(CP_UTF8, 0, s, n, NULL, 0);
+    if (len <= 0) { if (wn) *wn = 0; return NULL; }
+    wchar_t *w = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(len + 1));
+    if (!w) { if (wn) *wn = 0; return NULL; }
+    MultiByteToWideChar(CP_UTF8, 0, s, n, w, len);
+    w[len] = 0;
+    if (wn) *wn = len;
+    return w;
+}
+
+/* 跳过空白 */
+static const char *SkipWs(const char *p, const char *end)
+{
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
+
+/* p 指向 '<'，找这个标签的 '>'，返回其后；失败返回 NULL */
+static const char *TagEnd(const char *p, const char *end)
+{
+    int q = 0;
+    for (; p < end; p++)
+    {
+        if (q) { if (*p == q) q = 0; continue; }
+        if (*p == '"' || *p == '\'') { q = *p; continue; }
+        if (*p == '>') return p + 1;
+    }
+    return NULL;
+}
+
+/* 取标签内属性值；attr 形如 "style:name="（带等号）。返回值指向内容，*len 给长度 */
+static const char *Attr(const char *p, const char *end, const char *attr, int *len)
+{
+    int al = (int)strlen(attr);
+    for (const char *q = p; q + al < end; q++)
+    {
+        if (strncmp(q, attr, (size_t)al) != 0) continue;
+        /* 前面必须是空白，避免 span 命中 pspan */
+        if (q > p)
+        {
+            char b = q[-1];
+            if (b != ' ' && b != '\t' && b != '\n' && b != '\r') continue;
+        }
+        const char *v = q + al;
+        char quote = 0;
+        if (v < end && (*v == '"' || *v == '\'')) { quote = *v; v++; }
+        else continue;
+        const char *s = v;
+        while (v < end && *v != quote) v++;
+        if (v >= end) return NULL;
+        if (len) *len = (int)(v - s);
+        return s;
+    }
+    return NULL;
+}
+
+static int AttrInt(const char *p, const char *end, const char *attr, int dflt)
+{
+    int n = 0;
+    const char *v = Attr(p, end, attr, &n);
+    if (!v || n <= 0) return dflt;
+    char buf[32];
+    int k = n < 31 ? n : 31;
+    memcpy(buf, v, (size_t)k);
+    buf[k] = 0;
+    return atoi(buf);
+}
+
+/* 长度：1cm / 1mm / 1in / 1pt / 1px → px@96dpi */
+static double LenPx(const char *p, const char *end, const char *attr)
+{
+    int n = 0;
+    const char *v = Attr(p, end, attr, &n);
+    if (!v || n <= 0) return 0;
+    char buf[32];
+    int k = n < 31 ? n : 31;
+    memcpy(buf, v, (size_t)k);
+    buf[k] = 0;
+    double x = atof(buf);
+    if (strstr(buf, "cm")) return x * 96.0 / 2.54;
+    if (strstr(buf, "mm")) return x * 96.0 / 25.4;
+    if (strstr(buf, "in")) return x * 96.0;
+    if (strstr(buf, "pt")) return x * 96.0 / 72.0;
+    return x;   /* px 或纯数字 */
+}
+
+/* 长度：px → "X.XXXcm" */
+static void PxToCm(char *out, int cap, double px)
+{
+    snprintf(out, (size_t)cap, "%.3fcm", px * 2.54 / 96.0);
+}
+
+/* ================= 样式表（automatic-styles 里的字符样式） ================= */
+
+#define STY_MAX 256
+
+typedef struct {
+    char name[64];
+    int  bold;
+    int  under;
+    int  size;      /* 0 = 未指定 */
+    int  italic;    /* 只记录，不落到模型（模型还没有这个字段） */
+} Sty;
+
+typedef struct {
+    Sty s[STY_MAX];
+    int n;
+} StyTab;
+
+static Sty *StyFind(StyTab *t, const char *name, int n)
+{
+    if (!name || n <= 0) return NULL;
+    for (int i = 0; i < t->n; i++)
+        if ((int)strlen(t->s[i].name) == n && strncmp(t->s[i].name, name, (size_t)n) == 0)
+            return &t->s[i];
+    return NULL;
+}
+
+/* 扫 <office:automatic-styles> … </office:automatic-styles> */
+static void ParseStyles(const char *p, const char *end, StyTab *t)
+{
+    const char *s = NULL, *e = NULL;
+    for (const char *q = p; q + 10 < end; q++)
+    {
+        if (strncmp(q, "<office:automatic-styles", 24) == 0) { s = q; }
+        if (strncmp(q, "</office:automatic-styles", 25) == 0) { e = q; break; }
+    }
+    if (!s) return;
+    if (!e) e = end;
+
+    for (const char *q = s; q < e; q++)
+    {
+        if (!(q[0] == '<' && strncmp(q, "<style:style", 12) == 0)) continue;
+        /* style:family="text" 才关心 */
+        int fl = 0;
+        const char *fam = Attr(q, e, "style:family=", &fl);
+        if (!fam || fl != 4 || strncmp(fam, "text", 4) != 0) { q = TagEnd(q, e); if (!q) return; continue; }
+
+        const char *te = TagEnd(q, e);
+        if (!te) return;
+        int nl = 0;
+        const char *nm = Attr(q, te, "style:name=", &nl);
+        if (!nm || nl <= 0 || nl >= 63) { q = te; continue; }
+
+        if (t->n >= STY_MAX) return;
+        Sty *st = &t->s[t->n];
+        memset(st, 0, sizeof(*st));
+        memcpy(st->name, nm, (size_t)nl);
+        st->name[nl] = 0;
+
+        /* 找这个 style 的 text-properties（在本段内，可能跨多个标签） */
+        const char *close = NULL;
+        for (const char *r = te; r + 20 < e; r++)
+        {
+            if (strncmp(r, "</style:style", 13) == 0) { close = r; break; }
+            if (strncmp(r, "<style:style", 12) == 0) break;   /* 嵌套，放弃 */
+        }
+        const char *lim = close ? close : te;
+
+        for (const char *r = te; r < lim; r++)
+        {
+            if (strncmp(r, "<style:text-properties", 22) != 0) continue;
+            const char *pe = TagEnd(r, lim);
+            if (!pe) break;
+            int vl = 0;
+            const char *v = Attr(r, pe, "fo:font-weight=", &vl);
+            if (v && vl == 4 && strncmp(v, "bold", 4) == 0) st->bold = 1;
+            v = Attr(r, pe, "fo:font-style=", &vl);
+            if (v && vl == 6 && strncmp(v, "italic", 6) == 0) st->italic = 1;
+            v = Attr(r, pe, "style:text-underline-style=", &vl);
+            if (v && vl > 0 && !(vl == 4 && strncmp(v, "none", 4) == 0)) st->under = 1;
+            v = Attr(r, pe, "fo:font-size=", &vl);
+            if (v && vl > 0)
+            {
+                char buf[16];
+                int k = vl < 15 ? vl : 15;
+                memcpy(buf, v, (size_t)k);
+                buf[k] = 0;
+                double pt = atof(buf);
+                if (strstr(buf, "pt")) st->size = (int)(pt + 0.5);
+                else if (strstr(buf, "cm")) st->size = (int)(pt * 72.0 / 2.54 + 0.5);
+            }
+            r = pe;
+        }
+        t->n++;
+        q = lim;
+    }
+}
+
+/* ================= ODT 读 ================= */
+
+static void EnsurePara(QDoc *d)
+{
+    if (d->npar <= 0)
+    {
+        d->pos = d->anchor = 0;
+        QDocSplitPara(d);
+    }
+}
+
+/* 正文新段落（沿用 docx.c 的做法） */
+static void OdtNewPara(QDoc *d, int first)
+{
+    if (first) { if (d->npar > 0) d->paras[0].align = 0; return; }
+    d->pos = d->anchor = QDocTotal(d);
+    QDocSplitPara(d);
+}
+
+/* 宽字符层解实体：&amp; &lt; &gt; &quot; &apos; &#NNN; &#xHH; */
+static int UnescW(wchar_t *w, int n)
+{
+    int o = 0, i = 0;
+    while (i < n)
+    {
+        if (w[i] == L'&')
+        {
+            int j = i + 1;
+            while (j < n && j - i < 10 && w[j] != L';') j++;
+            if (j < n && w[j] == L';')
+            {
+                int sl = j - i - 1;
+                wchar_t ch = 0;
+                int ok = 1;
+                if (sl == 3 && w[i+1] == L'a' && w[i+2] == L'm' && w[i+3] == L'p') ch = L'&';
+                else if (sl == 2 && w[i+1] == L'l' && w[i+2] == L't') ch = L'<';
+                else if (sl == 2 && w[i+1] == L'g' && w[i+2] == L't') ch = L'>';
+                else if (sl == 4 && w[i+1] == L'q') ch = L'"';
+                else if (sl == 4 && w[i+1] == L'a') ch = L'\'';
+                else if (sl >= 2 && w[i+1] == L'#')
+                {
+                    long v = 0;
+                    if (w[i+2] == L'x' || w[i+2] == L'X')
+                    {
+                        for (int k = i + 3; k < j; k++)
+                        {
+                            wchar_t c = w[k];
+                            int d = (c >= L'0' && c <= L'9') ? (int)(c - L'0')
+                                  : (c >= L'a' && c <= L'f') ? (int)(c - L'a' + 10)
+                                  : (c >= L'A' && c <= L'F') ? (int)(c - L'A' + 10) : -1;
+                            if (d < 0) { ok = 0; break; }
+                            v = v * 16 + d;
+                        }
+                    }
+                    else
+                    {
+                        for (int k = i + 2; k < j; k++)
+                        {
+                            if (w[k] < L'0' || w[k] > L'9') { ok = 0; break; }
+                            v = v * 10 + (int)(w[k] - L'0');
+                        }
+                    }
+                    ch = ok ? (wchar_t)v : 0;
+                }
+                else ok = 0;
+
+                if (ok && ch)
+                {
+                    w[o++] = ch;
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        w[o++] = w[i++];
+    }
+    return o;
+}
+
+
+/* 收尾整理：清段首空白、删尾部空段 */
+static void TidyParas(QDoc *d)
+{
+    for (int i = 0; i < d->npar; i++)
+    {
+        QPara *pa = &d->paras[i];
+        for (int r = 0; r < pa->nrun; r++)
+        {
+            QRun *rn = &pa->runs[r];
+            if (rn->kind != 0 || rn->len <= 0) continue;
+            int s = 0;
+            while (s < rn->len && (rn->text[s] == L' ' || rn->text[s] == L'\n' ||
+                                   rn->text[s] == L'\t' || rn->text[s] == L'\r')) s++;
+            if (s > 0)
+            {
+                memmove(rn->text, rn->text + s, sizeof(wchar_t) * (size_t)(rn->len - s));
+                rn->len -= s;
+                rn->text[rn->len] = 0;
+            }
+            if (rn->len > 0) break;
+        }
+    }
+    while (d->npar > 1 && QDocParaLen(d, d->npar - 1) <= 0)
+    {
+        free(d->paras[d->npar - 1].runs);
+        d->npar--;
+    }
+    d->pos = d->anchor = 0;
+}
+
+/* 往当前光标追加一段宽字符，按给定格式 */
+static void PutW(QDoc *d, const wchar_t *w, int n)
+{
+    for (int i = 0; i < n; i++) QDocAppendChar(d, w[i]);
+}
+
+typedef struct {
+    QDoc *d;
+    StyTab sty;
+    int firstPara;
+    int inTable;
+    int tbl;
+    int cols, rows, cell;
+    int cellSpan[QTBL_MAXCOL];
+    int rowSpan[QTBL_MAXCOL];
+} OdtCtx;
+
+static void OdtCellSpill(OdtCtx *c, const wchar_t *w, int n, int bold, int under, int size);
+
+/* 当前段落状态 */
+typedef struct {
+    int bold, under, size;
+} Fmt;
+
+static void OdtText(OdtCtx *c, const wchar_t *w, int n, Fmt *f)
+{
+    if (n <= 0) return;
+    QDoc *d = c->d;
+    if (f->size > 0) d->curSize = f->size;
+    d->curBold = f->bold;
+    d->curUnder = f->under;
+    if (c->inTable) { OdtCellSpill(c, w, n, f->bold, f->under, f->size); return; }
+    PutW(d, w, n);
+}
+
+/* 表格里：文字拼进当前行缓冲，格与格之间插 QCELL_CH */
+static wchar_t g_rowBuf[8192];
+static int     g_rowLen;
+
+static void OdtCellSpill(OdtCtx *c, const wchar_t *w, int n, int bold, int under, int size)
+{
+    (void)c; (void)bold; (void)under; (void)size;
+    for (int i = 0; i < n && g_rowLen < 8000; i++) g_rowBuf[g_rowLen++] = w[i];
+}
+
+/* 表格开始：分配 QTable */
+static void OdtTableStart(OdtCtx *c)
+{
+    QDoc *d = c->d;
+    if (d->ntbl == d->captbl)
+    {
+        int nc = d->captbl ? d->captbl * 2 : 4;
+        QTable *nt = (QTable *)realloc(d->tbls, sizeof(QTable) * (size_t)nc);
+        if (!nt) return;
+        d->tbls = nt;
+        d->captbl = nc;
+    }
+    int t = d->ntbl++;
+    memset(&d->tbls[t], 0, sizeof(QTable));
+    d->tbls[t].cols = 1;
+
+    int w = (d->pw > 0 ? d->pw : 794) - d->ml - d->mr;
+    d->tbls[t].colw[0] = w > 0 ? w : 600;
+
+    c->tbl = t;
+    c->cols = 0;
+    c->rows = 0;
+    c->cell = 0;
+    c->inTable = 1;
+    g_rowLen = 0;
+}
+
+/* 一行结束：把行缓冲落成一个段落 */
+static void OdtRowEnd(OdtCtx *c)
+{
+    QDoc *d = c->d;
+    if (!c->inTable) return;
+
+    d->pos = d->anchor = QDocTotal(d);
+    QDocSplitPara(d);
+    int par = d->npar - 1;
+    QPara *p = &d->paras[par];
+    p->inTable = 1;
+    p->tbl = c->tbl;
+    p->row = c->rows;
+
+    for (int i = 0; i < QTBL_MAXCOL; i++)
+    {
+        p->cspan[i] = (unsigned char)(c->cellSpan[i] > 0 ? c->cellSpan[i] : 1);
+        p->crspan[i] = (unsigned char)(c->rowSpan[i] > 0 ? c->rowSpan[i] : 1);
+        c->cellSpan[i] = 0;
+        c->rowSpan[i] = 0;
+    }
+
+    /* 补必有的分隔符 */
+    int need = c->cols > 0 ? c->cols - 1 : 0;
+    int sep = 0;
+    for (int i = 0; i < g_rowLen; i++) if (g_rowBuf[i] == QCELL_CH) sep++;
+    while (sep < need && g_rowLen < 8000) { g_rowBuf[g_rowLen++] = QCELL_CH; sep++; }
+
+    /* 直接写进段落第一个 run */
+    if (g_rowLen > 0)
+    {
+        d->curSize = 12;
+        d->curBold = 0;
+        d->curUnder = 0;
+        PutW(d, g_rowBuf, g_rowLen);
+    }
+    g_rowLen = 0;
+    c->rows++;
+    c->cell = 0;
+
+    if (c->cols > d->tbls[c->tbl].cols) d->tbls[c->tbl].cols = c->cols;
+}
+
+static void OdtCellStart(OdtCtx *c, const char *tag, const char *end)
+{
+    if (!c->inTable) return;
+    if (c->cell > 0 && g_rowLen < 8000) g_rowBuf[g_rowLen++] = QCELL_CH;
+
+    int rep = AttrInt(tag, end, "table:number-columns-repeated=", 1);
+    if (rep < 1) rep = 1;
+    if (rep > QTBL_MAXCOL) rep = QTBL_MAXCOL;
+
+    c->cellSpan[c->cell] = AttrInt(tag, end, "table:number-columns-spanned=", 1);
+    c->rowSpan[c->cell] = AttrInt(tag, end, "table:number-rows-spanned=", 1);
+    c->cell += rep;
+    if (c->cell > c->cols) c->cols = c->cell;
+    if (c->cell >= QTBL_MAXCOL) c->cell = QTBL_MAXCOL - 1;
+}
+
+static int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
+{
+    OdtCtx c;
+    memset(&c, 0, sizeof(c));
+    c.d = d;
+    c.firstPara = 1;
+    ParseStyles(xml, xml + xmlLen, &c.sty);
+
+    const char *p = xml, *end = xml + xmlLen;
+    Fmt f = { 0, 0, 12 };
+    int inSpanStack[16];
+    char spanName[16][64];
+    int sp = 0;
+    int heading = 0;
+
+    while (p < end)
+    {
+        const char *lt = memchr(p, '<', (size_t)(end - p));
+        if (!lt) break;
+
+        /* 标签之间的文字 */
+        if (lt > p)
+        {
+            wchar_t *w = U8ToW(p, (int)(lt - p), NULL);
+            if (w)
+            {
+                int n = UnescW(w, (int)wcslen(w));
+                OdtText(&c, w, n, &f);
+                free(w);
+            }
+        }
+
+        if (lt + 2 <= end && lt[1] == '!')                     /* 注释 / CDATA */
+        {
+            const char *e = strstr(lt, "-->");
+            p = e ? e + 3 : end;
+            continue;
+        }
+        if (lt + 1 < end && lt[1] == '?') { const char *e = TagEnd(lt, end); p = e ? e : end; continue; }
+        if (lt + 1 < end && lt[1] == '/')
+        {
+            const char *te = TagEnd(lt, end);
+            if (!te) break;
+            /* 结束标签 */
+            if (!strncmp(lt + 2, "text:p", 6) || !strncmp(lt + 2, "text:h", 6))
+            {
+                p = te;
+                continue;   /* 段落结束统一在下一段开始时处理 */
+            }
+            if (!strncmp(lt + 2, "table:table-row", 15))
+            {
+                OdtRowEnd(&c);
+                p = te;
+                continue;
+            }
+            if (!strncmp(lt + 2, "table:table", 11))
+            {
+                if (c.inTable) { OdtRowEnd(&c); c.inTable = 0; }
+                p = te;
+                continue;
+            }
+            if (!strncmp(lt + 2, "text:span", 9))
+            {
+                if (sp > 0) sp--;
+                f.bold = 0; f.under = 0; f.size = 0;
+                for (int i = 0; i < sp; i++)
+                {
+                    Sty *s = StyFind(&c.sty, spanName[i], (int)strlen(spanName[i]));
+                    if (!s) continue;
+                    if (s->bold) f.bold = 1;
+                    if (s->under) f.under = 1;
+                    if (s->size) f.size = s->size;
+                }
+                p = te;
+                continue;
+            }
+            p = te;
+            continue;
+        }
+
+        const char *te = TagEnd(lt, end);
+        if (!te) break;
+
+        if (!strncmp(lt, "<text:p", 7) || !strncmp(lt, "<text:h", 7))
+        {
+            if (c.inTable)
+            {
+                /* ODF 表格里每个格子可以有自己的 text:p，这里只当格子文字 */
+                if (c.cell > 0 && g_rowLen > 0 && g_rowBuf[g_rowLen - 1] != QCELL_CH)
+                {
+                    /* 同格内多个段落：换行用空格代替 */
+                    if (g_rowLen < 8000) g_rowBuf[g_rowLen++] = L' ';
+                }
+                p = te;
+                continue;
+            }
+            OdtNewPara(d, c.firstPara);
+            c.firstPara = 0;
+            f.bold = 0; f.under = 0; f.size = 0;
+            if (!strncmp(lt, "<text:h", 7))
+            {
+                int lvl = AttrInt(lt, te, "text:outline-level=", 1);
+                int sz[6] = { 0, 22, 18, 16, 14, 13 };
+                f.size = (lvl >= 1 && lvl <= 5) ? sz[lvl] : 13;
+                heading = 1;
+                PutW(d, L"", 0);
+                d->paras[d->npar - 1].sb = 12;
+                d->paras[d->npar - 1].sa = 6;
+            }
+            else heading = 0;
+            p = te;
+            continue;
+        }
+
+        if (!strncmp(lt, "<text:span", 10))
+        {
+            int nl = 0;
+            const char *nm = Attr(lt, te, "text:style-name=", &nl);
+            if (sp < 16 && nm && nl > 0 && nl < 64)
+            {
+                memcpy(spanName[sp], nm, (size_t)nl);
+                spanName[sp][nl] = 0;
+                sp++;
+                Sty *s = StyFind(&c.sty, spanName[sp - 1], nl);
+                if (s)
+                {
+                    f.bold = s->bold;
+                    f.under = s->under;
+                    if (s->size) f.size = s->size;
+                }
+            }
+            p = te;
+            continue;
+        }
+
+        if (!strncmp(lt, "<text:s", 7))
+        {
+            int cnt = AttrInt(lt, te, "text:c=", 1);
+            if (cnt < 1) cnt = 1;
+            if (cnt > 200) cnt = 200;
+            for (int i = 0; i < cnt; i++) OdtText(&c, L" ", 1, &f);
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<text:tab", 9)) { OdtText(&c, L"\t", 1, &f); p = te; continue; }
+        if (!strncmp(lt, "<text:line-break", 16)) { OdtText(&c, L"\n", 1, &f); p = te; continue; }
+
+        if (!strncmp(lt, "<table:table", 12))
+        {
+            /* table:table-column 之类也在里面，这里只认 table:table 本体和 cell */
+            if (!strncmp(lt, "<table:table-cell", 17) || !strncmp(lt, "<table:covered-table-cell", 25))
+            {
+                OdtCellStart(&c, lt, te);
+                p = te;
+                continue;
+            }
+            size_t nl2 = strlen("<table:table");
+            int isTable = (lt + nl2 < end) && (lt[nl2] == ' ' || lt[nl2] == '>' || lt[nl2] == '\r' || lt[nl2] == '\n' || lt[nl2] == '/');
+            if (isTable && !c.inTable) OdtTableStart(&c);
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<table:table-row", 16))
+        {
+            if (c.inTable)
+            {
+                int rep = AttrInt(lt, te, "table:number-rows-repeated=", 1);
+                (void)rep;   /* 空行重复先按一行处理 */
+            }
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<table:table-column", 19))
+        {
+            if (c.inTable)
+            {
+                int rep = AttrInt(lt, te, "table:number-columns-repeated=", 1);
+                if (rep < 1) rep = 1;
+                c.cols += rep;
+                if (c.cols > QTBL_MAXCOL) c.cols = QTBL_MAXCOL;
+                if (c.cols > d->tbls[c.tbl].cols) d->tbls[c.tbl].cols = c.cols;
+            }
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<office:value-type", 18)) { p = te; continue; }
+
+        /* 数值单元格：office:value-type="float" office:value="123" */
+        if (!strncmp(lt, "<text:p", 7)) { p = te; continue; }
+
+        (void)heading;
+        p = te;
+    }
+
+    if (c.inTable) { OdtRowEnd(&c); c.inTable = 0; }
+
+    /* 末尾多余的空段去掉 */
+    while (d->npar > 1)
+    {
+        QPara *p2 = &d->paras[d->npar - 1];
+        if (p2->inTable) break;
+        if (QDocParaLen(d, d->npar - 1) > 0) break;
+        d->npar--;
+    }
+    d->pos = d->anchor = 0;
+    TidyParas(d);
+    return 1;
+}
+
+int OdtLoad(QDoc *d, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    OOZip z;
+    if (!OOZipRead(&z, p8)) return 0;
+
+    int len = 0;
+    char *xml = ZipCopy(&z, "content.xml", &len);
+    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
+
+    QDocClear(d);
+    int ok = OdtLoadBody(d, xml, len);
+
+    free(xml);
+    OOZipFree(&z);
+    return ok;
+}
+
+/* ================= 写侧缓冲 ================= */
+
+typedef struct {
+    char *b;
+    int   len, cap;
+} Buf;
+
+static void BReserve(Buf *x, int n)
+{
+    if (x->len + n + 1 <= x->cap) return;
+    int nc = x->cap ? x->cap : 4096;
+    while (nc < x->len + n + 1) nc *= 2;
+    char *nb = (char *)realloc(x->b, (size_t)nc);
+    if (!nb) return;
+    x->b = nb;
+    x->cap = nc;
+}
+
+static void B(Buf *x, const char *s, int n)
+{
+    if (n <= 0) return;
+    BReserve(x, n);
+    if (x->len + n + 1 > x->cap) return;
+    memcpy(x->b + x->len, s, (size_t)n);
+    x->len += n;
+    x->b[x->len] = 0;
+}
+
+static void Bs(Buf *x, const char *s) { B(x, s, (int)strlen(s)); }
+
+static void Bf(Buf *x, const char *fmt, ...)
+{
+    char tmp[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n > 0) B(x, tmp, n < (int)sizeof(tmp) ? n : (int)sizeof(tmp) - 1);
+}
+
+/* wchar → UTF-8；esc=1 做 XML 转义，并把换行/制表转成 ODF 标签 */
+static void Bw(Buf *x, const wchar_t *w, int n, int esc)
+{
+    if (!w || n <= 0) return;
+    for (int i = 0; i < n; i++)
+    {
+        wchar_t c = w[i];
+        if (esc)
+        {
+            if (c == L'&') { Bs(x, "&amp;"); continue; }
+            if (c == L'<') { Bs(x, "&lt;"); continue; }
+            if (c == L'>') { Bs(x, "&gt;"); continue; }
+            if (c == L'"') { Bs(x, "&quot;"); continue; }
+            if (c == L'\n') { Bs(x, "<text:line-break/>"); continue; }
+            if (c == L'\t') { Bs(x, "<text:tab/>"); continue; }
+        }
+        char u8[8];
+        int k = WideCharToMultiByte(CP_UTF8, 0, &c, 1, u8, 8, NULL, NULL);
+        if (k > 0) B(x, u8, k);
+    }
+}
+
+/* 字符样式去重表：size<<16 | bold<<1 | under */
+static int g_styKey[64];
+static int g_styN;
+
+static int StyIdx(int size, int bold, int under)
+{
+    int key = ((size & 0xFF) << 16) | (bold ? 2 : 0) | (under ? 1 : 0);
+    for (int i = 0; i < g_styN; i++) if (g_styKey[i] == key) return i + 1;
+    if (g_styN >= 63) return 1;
+    g_styKey[g_styN++] = key;
+    return g_styN;
+}
+
+static void StyXml(Buf *x, int idx)
+{
+    int key = g_styKey[idx - 1];
+    int size = (key >> 16) & 0xFF;
+    int bold = (key & 2) ? 1 : 0;
+    int under = key & 1;
+    Bf(x, "<style:style style:name=\"T%d\" style:family=\"text\"><style:text-properties", idx);
+    if (bold) Bs(x, " fo:font-weight=\"bold\"");
+    if (under) Bs(x, " style:text-underline-style=\"solid\" style:text-underline-color=\"font-color\"");
+    if (size > 0) Bf(x, " fo:font-size=\"%dpt\"", size);
+    Bs(x, "/></style:style>");
+}
+
+/* 一段里按 run 输出；遇到 QCELL_CH 由调用方处理 */
+static void RunToXml(Buf *x, const wchar_t *t, int n, int size, int bold, int under)
+{
+    int si = StyIdx(size, bold, under);
+    Bf(x, "<text:span text:style-name=\"T%d\">", si);
+    Bw(x, t, n, 1);
+    Bs(x, "</text:span>");
+}
+
+/* 空的 ODF 包：mimetype 必须是第一个条目（store），所以顺序不能变 */
+static int OdfZipOut(OOZip *z, const char *mime, Buf *content, Buf *styles, Buf *meta)
+{
+    Buf mf;
+    memset(&mf, 0, sizeof(mf));
+    Bs(&mf, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    Bs(&mf, "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">");
+    Bf(&mf, "<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.2\" manifest:media-type=\"%s\"/>", mime);
+    Bs(&mf, "<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>");
+    Bs(&mf, "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>");
+    Bs(&mf, "<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>");
+    Bs(&mf, "</manifest:manifest>");
+
+    memset(z, 0, sizeof(*z));
+    z->own = 1;
+    OOZipSet(z, "mimetype", mime, (int)strlen(mime));
+    OOZipSet(z, "META-INF/manifest.xml", mf.b, mf.len);
+    OOZipSet(z, "content.xml", content->b, content->len);
+    OOZipSet(z, "styles.xml", styles->b, styles->len);
+    OOZipSet(z, "meta.xml", meta->b, meta->len);
+    free(mf.b);
+    return 1;
+}
+
+static void XmlHead(Buf *x)
+{
+    Bs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    Bs(x, "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
+          " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\""
+          " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\""
+          " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\""
+          " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
+          " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\""
+          " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\""
+          " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
+          " office:version=\"1.2\">");
+}
+
+static void CommonStyles(Buf *x, Buf *sty)
+{
+    Bs(x, "<office:automatic-styles>");
+    if (sty->len > 0) B(x, sty->b, sty->len);
+    Bs(x, "</office:automatic-styles>");
+}
+
+static void MakeStyles(Buf *st, const char *body)
+{
+    Bs(st, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    Bs(st, "<office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
+           " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\""
+           " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\""
+           " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\""
+           " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
+           " office:version=\"1.2\">");
+    Bs(st, "<office:styles>");
+    Bs(st, "<style:default-style style:family=\"paragraph\">"
+           "<style:paragraph-properties fo:margin-top=\"0pt\" fo:margin-bottom=\"0pt\"/>"
+           "<style:text-properties fo:font-size=\"12pt\"/></style:default-style>");
+    if (body) Bs(st, body);
+    Bs(st, "</office:styles></office:document-styles>");
+}
+
+static void MakeMeta(Buf *mt)
+{
+    Bs(mt, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    Bs(mt, "<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
+           " xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" office:version=\"1.2\">");
+    Bs(mt, "<office:meta><meta:generator>Quiddre Officer 1.1</meta:generator></office:meta>");
+    Bs(mt, "</office:document-meta>");
+}
+
+/* ================= ODT 保存 ================= */
+
+int OdtSave(const QDoc *d, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    Buf sty;
+    memset(&sty, 0, sizeof(sty));
+
+    /* 先扫一遍：收集字符样式 + 段落样式 */
+    g_styN = 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        const QPara *p = &d->paras[i];
+        for (int r = 0; r < p->nrun; r++)
+        {
+            const QRun *rn = &p->runs[r];
+            if (rn->kind != 0 || rn->len <= 0) continue;
+            StyIdx(rn->size, rn->bold, rn->under);
+        }
+    }
+    for (int i = 1; i <= g_styN; i++) StyXml(&sty, i);
+
+    int nsty = 0;
+    for (int i = 0; i < d->npar; i++) if (!d->paras[i].inTable) nsty++;
+    for (int i = 1; i <= nsty; i++)
+    {
+        /* 找第 i 个非表格段落，取它的属性 */
+        int k = 0;
+        const QPara *p = NULL;
+        for (int j = 0; j < d->npar; j++)
+        {
+            if (d->paras[j].inTable) continue;
+            k++;
+            if (k == i) { p = &d->paras[j]; break; }
+        }
+        if (!p) break;
+        Bf(&sty, "<style:style style:name=\"P%d\" style:family=\"paragraph\"><style:paragraph-properties", i);
+        if (p->align == 1) Bs(&sty, " fo:text-align=\"center\"");
+        else if (p->align == 2) Bs(&sty, " fo:text-align=\"end\"");
+        if (p->indent) Bs(&sty, " fo:text-indent=\"0.74cm\"");
+        if (p->sb > 0) Bf(&sty, " fo:margin-top=\"%dpt\"", p->sb);
+        if (p->sa > 0) Bf(&sty, " fo:margin-bottom=\"%dpt\"", p->sa);
+        if (p->line == 1) Bs(&sty, " fo:line-height=\"150%\"");
+        else if (p->line == 2) Bs(&sty, " fo:line-height=\"200%\"");
+        Bs(&sty, "/>");
+        if (p->list)
+        {
+            Bs(&sty, "<style:list-level-properties text:min-label-width=\"0.6cm\"/>");
+        }
+        Bs(&sty, "</style:style>");
+    }
+
+    Buf c;
+    memset(&c, 0, sizeof(c));
+    XmlHead(&c);
+    CommonStyles(&c, &sty);
+    Bs(&c, "<office:body><office:text>");
+
+    int pi = 0, curTbl = -1, lastRowPar = -1;
+    for (int i = 0; i < d->npar; i++)
+    {
+        const QPara *p = &d->paras[i];
+
+        if (p->inTable)
+        {
+            int cols = (p->tbl >= 0 && p->tbl < d->ntbl) ? d->tbls[p->tbl].cols : 1;
+            if (cols < 1) cols = 1;
+
+            if (curTbl != p->tbl)
+            {
+                if (curTbl >= 0) Bs(&c, "</table:table>");
+                curTbl = p->tbl;
+                Bf(&c, "<table:table table:name=\"Table%d\">", p->tbl + 1);
+                for (int k = 0; k < cols; k++)
+                {
+                    int w = (p->tbl >= 0 && p->tbl < d->ntbl) ? d->tbls[p->tbl].colw[k] : 112;
+                    char cm[32];
+                    PxToCm(cm, sizeof(cm), (double)w);
+                    Bf(&c, "<table:table-column table:style-name=\"co%d\"/>", k + 1);
+                    (void)cm;
+                }
+                Bs(&c, "<table:table-row>");
+                Bs(&c, "<table:table-cell office:value-type=\"string\"><text:p>");
+            }
+            else if (lastRowPar >= 0 && d->paras[lastRowPar].row != p->row)
+            {
+                Bs(&c, "</table:table-row><table:table-row>");
+                Bs(&c, "<table:table-cell office:value-type=\"string\"><text:p>");
+            }
+            lastRowPar = i;
+
+            /* 逐 run、逐字符输出，遇到分隔符就换格 */
+            int cell = 0;
+            for (int r = 0; r < p->nrun; r++)
+            {
+                const QRun *rn = &p->runs[r];
+                if (rn->kind != 0) continue;
+                int k = 0;
+                while (k < rn->len)
+                {
+                    int s0 = k;
+                    while (k < rn->len && rn->text[k] != QCELL_CH) k++;
+                    if (k > s0) RunToXml(&c, rn->text + s0, k - s0, rn->size, rn->bold, rn->under);
+                    if (k < rn->len && rn->text[k] == QCELL_CH)
+                    {
+                        Bs(&c, "</text:p></table:table-cell>");
+                        cell++;
+                        int cs = (cell < QTBL_MAXCOL && p->cspan[cell]) ? p->cspan[cell] : 1;
+                        int rs = (cell < QTBL_MAXCOL && p->crspan[cell]) ? p->crspan[cell] : 1;
+                        Bs(&c, "<table:table-cell office:value-type=\"string\"");
+                        if (cs > 1) Bf(&c, " table:number-columns-spanned=\"%d\"", cs);
+                        if (rs > 1) Bf(&c, " table:number-rows-spanned=\"%d\"", rs);
+                        Bs(&c, "><text:p>");
+                        k++;
+                    }
+                }
+            }
+            /* 补空格子到列数 */
+            while (cell + 1 < cols)
+            {
+                Bs(&c, "</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>");
+                cell++;
+            }
+            Bs(&c, "</text:p></table:table-cell>");
+
+            if (i + 1 >= d->npar || !d->paras[i + 1].inTable || d->paras[i + 1].tbl != p->tbl)
+            {
+                Bs(&c, "</table:table-row></table:table>");
+                curTbl = -1;
+                lastRowPar = -1;
+            }
+            continue;
+        }
+
+        if (curTbl >= 0) { Bs(&c, "</table:table-row></table:table>"); curTbl = -1; lastRowPar = -1; }
+
+        pi++;
+        Bf(&c, "<text:p text:style-name=\"P%d\">", pi);
+        for (int r = 0; r < p->nrun; r++)
+        {
+            const QRun *rn = &p->runs[r];
+            if (rn->kind != 0 || rn->len <= 0) continue;
+            RunToXml(&c, rn->text, rn->len, rn->size, rn->bold, rn->under);
+        }
+        Bs(&c, "</text:p>");
+    }
+    if (curTbl >= 0) Bs(&c, "</table:table-row></table:table>");
+    Bs(&c, "</office:text></office:body></office:document-content>");
+
+    Buf st, mt;
+    memset(&st, 0, sizeof(st));
+    memset(&mt, 0, sizeof(mt));
+    MakeStyles(&st, NULL);
+    MakeMeta(&mt);
+
+    OOZip z;
+    OdfZipOut(&z, "application/vnd.oasis.opendocument.text", &c, &st, &mt);
+    int ok = OOZipWrite(&z, p8);
+    OOZipFree(&z);
+
+    free(c.b); free(st.b); free(mt.b); free(sty.b);
+    return ok;
+}
+
+/* ================= ODS ================= */
+
+#define ODS_MAXROW 4000
+#define ODS_MAXCOL 32
+
+typedef struct {
+    wchar_t *t;
+    int spanC, spanR, rep;
+    int numeric;
+} OdsCell;
+
+int OdsLoad(QRef *s, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    OOZip z;
+    if (!OOZipRead(&z, p8)) return 0;
+
+    int len = 0;
+    char *xml = ZipCopy(&z, "content.xml", &len);
+    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
+
+    OdsCell *cells = (OdsCell *)calloc((size_t)ODS_MAXROW * ODS_MAXCOL, sizeof(OdsCell));
+    if (!cells) { free(xml); OOZipFree(&z); return 0; }
+
+    const char *p = xml, *end = xml + len;
+    int inSheet = 0, done = 0;
+    int row = -1, col = 0;
+    int maxRow = 0, maxCol = 0;
+    int cellActive = 0;
+    int numLock = 0, tpSeen = 0;
+    int curSpanC = 1, curSpanR = 1, curNum = 0;
+    Buf ctext;
+    memset(&ctext, 0, sizeof(ctext));
+
+    while (p < end && !done)
+    {
+        const char *lt = memchr(p, '<', (size_t)(end - p));
+        if (!lt) break;
+
+        /* 文字：只收当前格里 */
+        if (lt > p && cellActive && !numLock && row >= 0 && col < ODS_MAXCOL)
+        {
+            wchar_t *w = U8ToW(p, (int)(lt - p), NULL);
+            if (w)
+            {
+                char u8[4096];
+                int k = WideCharToMultiByte(CP_UTF8, 0, w, (int)wcslen(w), u8, 4095, NULL, NULL);
+                if (k > 0) B(&ctext, u8, k);
+                free(w);
+            }
+        }
+
+        if (lt + 1 < end && lt[1] == '!') { const char *e = strstr(lt, "-->"); p = e ? e + 3 : end; continue; }
+        if (lt + 1 < end && lt[1] == '?') { const char *e = TagEnd(lt, end); p = e ? e : end; continue; }
+
+        if (lt + 1 < end && lt[1] == '/')
+        {
+            const char *te = TagEnd(lt, end);
+            if (!te) break;
+            if (!strncmp(lt + 2, "table:table-cell", 16) || !strncmp(lt + 2, "table:covered-table-cell", 24))
+            {
+                if (cellActive && row >= 0 && col < ODS_MAXCOL && row < ODS_MAXROW)
+                {
+                    int rep = AttrInt(lt, te, "table:number-columns-repeated=", 1);
+                    if (rep < 1) rep = 1;
+                    if (rep > 64) rep = 64;
+                    int wn = 0;
+                    wchar_t *w = U8ToW(ctext.b ? ctext.b : "", ctext.len, &wn);
+                    for (int k = 0; k < rep && col + k < ODS_MAXCOL; k++)
+                    {
+                        int idx = row * ODS_MAXCOL + col + k;
+                        cells[idx].spanC = curSpanC;
+                        cells[idx].spanR = curSpanR;
+                        cells[idx].numeric = curNum;
+                        if (w && wn > 0)
+                        {
+                            cells[idx].t = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(wn + 1));
+                            if (cells[idx].t) { memcpy(cells[idx].t, w, sizeof(wchar_t) * (size_t)wn); cells[idx].t[wn] = 0; }
+                        }
+                    }
+                    free(w);
+                    col += rep;
+                    if (col > maxCol) maxCol = col;
+                }
+                cellActive = 0;
+                ctext.len = 0;
+                if (ctext.b) ctext.b[0] = 0;
+            }
+            else if (!strncmp(lt + 2, "table:table-row", 15))
+            {
+                col = 0;   /* 行号在开标签时已经加过 */
+            }
+            else if (!strncmp(lt + 2, "table:table", 11))
+            {
+                done = 1;
+            }
+            p = te;
+            continue;
+        }
+
+        const char *te = TagEnd(lt, end);
+        if (!te) break;
+
+        if (!strncmp(lt, "<table:table ", 13) || !strncmp(lt, "<table:table>", 13))
+        {
+            size_t l2 = 12;
+            if (lt[l2] == ' ' || lt[l2] == '>') inSheet = 1;
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<table:table-row", 16))
+        {
+            if (inSheet)
+            {
+                row++;
+                col = 0;
+                if (row > maxRow) maxRow = row;
+                int rep = AttrInt(lt, te, "table:number-rows-repeated=", 1);
+                (void)rep;
+            }
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<table:table-cell", 17) || !strncmp(lt, "<table:covered-table-cell", 25))
+        {
+            if (!inSheet) { p = te; continue; }
+            cellActive = 1;
+            tpSeen = 0;
+            numLock = 0;
+            ctext.len = 0;
+            if (ctext.b) ctext.b[0] = 0;
+            curSpanC = AttrInt(lt, te, "table:number-columns-spanned=", 1);
+            curSpanR = AttrInt(lt, te, "table:number-rows-spanned=", 1);
+            if (curSpanC < 1) curSpanC = 1;
+            if (curSpanR < 1) curSpanR = 1;
+            int nl2 = 0;
+            const char *vt = Attr(lt, te, "office:value-type=", &nl2);
+            curNum = (vt && nl2 == 5 && !strncmp(vt, "float", 5)) ? 1 : 0;
+            if (curNum)
+            {
+                numLock = 1;
+                /* 数值优先用 office:value，避免显示值带格式 */
+                int vl = 0;
+                const char *vv = Attr(lt, te, "office:value=", &vl);
+                if (vv && vl > 0)
+                {
+                    char buf[64];
+                    int k = vl < 63 ? vl : 63;
+                    memcpy(buf, vv, (size_t)k);
+                    buf[k] = 0;
+                    if (!strchr(buf, 'E') && !strchr(buf, 'e') && strchr(buf, '.'))
+                    {
+                        int l3 = (int)strlen(buf);
+                        while (l3 > 0 && buf[l3 - 1] == '0') buf[--l3] = 0;
+                        if (l3 > 0 && buf[l3 - 1] == '.') buf[--l3] = 0;
+                    }
+                    B(&ctext, buf, (int)strlen(buf));
+                }
+            }
+            /* 自闭合的格（<table:covered-table-cell/>）当场结算 */
+            if (te - lt >= 2 && te[-2] == '/' && cellActive && row >= 0 && col < ODS_MAXCOL && row < ODS_MAXROW)
+            {
+                int rep2 = AttrInt(lt, te, "table:number-columns-repeated=", 1);
+                if (rep2 < 1) rep2 = 1;
+                if (rep2 > 64) rep2 = 64;
+                int wn2 = 0;
+                wchar_t *w2 = U8ToW(ctext.b ? ctext.b : "", ctext.len, &wn2);
+                for (int k2 = 0; k2 < rep2 && col + k2 < ODS_MAXCOL; k2++)
+                {
+                    int ix2 = row * ODS_MAXCOL + col + k2;
+                    cells[ix2].spanC = curSpanC;
+                    cells[ix2].spanR = curSpanR;
+                    cells[ix2].numeric = curNum;
+                    if (w2 && wn2 > 0)
+                    {
+                        cells[ix2].t = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(wn2 + 1));
+                        if (cells[ix2].t) { memcpy(cells[ix2].t, w2, sizeof(wchar_t) * (size_t)wn2); cells[ix2].t[wn2] = 0; }
+                    }
+                }
+                free(w2);
+                col += rep2;
+                if (col > maxCol) maxCol = col;
+                cellActive = 0;
+                ctext.len = 0;
+                if (ctext.b) ctext.b[0] = 0;
+            }
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<text:p", 7))
+        {
+            if (cellActive && ctext.len > 0 && tpSeen > 0) B(&ctext, " ", 1);
+            tpSeen++;
+            p = te;
+            continue;
+        }
+        p = te;
+    }
+
+    /* 落进模型 */
+    int rows = maxRow + 1, cols = maxCol;
+    if (rows < 1) rows = 1;
+    if (cols < 1) cols = 1;
+    if (cols > QREF_MAXCOL) cols = QREF_MAXCOL;
+    QRefReset(s, rows, cols);
+
+    for (int r = 0; r < rows; r++)
+        for (int c = 0; c < cols; c++)
+        {
+            OdsCell *cc = &cells[r * ODS_MAXCOL + c];
+            if (cc->t && cc->t[0]) QRefSetCell(s, r, c, cc->t);
+            if (cc->spanC > 1 || cc->spanR > 1)
+                QRefAddMerge(s, r, c, r + cc->spanR - 1, c + cc->spanC - 1);
+        }
+
+    for (int i = 0; i < ODS_MAXROW * ODS_MAXCOL; i++) free(cells[i].t);
+    free(cells);
+    free(ctext.b);
+    free(xml);
+    OOZipFree(&z);
+    return 1;
+}
+
+int OdsSave(const QRef *s, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    Buf sty;
+    memset(&sty, 0, sizeof(sty));
+    g_styN = 0;
+
+    /* 列宽 / 行高样式 */
+    for (int c = 0; c < s->cols && c < QREF_MAXCOL; c++)
+    {
+        char cm[32];
+        PxToCm(cm, sizeof(cm), (double)(s->cw[c] > 0 ? s->cw[c] : QREF_DEFCOLW));
+        Bf(&sty, "<style:style style:name=\"co%d\" style:family=\"table-column\">", c + 1);
+        Bf(&sty, "<style:table-column-properties style:column-width=\"%s\"/></style:style>", cm);
+    }
+    for (int r = 0; r < s->rows; r++)
+    {
+        int h = s->rh ? s->rh[r] : 0;
+        char cm[32];
+        PxToCm(cm, sizeof(cm), (double)(h > 0 ? h : QREF_ROWH));
+        Bf(&sty, "<style:style style:name=\"ro%d\" style:family=\"table-row\">", r + 1);
+        Bf(&sty, "<style:table-row-properties style:row-height=\"%s\"/></style:style>", cm);
+    }
+
+    Buf c;
+    memset(&c, 0, sizeof(c));
+    XmlHead(&c);
+    CommonStyles(&c, &sty);
+    Bs(&c, "<office:body><office:spreadsheet>");
+    Bs(&c, "<table:table table:name=\"Sheet1\">");
+    for (int k = 0; k < s->cols && k < QREF_MAXCOL; k++)
+        Bf(&c, "<table:table-column table:style-name=\"co%d\"/>", k + 1);
+
+    for (int r = 0; r < s->rows; r++)
+    {
+        Bf(&c, "<table:table-row table:style-name=\"ro%d\">", r + 1);
+        for (int k = 0; k < s->cols && k < QREF_MAXCOL; k++)
+        {
+            int r1, c1, r2, c2;
+            int isMergeHead = 0;
+            if (QRefMergeAt(s, r, k, &r1, &c1, &r2, &c2) && r1 == r && c1 == k) isMergeHead = 1;
+            int covered = 0;
+            if (QRefMergeAt(s, r, k, &r1, &c1, &r2, &c2) && !(r1 == r && c1 == k)) covered = 1;
+            if (covered)
+            {
+                Bs(&c, "<table:covered-table-cell/>");
+                continue;
+            }
+
+            const wchar_t *t = QRefCell(s, r, k);
+            int num = 0;
+            if (t && t[0])
+            {
+                num = 1;
+                for (const wchar_t *q = t; *q; q++)
+                {
+                    if (!((*q >= L'0' && *q <= L'9') || *q == L'.' || *q == L'-' || *q == L'+')) { num = 0; break; }
+                }
+            }
+            Bs(&c, "<table:table-cell");
+            if (isMergeHead)
+            {
+                Bf(&c, " table:number-columns-spanned=\"%d\"", c2 - c1 + 1);
+                if (r2 > r1) Bf(&c, " table:number-rows-spanned=\"%d\"", r2 - r1 + 1);
+            }
+            if (num)
+            {
+                char u8[256];
+                int k2 = WideCharToMultiByte(CP_UTF8, 0, t, -1, u8, 255, NULL, NULL);
+                if (k2 > 0) Bf(&c, " office:value-type=\"float\" office:value=\"%s\"", u8);
+                else Bs(&c, " office:value-type=\"string\"");
+            }
+            else Bs(&c, " office:value-type=\"string\"");
+            Bs(&c, "><text:p>");
+            if (t) Bw(&c, t, (int)wcslen(t), 1);
+            Bs(&c, "</text:p></table:table-cell>");
+        }
+        Bs(&c, "</table:table-row>");
+    }
+    Bs(&c, "</table:table></office:spreadsheet></office:body></office:document-content>");
+
+    Buf st, mt;
+    memset(&st, 0, sizeof(st));
+    memset(&mt, 0, sizeof(mt));
+    MakeStyles(&st, NULL);
+    MakeMeta(&mt);
+
+    OOZip z;
+    OdfZipOut(&z, "application/vnd.oasis.opendocument.spreadsheet", &c, &st, &mt);
+    int ok = OOZipWrite(&z, p8);
+    OOZipFree(&z);
+    free(c.b); free(st.b); free(mt.b); free(sty.b);
+    return ok;
+}
+
+/* ================= ODP ================= */
+
+int OdpLoad(QSl *d, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    OOZip z;
+    if (!OOZipRead(&z, p8)) return 0;
+
+    int len = 0;
+    char *xml = ZipCopy(&z, "content.xml", &len);
+    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
+
+    QSlFree(d);
+    QSlInit(d);
+    int page = 0;
+    if (d->np > 0)
+    {
+        for (int k = 0; k < d->p[0].nb; k++)
+        {
+            free(d->p[0].b[k].t);
+            free(d->p[0].b[k].img);
+            free(d->p[0].b[k].raw);
+        }
+        d->p[0].nb = 0;
+        d->p[0].nex = 0;
+    }
+
+    const char *p = xml, *end = xml + len;
+    int inPage = 0;
+    int box = -1;
+    int bx = 0, by = 0, bw = 0, bh = 0, boxKind = 0;
+    Buf btext;
+    memset(&btext, 0, sizeof(btext));
+    char imgHref[256];
+    imgHref[0] = 0;
+
+    while (p < end)
+    {
+        const char *lt = memchr(p, '<', (size_t)(end - p));
+        if (!lt) break;
+
+        if (lt > p && box >= 0 && boxKind == 0)
+        {
+            wchar_t *w = U8ToW(p, (int)(lt - p), NULL);
+            if (w)
+            {
+                char u8[4096];
+                int k = WideCharToMultiByte(CP_UTF8, 0, w, (int)wcslen(w), u8, 4095, NULL, NULL);
+                if (k > 0) B(&btext, u8, k);
+                free(w);
+            }
+        }
+
+        if (lt + 1 < end && lt[1] == '!') { const char *e = strstr(lt, "-->"); p = e ? e + 3 : end; continue; }
+        if (lt + 1 < end && lt[1] == '?') { const char *e = TagEnd(lt, end); p = e ? e : end; continue; }
+
+        if (lt + 1 < end && lt[1] == '/')
+        {
+            const char *te = TagEnd(lt, end);
+            if (!te) break;
+            if (!strncmp(lt + 2, "draw:page", 9))
+            {
+                inPage = 0;
+            }
+            else if (!strncmp(lt + 2, "draw:frame", 10) || !strncmp(lt + 2, "draw:g", 6))
+            {
+                /* 框结束：把收集到的内容落进模型 */
+                if (box >= 0 && inPage && page < d->np)
+                {
+                    if (boxKind == 1 && imgHref[0])
+                    {
+                        int ilen = 0;
+                        unsigned char *ib = OOZipGet(&z, imgHref, &ilen);
+                        if (ib && ilen > 0)
+                        {
+                            int bi = QSlAddImageBox(d, page, ib, ilen, bx, by, bw > 0 ? bw : 200, bh > 0 ? bh : 150);
+                            (void)bi;
+                        }
+                        free(ib);
+                    }
+                    else if (btext.len > 0)
+                    {
+                        int wn = 0;
+                        wchar_t *w = U8ToW(btext.b, btext.len, &wn);
+                        if (w)
+                        {
+                            int bi = QSlAddBox(d, page);
+                            if (bi >= 0)
+                            {
+                                QSlBox *bb = &d->p[page].b[bi];
+                                bb->x = bx; bb->y = by;
+                                bb->w = bw > 0 ? bw : 600;
+                                bb->h = bh > 0 ? bh : 80;
+                                bb->pt = 18;
+                                QSlSetText(d, page, bi, w);
+                            }
+                            free(w);
+                        }
+                    }
+                }
+                box = -1;
+                boxKind = 0;
+                btext.len = 0;
+                if (btext.b) btext.b[0] = 0;
+                imgHref[0] = 0;
+            }
+            p = te;
+            continue;
+        }
+
+        const char *te = TagEnd(lt, end);
+        if (!te) break;
+
+        if (!strncmp(lt, "<draw:page", 10))
+        {
+            if (inPage) page = QSlAddPage(d, page);
+            inPage = 1;
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<draw:frame", 11) || !strncmp(lt, "<draw:g", 7))
+        {
+            bx = (int)LenPx(lt, te, "svg:x=");
+            by = (int)LenPx(lt, te, "svg:y=");
+            bw = (int)LenPx(lt, te, "svg:width=");
+            bh = (int)LenPx(lt, te, "svg:height=");
+            box = 0;
+            boxKind = 0;
+            btext.len = 0;
+            if (btext.b) btext.b[0] = 0;
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<draw:image", 11))
+        {
+            int nl = 0;
+            const char *h = Attr(lt, te, "xlink:href=", &nl);
+            if (h && nl > 0 && nl < 255)
+            {
+                memcpy(imgHref, h, (size_t)nl);
+                imgHref[nl] = 0;
+                boxKind = 1;
+            }
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<text:p", 7))
+        {
+            if (box >= 0 && btext.len > 0) B(&btext, "\n", 1);
+            p = te;
+            continue;
+        }
+        p = te;
+    }
+
+    if (d->np == 0) QSlAddPage(d, 0);
+    d->cur = 0;
+    d->dirty = 0;
+    free(btext.b);
+    free(xml);
+    OOZipFree(&z);
+    return 1;
+}
+
+int OdpSave(const QSl *d, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    Buf c;
+    memset(&c, 0, sizeof(c));
+    XmlHead(&c);
+    g_styN = 0;
+    Buf sty;
+    memset(&sty, 0, sizeof(sty));
+    /* 页面里的文本框样式 */
+    Bs(&sty, "<style:style style:name=\"gr1\" style:family=\"graphic\">"
+             "<style:graphic-properties draw:stroke=\"none\" draw:fill=\"none\"/></style:style>");
+    Bs(&sty, "<style:style style:name=\"pr1\" style:family=\"presentation\">"
+             "<style:paragraph-properties fo:text-align=\"start\"/></style:style>");
+    CommonStyles(&c, &sty);
+    Bs(&c, "<office:body><office:presentation>");
+
+    OOZip z;
+    memset(&z, 0, sizeof(z));
+    z.own = 1;
+    int imgNo = 0;
+
+    for (int pi = 0; pi < d->np; pi++)
+    {
+        Bf(&c, "<draw:page draw:name=\"page%d\" draw:master-page-name=\"Default\">", pi + 1);
+        for (int bi = 0; bi < d->p[pi].nb; bi++)
+        {
+            const QSlBox *b = &d->p[pi].b[bi];
+            char cx[32], cy[32], cw[32], chh[32];
+            PxToCm(cx, sizeof(cx), (double)b->x);
+            PxToCm(cy, sizeof(cy), (double)b->y);
+            PxToCm(cw, sizeof(cw), (double)b->w);
+            PxToCm(chh, sizeof(chh), (double)b->h);
+
+            Bf(&c, "<draw:frame draw:style-name=\"gr1\" svg:x=\"%s\" svg:y=\"%s\" svg:width=\"%s\" svg:height=\"%s\"",
+               cx, cy, cw, chh);
+            if (b->kind == 1 && b->img && b->imgLen > 0)
+            {
+                int ext = OOImgExt(b->img, b->imgLen);
+                const char *suffix = OOImgSuffix(ext);
+                if (!suffix) suffix = "png";
+                char name[64];
+                imgNo++;
+                snprintf(name, sizeof(name), "Pictures/img%d.%s", imgNo, suffix);
+                OOZipSet(&z, name, b->img, b->imgLen);
+                Bf(&c, "><draw:image xlink:href=\"%s\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>", name);
+            }
+            else
+            {
+                Bs(&c, "><draw:text-box>");
+                const wchar_t *t = QSlBoxText(d, pi, bi);
+                if (t && t[0])
+                {
+                    /* 框内换行拆成多个 text:p */
+                    int n = (int)wcslen(t);
+                    int s0 = 0;
+                    for (int k = 0; k <= n; k++)
+                    {
+                        if (k == n || t[k] == L'\n')
+                        {
+                            Bs(&c, "<text:p text:style-name=\"pr1\">");
+                            if (b->pt != 18 || b->bold)
+                            {
+                                int key = ((b->pt & 0xFF) << 16) | (b->bold ? 2 : 0);
+                                int si = StyIdx(b->pt, b->bold, 0);
+                                (void)key;
+                                Bf(&c, "<text:span text:style-name=\"T%d\">", si);
+                                Bw(&c, t + s0, k - s0, 1);
+                                Bs(&c, "</text:span>");
+                            }
+                            else
+                            {
+                                Bw(&c, t + s0, k - s0, 1);
+                            }
+                            Bs(&c, "</text:p>");
+                            s0 = k + 1;
+                        }
+                    }
+                }
+                Bs(&c, "<text:p text:style-name=\"pr1\"/></draw:text-box></draw:frame>");
+            }
+        }
+        Bs(&c, "</draw:page>");
+    }
+    Bs(&c, "</office:presentation></office:body></office:document-content>");
+
+    /* 样式里补上字符样式（上面用到的 T1..Tn） */
+    if (g_styN > 0)
+    {
+        Buf all;
+        memset(&all, 0, sizeof(all));
+        for (int i = 1; i <= g_styN; i++) StyXml(&all, i);
+        B(&all, sty.b, sty.len);
+        free(sty.b);
+        sty.b = all.b;
+        sty.len = all.len;
+        sty.cap = all.cap;
+        /* 重新生成一遍 content，把样式拼进去 */
+        free(c.b);
+        memset(&c, 0, sizeof(c));
+        XmlHead(&c);
+        CommonStyles(&c, &sty);
+        Bs(&c, "<office:body><office:presentation>");
+        imgNo = 0;
+        for (int pi = 0; pi < d->np; pi++)
+        {
+            Bf(&c, "<draw:page draw:name=\"page%d\" draw:master-page-name=\"Default\">", pi + 1);
+            for (int bi = 0; bi < d->p[pi].nb; bi++)
+            {
+                const QSlBox *b = &d->p[pi].b[bi];
+                char cx[32], cy[32], cw[32], chh[32];
+                PxToCm(cx, sizeof(cx), (double)b->x);
+                PxToCm(cy, sizeof(cy), (double)b->y);
+                PxToCm(cw, sizeof(cw), (double)b->w);
+                PxToCm(chh, sizeof(chh), (double)b->h);
+                Bf(&c, "<draw:frame draw:style-name=\"gr1\" svg:x=\"%s\" svg:y=\"%s\" svg:width=\"%s\" svg:height=\"%s\"",
+                   cx, cy, cw, chh);
+                if (b->kind == 1 && b->img && b->imgLen > 0)
+                {
+                    int ext = OOImgExt(b->img, b->imgLen);
+                    const char *suffix = OOImgSuffix(ext);
+                    if (!suffix) suffix = "png";
+                    char name[64];
+                    imgNo++;
+                    snprintf(name, sizeof(name), "Pictures/img%d.%s", imgNo, suffix);
+                    OOZipSet(&z, name, b->img, b->imgLen);
+                    Bf(&c, "><draw:image xlink:href=\"%s\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>", name);
+                }
+                else
+                {
+                    Bs(&c, "><draw:text-box>");
+                    const wchar_t *t = QSlBoxText(d, pi, bi);
+                    int n = t ? (int)wcslen(t) : 0;
+                    int s0 = 0;
+                    for (int k = 0; k <= n; k++)
+                    {
+                        if (k == n || t[k] == L'\n')
+                        {
+                            Bs(&c, "<text:p text:style-name=\"pr1\">");
+                            int si = StyIdx(b->pt, b->bold, 0);
+                            Bf(&c, "<text:span text:style-name=\"T%d\">", si);
+                            Bw(&c, t + s0, k - s0, 1);
+                            Bs(&c, "</text:span></text:p>");
+                            s0 = k + 1;
+                        }
+                    }
+                    Bs(&c, "</draw:text-box></draw:frame>");
+                }
+            }
+            Bs(&c, "</draw:page>");
+        }
+        Bs(&c, "</office:presentation></office:body></office:document-content>");
+    }
+
+    Buf st, mt;
+    memset(&st, 0, sizeof(st));
+    memset(&mt, 0, sizeof(mt));
+    MakeStyles(&st, "<style:page-layout style:name=\"pm1\"><style:page-layout-properties "
+                    "fo:page-width=\"25.400cm\" fo:page-height=\"14.288cm\" style:print-orientation=\"landscape\"/>"
+                    "</style:page-layout>"
+                    "<style:master-page style:name=\"Default\" style:page-layout-name=\"pm1\"/>");
+    MakeMeta(&mt);
+
+    OdfZipOut(&z, "application/vnd.oasis.opendocument.presentation", &c, &st, &mt);
+    int ok = OOZipWrite(&z, p8);
+    OOZipFree(&z);
+    free(c.b); free(st.b); free(mt.b); free(sty.b);
+    return ok;
+}

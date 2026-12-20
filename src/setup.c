@@ -21,7 +21,7 @@
 #include <string.h>
 
 #define APP_NAME  L"Quiddre Officer"
-#define APP_VER   L"1.0"
+#define APP_VER   L"1.1"
 #define PROG_EXE  L"QuiddreOfficer.exe"
 #define MAGIC     "QOINST01"
 #define FOOT      16

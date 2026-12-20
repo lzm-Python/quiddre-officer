@@ -62,6 +62,12 @@ int   OOWriteAll(const char *path, const void *data, int len);
 #define OO_JSON 9
 #define OO_TXT  10
 #define OO_WPL  11
+#define OO_ODT  12
+#define OO_ODS  13
+#define OO_ODP  14
+#define OO_EPUB 15
+#define OO_PRC  16
+#define OO_WRI  17
 
 #ifdef __cplusplus
 }

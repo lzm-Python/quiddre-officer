@@ -39,7 +39,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.0"
+#define APP_VER  "1.1"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -645,6 +645,8 @@ static void DoOpenPath(const char *path)
     int isHtml = ExtIs(path, ".html") || ExtIs(path, ".htm");
     int isTxt = ExtIs(path, ".txt");
     int isWpl = ExtIs(path, ".wpl");
+    int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
+                   ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri");
     int ok;
     if (isMd) ok = MdLoad(&nd, wp);
     else if (isDocx) ok = QDocxLoad(&nd, wp);
@@ -653,6 +655,7 @@ static void DoOpenPath(const char *path)
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
     else if (isWpl) ok = WplLoad(&nd, wp);
+    else if (isOfdDoc) ok = OFDocOpen(&nd, wp);
     else ok = QrofLoad(&nd, wp);
     if (!ok)
     {
@@ -724,12 +727,14 @@ static void DoSavePath(const char *path0)
         Say("已存成纯文本（UTF-8）");
         return;
     }
-    if (ExtIs(path, ".docx"))
+    if (ExtIs(path, ".odt") || ExtIs(path, ".epub") || ExtIs(path, ".docx"))
     {
         U2W(path, wp, 1024);
-        if (!OFDocSave(&g_doc, wp)) { Say("DOCX 回写失败，看看文件是不是被占用"); return; }
+        if (!OFDocSave(&g_doc, wp)) { Say("写入失败，看看文件是不是被占用"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
-        Say("已回写 DOCX（原文件已备份为 .bak）");
+        Say(ExtIs(path, ".odt") ? "已存成 ODT（原文件已备份为 .bak）"
+            : (ExtIs(path, ".epub") ? "已存成 EPUB（原文件已备份为 .bak）"
+                                    : "已回写 DOCX（原文件已备份为 .bak）"));
         return;
     }
     if (ExtIs(path, ".wpl"))
@@ -2390,7 +2395,7 @@ static int ExtIs(const char *path, const char *ext)
 
 static int QrefIsPath(const char *path)
 {
-    return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") ||
+    return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") || ExtIs(path, ".ods") ||
            ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json");
 }
 
@@ -2437,7 +2442,7 @@ static void QrefOpenPath(const char *path)
         Say(m);
         return;
     }
-    int isXlsx = ExtIs(path, ".xlsx");
+    int isXlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".ods");
     if (isXlsx)
     {
         wchar_t wp[1024];
@@ -2490,14 +2495,14 @@ static void QrefSavePath(const char *path0)
         Say(m);
         return;
     }
-    if (ExtIs(path, ".xlsx"))
+    if (ExtIs(path, ".xlsx") || ExtIs(path, ".ods"))
     {
         wchar_t wp[1024];
         U2W(path, wp, 1024);
-        if (!OFSheetSave(&g_sheet, wp)) { Say("XLSX 回写失败，看看文件是不是被占用"); return; }
+        if (!OFSheetSave(&g_sheet, wp)) { Say("表格回写失败，看看文件是不是被占用"); return; }
         snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
         g_sheet.dirty = 0;
-        Say("已回写 XLSX（原文件已备份为 .bak）");
+        Say(ExtIs(path, ".ods") ? "已存成 ODS（原文件已备份为 .bak）" : "已回写 XLSX（原文件已备份为 .bak）");
         return;
     }
     if (!strstr(path, ".qref") && !strstr(path, ".QREF"))
@@ -2961,14 +2966,14 @@ static void SlideMode(int on)
 
 static int QslIsPath(const char *path)
 {
-    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx");
+    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx") || ExtIs(path, ".odp");
 }
 
 static void QslOpenPath(const char *path)
 {
     QSl tmp;
     QSlInit(&tmp);
-    int isPptx = ExtIs(path, ".pptx");
+    int isPptx = ExtIs(path, ".pptx") || ExtIs(path, ".odp");
     if (isPptx)
     {
         wchar_t wp[1024];
@@ -3007,14 +3012,14 @@ static void QslSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
-    if (ExtIs(path, ".pptx"))
+    if (ExtIs(path, ".pptx") || ExtIs(path, ".odp"))
     {
         wchar_t wp[1024];
         U2W(path, wp, 1024);
-        if (!OFDeckSave(&g_deck, wp)) { Say("PPTX 回写失败，看看文件是不是被占用"); return; }
+        if (!OFDeckSave(&g_deck, wp)) { Say("幻灯片回写失败，看看文件是不是被占用"); return; }
         snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
         g_deck.dirty = 0;
-        Say("已回写 PPTX（原文件已备份为 .bak）");
+        Say(ExtIs(path, ".odp") ? "已存成 ODP（原文件已备份为 .bak）" : "已回写 PPTX（原文件已备份为 .bak）");
         return;
     }
     if (!strstr(path, ".qrsl") && !strstr(path, ".QRSL"))

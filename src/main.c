@@ -37,7 +37,7 @@
 #include "wpl.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"1.0"
+#define APP_VER    L"1.1"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2670,10 +2670,13 @@ static void DoOpen(void)
                             L"JSON 表格 (*.json)\0*.json\0"
                             L"纯文本 (*.txt)\0*.txt\0"
                             L"播放列表 (*.wpl)\0*.wpl\0"
+                            L"ODF 文档 (*.odt;*.ods;*.odp)\0*.odt;*.ods;*.odp\0"
+                            L"EPUB 电子书 (*.epub)\0*.epub\0"
+                            L"老写字板 (*.wri;*.prc)\0*.wri;*.prc\0"
                             L"所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt 还不支持。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / ODT / ODS / ODP / EPUB / WRI / PRC / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt / .xlsb 还不支持。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -2697,6 +2700,7 @@ static void DoSave(void)
     if (!g_file[0])
     {
         const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Word 文档 (*.docx)\0*.docx\0"
+                                L"ODF 文档 (*.odt)\0*.odt\0EPUB 电子书 (*.epub)\0*.epub\0"
                                 L"RTF 文档 (*.rtf)\0*.rtf\0"
                                 L"HTML 网页 (*.html)\0*.html\0"
                                 L"纯文本 (*.txt)\0*.txt\0";
@@ -2998,7 +3002,7 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
-    if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", NULL, NULL))
+    if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", L".ods", NULL))
     {
         QRef tmp;
         QRefInit(&tmp);
@@ -3013,7 +3017,7 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
-    if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm"))
+    if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm") || EndsWithI(path, L".odp"))
     {
         QSl tmp;
         QSlInit(&tmp);
@@ -3041,7 +3045,9 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".txt")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }
-    else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL)) { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
+    else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL) ||
+             ExtIn6(path, L".odt", L".epub", L".prc", L".pdb", L".wri", NULL))
+    { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
     {
         QDocClear(&g_doc);

@@ -15,6 +15,9 @@
 #include "html.h"
 #include "json.h"
 #include "txt.h"
+#include "odf.h"
+#include "epub.h"
+#include "legacy.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -73,6 +76,12 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".json")) return OO_JSON;
     if (EndsI(path, L".txt")) return OO_TXT;
     if (EndsI(path, L".wpl")) return OO_WPL;
+    if (EndsI(path, L".odt")) return OO_ODT;
+    if (EndsI(path, L".ods")) return OO_ODS;
+    if (EndsI(path, L".odp")) return OO_ODP;
+    if (EndsI(path, L".epub")) return OO_EPUB;
+    if (EndsI(path, L".prc") || EndsI(path, L".pdb")) return OO_PRC;
+    if (EndsI(path, L".wri")) return OO_WRI;
     return OO_NONE;
 }
 
@@ -112,14 +121,21 @@ static void Backup(const wchar_t *path)
 /* ---------- 读 ---------- */
 int OFDocOpen(QDoc *d, const wchar_t *path)
 {
-    if (OFKind(path) != OO_DOCX) return 0;
-    return QDocxLoad(d, path) ? 1 : 0;
+    int k = OFKind(path);
+    if (k == OO_DOCX) return QDocxLoad(d, path) ? 1 : 0;
+    if (k == OO_ODT)  return OdtLoad(d, path);
+    if (k == OO_EPUB) return EpubLoad(d, path);
+    if (k == OO_PRC)  return PrcLoad(d, path);
+    if (k == OO_WRI)  return WriLoad(d, path);
+    return 0;
 }
 
 int OFSheetOpen(QRef *s, const wchar_t *path)
 {
     char u8[1024];
-    if (OFKind(path) != OO_XLSX) return 0;
+    int k = OFKind(path);
+    if (k == OO_ODS) return OdsLoad(s, path);
+    if (k != OO_XLSX) return 0;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
     return OOXlsxImport(s, u8);
 }
@@ -127,7 +143,9 @@ int OFSheetOpen(QRef *s, const wchar_t *path)
 int OFDeckOpen(QSl *d, const wchar_t *path)
 {
     char u8[1024];
-    if (OFKind(path) != OO_PPTX) return 0;
+    int k = OFKind(path);
+    if (k == OO_ODP) return OdpLoad(d, path);
+    if (k != OO_PPTX) return 0;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
     return OOPptxImport(d, u8);
 }
@@ -186,6 +204,17 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
     if (k == OO_HTML) return HtmlSave(d, path);
     if (k == OO_TXT) return TxtSaveEnc(d, path, TXT_UTF8);
     if (k == OO_WPL) return WplSave(d, path);
+    if (k == OO_ODT)
+    {
+        Backup(path);
+        return OdtSave(d, path);
+    }
+    if (k == OO_EPUB)
+    {
+        Backup(path);
+        return EpubSave(d, path);
+    }
+    if (k == OO_ODS || k == OO_ODP || k == OO_PRC || k == OO_WRI) return 0;
     if (k == OO_XLSX || k == OO_CSV || k == OO_JSON) return 0;   /* 文档模型写不了表格，交给调用方拦 */
     if (k == OO_PPTX || k == OO_PDF) return 0;
     return QrofSave((QDoc *)d, path) ? 1 : 0;
@@ -197,8 +226,14 @@ int OFSheetSave(const QRef *s, const wchar_t *path)
     if (k == OO_XLSX) return ExportSheet(s, path);
     if (k == OO_CSV) return QCsvSave(s, path, QCsvSepFor(path), 1);
     if (k == OO_JSON) return JsonSaveSheet(s, path);
+    if (k == OO_ODS)
+    {
+        Backup(path);
+        return OdsSave(s, path);
+    }
     if (k == OO_DOCX || k == OO_PPTX || k == OO_MD || k == OO_RTF || k == OO_PDF ||
-        k == OO_HTML || k == OO_TXT || k == OO_WPL) return 0;
+        k == OO_HTML || k == OO_TXT || k == OO_WPL ||
+        k == OO_ODT || k == OO_ODP || k == OO_EPUB || k == OO_PRC || k == OO_WRI) return 0;
     return QRefSave((QRef *)s, path) ? 1 : 0;
 }
 
@@ -206,7 +241,13 @@ int OFDeckSave(const QSl *d, const wchar_t *path)
 {
     int k = OFKind(path);
     if (k == OO_PPTX) return ExportDeck(d, path);
+    if (k == OO_ODP)
+    {
+        Backup(path);
+        return OdpSave(d, path);
+    }
     if (k == OO_DOCX || k == OO_XLSX || k == OO_RTF || k == OO_PDF ||
-        k == OO_HTML || k == OO_JSON || k == OO_TXT || k == OO_WPL) return 0;
+        k == OO_HTML || k == OO_JSON || k == OO_TXT || k == OO_WPL ||
+        k == OO_ODT || k == OO_ODS || k == OO_EPUB || k == OO_PRC || k == OO_WRI) return 0;
     return QSlSave((QSl *)d, path) ? 1 : 0;
 }
