@@ -34,9 +34,12 @@
 #include "html.h"
 #include "json.h"
 #include "txt.h"
+#include "wpl.h"
+#include "pnm.h"
+#include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "0.9.9"
+#define APP_VER  "0.9.10"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -641,6 +644,7 @@ static void DoOpenPath(const char *path)
     int isPdf = ExtIs(path, ".pdf");
     int isHtml = ExtIs(path, ".html") || ExtIs(path, ".htm");
     int isTxt = ExtIs(path, ".txt");
+    int isWpl = ExtIs(path, ".wpl");
     int ok;
     if (isMd) ok = MdLoad(&nd, wp);
     else if (isDocx) ok = QDocxLoad(&nd, wp);
@@ -648,6 +652,7 @@ static void DoOpenPath(const char *path)
     else if (isPdf) ok = PdfLoad(&nd, wp);
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
+    else if (isWpl) ok = WplLoad(&nd, wp);
     else ok = QrofLoad(&nd, wp);
     if (!ok)
     {
@@ -658,7 +663,8 @@ static void DoOpenPath(const char *path)
                                      : (isPdf ? "PDF 读不出来（可能是加密 PDF 或扫描件）"
                                               : (isHtml ? "HTML 读不出来（文件可能是空的）"
                                                         : (isTxt ? "文本读不出来（文件可能是空的）"
-                                                                 : "打不开这个文件（只认 QROF 3 / QROF 4）"))))));
+                                                                 : (isWpl ? "播放列表读不出来（不是 .wpl）"
+                                                                          : "打不开这个文件（只认 QROF 3 / QROF 4）")))))));
         return;
     }
     if (g_pageTab == 1) SheetMode(0);
@@ -677,7 +683,8 @@ static void DoOpenPath(const char *path)
                                  : (isPdf ? "已导入 PDF（重排成可编辑文字），保存时选格式"
                                           : (isHtml ? "已打开 HTML，Ctrl+S 存回 .html"
                                                     : (isTxt ? "已打开纯文本，Ctrl+S 存回 .txt"
-                                                             : "已打开"))))));
+                                                             : (isWpl ? "已打开播放列表，Ctrl+S 存回 .wpl"
+                                                                      : "已打开")))))));
 }
 
 static void DoSavePath(const char *path0)
@@ -723,6 +730,14 @@ static void DoSavePath(const char *path0)
         if (!OFDocSave(&g_doc, wp)) { Say("DOCX 回写失败，看看文件是不是被占用"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
         Say("已回写 DOCX（原文件已备份为 .bak）");
+        return;
+    }
+    if (ExtIs(path, ".wpl"))
+    {
+        U2W(path, wp, 1024);
+        if (!WplSave(&g_doc, wp)) { Say("播放列表写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存成播放列表（.wpl）");
         return;
     }
     if (!strstr(path, ".qrof") && !strstr(path, ".QROF")) strncat(path, ".qrof", sizeof(path) - strlen(path) - 1);
@@ -4267,9 +4282,34 @@ static void PromptOk(void)
         wchar_t wp[1024];
         U2W(buf, wp, 1024);
         int w = 0, h = 0;
-        if (!QDocImgProbe(wp, &w, &h)) { Say("读不出这张图（PNG 才行）"); break; }
+        unsigned char *pnpng = NULL;
+        int pnlen = 0;
+        int isPnm = ExtIs(buf, ".pnm") || ExtIs(buf, ".pbm") ||
+                    ExtIs(buf, ".pgm") || ExtIs(buf, ".ppm");
+        if (isPnm)
+        {
+            FILE *pf = fopen(buf, "rb");
+            if (!pf) { Say("这个 PNM 打不开"); break; }
+            fseek(pf, 0, SEEK_END); long sz = ftell(pf); fseek(pf, 0, SEEK_SET);
+            unsigned char *raw = NULL;
+            if (sz > 0 && sz < 256L * 1024 * 1024) raw = malloc((size_t)sz);
+            int got = raw ? (int)fread(raw, 1, (size_t)sz, pf) : 0;
+            fclose(pf);
+            unsigned char *rgba = NULL;
+            int W = 0, H = 0;
+            if (!raw || !PnmDecode(raw, got, &rgba, &W, &H)) { free(raw); Say("这个 PNM 解不开"); break; }
+            free(raw);
+            int enc = PngEncodeRGBA(rgba, W, H, &pnpng, &pnlen);
+            free(rgba);
+            if (!enc) { Say("PNM 转 PNG 失败"); break; }
+            w = W; h = H;
+        }
+        else if (!QDocImgProbe(wp, &w, &h)) { Say("读不出这张图（PNG 才行）"); break; }
         UndoPush();
-        if (QDocInsertImage(&g_doc, wp, w, h) < 0) { Say("图片插不进去"); break; }
+        int ins = isPnm ? QDocInsertImageBytes(&g_doc, pnpng, pnlen, w, h)
+                        : QDocInsertImage(&g_doc, wp, w, h);
+        free(pnpng);
+        if (ins < 0) { Say("图片插不进去"); break; }
         Relayout();
         ScrollToCaret();
         break;

@@ -108,7 +108,9 @@ int  QDocCharFmtAt(const QDoc *d, int pos, int *size, int *bold, int *under);
 
 /* ---- 图片 ---- */
 int  QDocImgProbe(const wchar_t *path, int *w, int *h);            /* 读文件头取宽高 */
-int  QDocInsertImage(QDoc *d, const wchar_t *path, int w, int h);  /* 在光标处插入内联图 */
+int  QDocInsertImage(QDoc *d, const wchar_t *path, int w, int h);
+/* 直接喂字节（PNM 先转成 PNG 再走这条） */
+int  QDocInsertImageBytes(QDoc *d, const unsigned char *data, int n, int w, int h);  /* 在光标处插入内联图 */
 
 /* ---- 表格 ---- */
 int  QDocInsertTable(QDoc *d, int rows, int cols);   /* 在光标段落之后插入表格，返回表号，-1 失败 */

@@ -10,7 +10,7 @@ CFLAGS  += -DUNICODE -D_UNICODE -Isrc/platform/linux/shim -Isrc/platform/linux -
 LDFLAGS += $(shell pkg-config --libs $(PKGS)) -lm -lpthread -ljpeg
 
 OUT     := build/linux
-OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o
+OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o
 GUI_OBJ := $(OUT)/main_linux.o
 
 all: green render
@@ -48,6 +48,12 @@ $(OUT)/json.o: src/json.c src/json.h src/qref.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/json.c -o $@
 $(OUT)/txt.o: src/txt.c src/txt.h src/qdoc.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/txt.c -o $@
+$(OUT)/pnm.o: src/pnm.c src/pnm.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/pnm.c -o $@
+$(OUT)/pngenc.o: src/pngenc.c src/pngenc.h src/oozip.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/pngenc.c -o $@
+$(OUT)/wpl.o: src/wpl.c src/wpl.h src/qdoc.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/wpl.c -o $@
 $(OUT)/rtf.o: src/rtf.c src/rtf.h src/qdoc.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/rtf.c -o $@
 $(OUT)/pdf.o: src/pdf.c src/pdf.h src/qdoc.h | $(OUT)

@@ -759,6 +759,20 @@ int QDocInsertImage(QDoc *d, const wchar_t *path, int w, int h)
     return 1;
 }
 
+int QDocInsertImageBytes(QDoc *d, const unsigned char *data, int n, int w, int h)
+{
+    if (!d || !data || n <= 0 || w <= 0 || h <= 0) return 0;
+    QDocDeleteSel(d);
+    int p, o;
+    QDocLocate(d, d->pos, &p, &o);
+    QPara *pa = &d->paras[p];
+    RunSplit(pa, o);
+    int idx = RunIndexAt(pa, o);
+    ParaInsertImage(pa, idx, data, n, w, h, d->curSize);
+    d->pos = d->anchor = QDocOffset(d, p, o + 1);
+    return 1;
+}
+
 /* ---------- 表格模型 ---------- */
 
 int QDocTableOf(const QDoc *d, int par)

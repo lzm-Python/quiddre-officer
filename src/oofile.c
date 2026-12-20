@@ -7,6 +7,7 @@
  *   覆盖写之前先复制一份 .bak。
  */
 #include "oofile.h"
+#include "wpl.h"
 #include "md.h"
 #include "csv.h"
 #include "rtf.h"
@@ -56,9 +57,14 @@ static int EndsI(const wchar_t *s, const wchar_t *suf)
 int OFKind(const wchar_t *path)
 {
     if (!path) return OO_NONE;
-    if (EndsI(path, L".docx")) return OO_DOCX;
-    if (EndsI(path, L".xlsx")) return OO_XLSX;
-    if (EndsI(path, L".pptx")) return OO_PPTX;
+    /* 1.0：OOXML 变体与正体同构（宏、模板属性会丢，正文能读） */
+    if (EndsI(path, L".docx") || EndsI(path, L".docm") ||
+        EndsI(path, L".dotx") || EndsI(path, L".dotm")) return OO_DOCX;
+    if (EndsI(path, L".xlsx") || EndsI(path, L".xlsm") ||
+        EndsI(path, L".xltx") || EndsI(path, L".xltm")) return OO_XLSX;
+    if (EndsI(path, L".pptx") || EndsI(path, L".pptm") ||
+        EndsI(path, L".potx") || EndsI(path, L".potm") ||
+        EndsI(path, L".ppsx") || EndsI(path, L".ppsm")) return OO_PPTX;
     if (EndsI(path, L".md") || EndsI(path, L".markdown")) return OO_MD;
     if (EndsI(path, L".csv") || EndsI(path, L".tsv")) return OO_CSV;
     if (EndsI(path, L".rtf")) return OO_RTF;
@@ -66,6 +72,7 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".html") || EndsI(path, L".htm")) return OO_HTML;
     if (EndsI(path, L".json")) return OO_JSON;
     if (EndsI(path, L".txt")) return OO_TXT;
+    if (EndsI(path, L".wpl")) return OO_WPL;
     return OO_NONE;
 }
 
@@ -178,6 +185,7 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
     if (k == OO_RTF) return RtfSave(d, path);
     if (k == OO_HTML) return HtmlSave(d, path);
     if (k == OO_TXT) return TxtSaveEnc(d, path, TXT_UTF8);
+    if (k == OO_WPL) return WplSave(d, path);
     if (k == OO_XLSX || k == OO_CSV || k == OO_JSON) return 0;   /* 文档模型写不了表格，交给调用方拦 */
     if (k == OO_PPTX || k == OO_PDF) return 0;
     return QrofSave((QDoc *)d, path) ? 1 : 0;
@@ -190,7 +198,7 @@ int OFSheetSave(const QRef *s, const wchar_t *path)
     if (k == OO_CSV) return QCsvSave(s, path, QCsvSepFor(path), 1);
     if (k == OO_JSON) return JsonSaveSheet(s, path);
     if (k == OO_DOCX || k == OO_PPTX || k == OO_MD || k == OO_RTF || k == OO_PDF ||
-        k == OO_HTML || k == OO_TXT) return 0;
+        k == OO_HTML || k == OO_TXT || k == OO_WPL) return 0;
     return QRefSave((QRef *)s, path) ? 1 : 0;
 }
 
