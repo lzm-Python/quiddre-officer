@@ -215,6 +215,12 @@ static void TidyParas(QDoc *d)
         free(lp->runs);
         d->npar--;
     }
+    for (int i2 = 0; i2 < d->npar; i2++)
+    {
+        int s2 = 0;
+        for (int r2 = 0; r2 < d->paras[i2].nrun; r2++) s2 += d->paras[i2].runs[r2].len;
+        d->paras[i2].len = s2;
+    }
     d->pos = d->anchor = 0;
 }
 

@@ -248,7 +248,9 @@ static void EmitLine(QLayout *L, QPage **pg, int *y, const QPara *p, int pi,
 static void BreakPara(QLayout *L, QPage **pg, int *y, const QDoc *doc, int pi)
 {
     const QPara *p = &doc->paras[pi];
-    int len = p->len;
+    int rsum = 0;
+    for (int r = 0; r < p->nrun; r++) rsum += p->runs[r].len;
+    int len = (p->len < rsum) ? p->len : rsum;
 
     wchar_t *ch = NULL;
     int *cw = NULL, *ch2 = NULL, *ca = NULL;

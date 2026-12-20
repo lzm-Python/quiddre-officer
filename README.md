@@ -6,6 +6,17 @@
 
 ## 当前状态
 
+**1.1 — ODF 三件套、EPUB、老写字板的 WRI/PRC 全部接线（Windows / Linux 同一版号）**
+
+0.9.x 起一直挂着的一批冷门格式，这版先落地能做的：ODF、EPUB、老写字板。老二进制（`.doc/.xls/.ppt/.xlsb`）按约定继续不做，等冷门这批稳定后再开。
+
+- ODF 三件套读写：`.odt / .ods / .odp`。新建 `odf.c|h`（约 1600 行），站在既有的 `oozip` 上自己解析 `content.xml`，标签扫描器做引号感知、跳过注释与 `<? ?>` 处理指令。ODT 读 `text:p / text:h`（按 `text:outline-level` 放大字号）、`text:span` 样式映射、`text:s / text:tab / text:line-break`、`table:table` 转 QDoc 表格；写侧吐 `content.xml + styles.xml + meta.xml + META-INF/manifest.xml`，字符样式走 64 项去重表，段落样式 `P1..Pn`，首条目固定写 `mimetype`。ODS 读第一张 sheet，数值优先取 `office:value` 并去尾零，`number-columns-spanned / rows-spanned` 转合并单元格；ODP 读 `draw:page / draw:frame`（`svg:x/y/width/height` 按 96dpi 换算），`draw:text-box` 多段用换行连，`draw:image` 从 zip 里取字节直接进 QSlBox。
+- EPUB 电子书：新建 `epub.c|h`（约 560 行）。走 `container.xml → OPF → manifest + spine` 取章节顺序，取不到就退化扫全部 `.xhtml/.html/.htm`；XHTML 用一个标签状态机识别块级元素，`script/style` 整段丢弃，实体覆盖 `amp/lt/gt/quot/apos/nbsp/mdash/ndash/hellip` 与十进制、十六进制字符引用。写侧出单章节 `chapter1.xhtml + nav.xhtml + content.opf + container.xml`，`mimetype` 同样是首条目。
+- 老写字板：新建 `legacy.c|h`。`.prc` 按 Palm 数据库结构解析（记录数在偏移 76、记录表每条 8 字节），compression=1 原样、compression=2 走 PalmDoc LZ77 解压，HUFF/CDIC 明确返回失败；`.wri` 只做尽力解析，扫 OLE 头里的可见 ANSI 文字，Write 3.x 的字符/属性交替格式也认。
+- 修一个跨平台的排版崩溃：`.odt` 在 Windows 上打开会出现第 1 页全白、内容掉到第 2 页。实测是段落 `len` 比各 run 长度之和多 1，`BreakPara` 信任 `p->len` 就按不存在的第 15 个字符取度量，读到未初始化堆内存，行高算出七百万像素。两处一起改：`layout.c` 的 `BreakPara` 取 `min(p->len, 各 run 之和)` 兜底，`odf.c / epub.c` 的 `TidyParas` 删完段首空白后重算 `p->len`。
+- 体积：Windows exe 1,541,545 B、Setup 2,225,048 B、portable 1,178,183 B；Linux 二进制 484,128 B、tar.gz 863,659 B、deb 691,686 B。
+- 仍然没有的：字符级格式（斜体、颜色、上下标、字体族）、多工作表与公式、数字格式；`.doc/.xls/.ppt/.xlsb` 老二进制；`ofd.c` 版式文件。
+
 **1.0 — 11 个 Office 变体认得回来、PNM 一族能看图能插图、WPL 播放列表能读写（Windows / Linux 同一版号）**
 
 0.9.x 阶段发出去才发现一个硬伤：注册表把 .docm/.dotx/.xlsm/.pptm 这些都指过来了，程序里却只认 .docx/.xlsx/.pptx，双击一律弹「读不出来」。这一版补掉，顺手加了两个冷门格式和一张安装器的老账。
