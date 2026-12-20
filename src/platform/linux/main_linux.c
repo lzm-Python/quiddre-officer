@@ -38,11 +38,16 @@
 #include "json.h"
 #include "txt.h"
 #include "wpl.h"
+#include "cfbw.h"
+#include "xlsw.h"
+#include "xlsbw.h"
+#include "docw.h"
+#include "pptw.h"
 #include "pnm.h"
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.4"
+#define APP_VER  "1.5"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -766,12 +771,61 @@ static void DoOpenPath(const char *path)
                                                                       : "已打开")))))));
 }
 
+/* 存回原格式前把老文件留一份 .bak，写坏了还能捞回来 */
+static void BakUp(const char *path)
+{
+    char bak[1300];
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    FILE *fi = fopen(path, "rb");
+    if (!fi) return;
+    FILE *fo = fopen(bak, "wb");
+    if (!fo) { fclose(fi); return; }
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
+    fclose(fi);
+    fclose(fo);
+}
+
 static void DoSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
-    if (ExtIs(path, ".doc")) SwapExt(path, ".qrof");   /* 1.3：老 .doc 只读，存成 .qrof */
     wchar_t wp[1024];
+    if (ExtIs(path, ".doc"))
+    {
+        BakUp(path);
+        if (!DocWrite(&g_doc, path)) { Say("Word 97 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回 Word 97-2003（.doc）");
+        return;
+    }
+    if (ExtIs(path, ".wri"))
+    {
+        U2W(path, wp, 1024);
+        BakUp(path);
+        if (!WriSave(&g_doc, wp)) { Say("Write 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回 Windows Write（.wri）");
+        return;
+    }
+    if (ExtIs(path, ".prc") || ExtIs(path, ".pdb"))
+    {
+        U2W(path, wp, 1024);
+        BakUp(path);
+        if (!PrcSave(&g_doc, wp)) { Say("PalmDoc 写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回 PalmDoc（.prc / .pdb）");
+        return;
+    }
+    if (ExtIs(path, ".pdf"))
+    {
+        BakUp(path);
+        if (!RenderExportPdf(&g_doc, &g_L, path)) { Say("PDF 导出失败，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已按当前版式重新排出 PDF（原文件已备份为 .bak）");
+        return;
+    }
     if (ExtIs(path, ".md") || ExtIs(path, ".markdown"))
     {
         U2W(path, wp, 1024);
@@ -2672,8 +2726,24 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
-    if (ExtIs(path, ".xls")) SwapExt(path, ".qref");    /* 1.3：老 .xls 只读，存成 .qref */
-    if (ExtIs(path, ".xlsb")) SwapExt(path, ".qref");   /* 1.4：.xlsb 只读，存成 .qref */
+    if (ExtIs(path, ".xls"))
+    {
+        BakUp(path);
+        if (!XlsWrite(&g_sheet, path)) { Say("Excel 97 写不进去，看看路径"); return; }
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_sheet.dirty = 0;
+        Say("已存回 Excel 97-2003（.xls）");
+        return;
+    }
+    if (ExtIs(path, ".xlsb"))
+    {
+        BakUp(path);
+        if (!XlsbWrite(&g_sheet, path)) { Say("二进制工作簿写不进去，看看路径"); return; }
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_sheet.dirty = 0;
+        Say("已存回二进制工作簿（.xlsb）");
+        return;
+    }
     if (ExtIs(path, ".json"))
     {
         wchar_t wp[1024];
@@ -3227,7 +3297,15 @@ static void QslSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
-    if (ExtIs(path, ".ppt")) SwapExt(path, ".qrsl");   /* 1.3：老 .ppt 只读，存成 .qrsl */
+    if (ExtIs(path, ".ppt"))
+    {
+        BakUp(path);
+        if (!PptWrite(&g_deck, path)) { Say("PowerPoint 97 写不进去，看看路径"); return; }
+        snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
+        g_deck.dirty = 0;
+        Say("已存回 PowerPoint 97-2003（.ppt）");
+        return;
+    }
     if (ExtIs(path, ".pptx") || ExtIs(path, ".odp"))
     {
         wchar_t wp[1024];
@@ -4348,6 +4426,17 @@ static void RunButton(int id)
             g_promptLen = (int)strlen(g_promptBuf);
             break;
         }
+        /* 1.5：能回写原格式的，Ctrl+S 直接存回原文件 */
+        if (g_path[0]
+            && (ExtIs(g_path, ".doc") || ExtIs(g_path, ".wri") || ExtIs(g_path, ".prc")
+                || ExtIs(g_path, ".pdb") || ExtIs(g_path, ".pdf") || ExtIs(g_path, ".md")
+                || ExtIs(g_path, ".markdown") || ExtIs(g_path, ".rtf")
+                || ExtIs(g_path, ".html") || ExtIs(g_path, ".htm")
+                || ExtIs(g_path, ".txt") || ExtIs(g_path, ".ofd")))
+        {
+            DoSavePath(g_path);
+            break;
+        }
         g_promptId = B_SAVE;
         g_promptTitle = "保存为 QROF";
         g_promptHint = "输入保存路径，没写扩展名会自动补 .qrof";
@@ -4722,6 +4811,17 @@ static void OnKey(XKeyEvent *ke)
         switch (ks)
         {
         case XK_s: case XK_S:
+            /* 1.5：能回写原格式的直接存回原文件，不再弹另存为 */
+            if (g_path[0]
+                && (ExtIs(g_path, ".doc") || ExtIs(g_path, ".wri") || ExtIs(g_path, ".prc")
+                    || ExtIs(g_path, ".pdb") || ExtIs(g_path, ".pdf") || ExtIs(g_path, ".md")
+                    || ExtIs(g_path, ".markdown") || ExtIs(g_path, ".rtf")
+                    || ExtIs(g_path, ".html") || ExtIs(g_path, ".htm")
+                    || ExtIs(g_path, ".txt") || ExtIs(g_path, ".ofd")))
+            {
+                DoSavePath(g_path);
+                return;
+            }
             g_promptId = B_SAVE;
             g_promptTitle = "保存为 QROF";
             g_promptHint = "输入保存路径，没写扩展名会自动补 .qrof";

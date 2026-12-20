@@ -35,12 +35,18 @@
 #include "pnm.h"
 #include "pngenc.h"
 #include "wpl.h"
+#include "cfbw.h"
+#include "xlsw.h"
+#include "xlsbw.h"
+#include "docw.h"
+#include "pptw.h"
+#include "legacy.h"
 #include "ofd.h"
 #include "oldbin.h"
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"1.4"
+#define APP_VER    L"1.5"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -304,6 +310,8 @@ static void SlideMode(int on);
 static void SlideNew(void);
 static void SlideOpen(void);
 static void SlideSave(void);
+static void BakUpW(const wchar_t *path);
+static BOOL ExportPdfFile(const wchar_t *path);
 static BOOL QslPath(const wchar_t *path);
 static int  SlHit(int mx, int my);
 static int  SlWheel(int delta);
@@ -2688,6 +2696,18 @@ static void SheetSave(void)
     else if (!PickPath(TRUE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx)\0*.xlsx\0", defExt, path))
         return;
 
+    if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlsb"))
+    {
+        BakUpW(path);
+        BOOL sok = EndsWithI(path, L".xls") ? (XlsWrite(&g_sheet, path) ? TRUE : FALSE)
+                                             : (XlsbWrite(&g_sheet, path) ? TRUE : FALSE);
+        if (!sok) { MessageBoxW(g_main, L"写回原格式失败，看看文件是不是被 Excel 占着。", APP_NAME, MB_ICONERROR); return; }
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheet.dirty = 0;
+        SetTitle();
+        InvalidateRect(g_main, NULL, TRUE);
+        return;
+    }
     if (!OFSheetSave(&g_sheet, path))
     {
         MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
@@ -2784,6 +2804,15 @@ static void DoOpenDocx(void)
                     APP_NAME, MB_ICONWARNING);
 }
 
+/* 存回原格式之前先留一份 .bak */
+static void BakUpW(const wchar_t *path)
+{
+    wchar_t bak[MAX_PATH + 8];
+    lstrcpynW(bak, path, MAX_PATH);
+    wcscat_s(bak, MAX_PATH + 8, L".bak");
+    CopyFileW(path, bak, FALSE);
+}
+
 static void DoSave(void)
 {
     if (g_pageTab == 1) { SheetSave(); return; }
@@ -2801,8 +2830,14 @@ static void DoSave(void)
                                 L"纯文本 (*.txt)\0*.txt\0";
         if (!PickPath(TRUE, filter, L"qrof", path)) return;
     }
-    BOOL wok = EndsWithI(path, L".ofd") ? (OfdSave(&g_doc, path) ? TRUE : FALSE)
-                                       : (OFDocSave(&g_doc, path) ? TRUE : FALSE);
+    if (g_file[0]) BakUpW(path);
+    BOOL wok;
+    if (EndsWithI(path, L".doc")) wok = DocWrite(&g_doc, path) ? TRUE : FALSE;
+    else if (EndsWithI(path, L".wri")) wok = WriSave(&g_doc, path) ? TRUE : FALSE;
+    else if (EndsWithI(path, L".prc") || EndsWithI(path, L".pdb")) wok = PrcSave(&g_doc, path) ? TRUE : FALSE;
+    else if (EndsWithI(path, L".pdf")) wok = ExportPdfFile(path) ? TRUE : FALSE;
+    else if (EndsWithI(path, L".ofd")) wok = OfdSave(&g_doc, path) ? TRUE : FALSE;
+    else wok = OFDocSave(&g_doc, path) ? TRUE : FALSE;
     if (!wok)
     {
         MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
@@ -3059,8 +3094,7 @@ static BOOL LoadAny(const wchar_t *path)
         if (g_sheetInited) QRefFree(&g_sheet);
         g_sheet = tmp;
         g_sheetInited = 1;
-        ReplaceExt(path, L".qref", sp);
-        lstrcpynW(g_sheetFile, sp, MAX_PATH);
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
         g_sheetScroll = 0;
         g_sheetScrollX = 0;
         SheetMode(1);
@@ -3077,8 +3111,7 @@ static BOOL LoadAny(const wchar_t *path)
         if (g_sheetInited) QRefFree(&g_sheet);
         g_sheet = tmp;
         g_sheetInited = 1;
-        ReplaceExt(path, L".qref", sp);
-        lstrcpynW(g_sheetFile, sp, MAX_PATH);
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
         g_sheetScroll = 0;
         g_sheetScrollX = 0;
         SheetMode(1);
@@ -3095,8 +3128,7 @@ static BOOL LoadAny(const wchar_t *path)
         if (g_deckInit) QSlFree(&g_deck);
         g_deck = tmp;
         g_deckInit = 1;
-        ReplaceExt(path, L".qrsl", sp);
-        lstrcpynW(g_deckFile, sp, MAX_PATH);
+        lstrcpynW(g_deckFile, path, MAX_PATH);
         g_deck.cur = 0;
         g_deck.cb = 0;
         g_deck.care = 0;
@@ -3210,7 +3242,6 @@ static BOOL LoadAny(const wchar_t *path)
     {
         QDocClear(&g_doc);
         ok = OldBinLoadDoc(&g_doc, path) ? TRUE : FALSE;
-        if (ok) ReplaceExt(path, L".qrof", sp);
     }
     else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
@@ -3218,8 +3249,12 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".ofd")) { QDocClear(&g_doc); ok = OfdLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL) ||
-             ExtIn6(path, L".odt", L".epub", L".prc", L".pdb", L".wri", NULL))
+             ExtIn6(path, L".odt", L".epub", NULL, NULL, NULL, NULL))
     { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
+    /* 1.5：.wri / .prc / .pdb 走 legacy 通道，才能写回原格式 */
+    else if (EndsWithI(path, L".wri")) { QDocClear(&g_doc); ok = WriLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".prc") || EndsWithI(path, L".pdb"))
+    { QDocClear(&g_doc); ok = PrcLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
     {
         QDocClear(&g_doc);
@@ -5065,6 +5100,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_DELETE: DeleteForward(); return 0;
         case VK_TAB:   TableCellJump(shift); return 0;
         case 'A': if (ctrl) { SelectAll(); return 0; } break;
+        case 'S': if (ctrl) { DoSave(); return 0; } break;
         case 'C': if (ctrl) { CopySel(FALSE); return 0; } break;
         case 'X': if (ctrl) { CopySel(TRUE); return 0; } break;
         case 'V': if (ctrl) { Paste(); return 0; } break;

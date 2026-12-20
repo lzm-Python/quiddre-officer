@@ -788,6 +788,19 @@ static void SlideSave(void)
         int L = lstrlenW(path);
         if (L < 5 || !QslPath(path)) wcscat_s(path, MAX_PATH, L".qrsl");
     }
+    if (EndsWithI(path, L".ppt"))
+    {
+        BakUpW(path);
+        if (!PptWrite(&g_deck, path))
+        {
+            MessageBoxW(g_main, L"写回 .ppt 失败，看看文件是不是被 PowerPoint 占着。", L"Quiddre Officer", MB_ICONERROR);
+            return;
+        }
+        wcscpy_s(g_deckFile, MAX_PATH, path);
+        g_deck.dirty = 0;
+        InvalidateRect(g_main, NULL, FALSE);
+        return;
+    }
     if (!QSlSave(&g_deck, path))
     {
         MessageBoxW(g_main, L"保存失败，看看路径。", L"Quiddre Officer", MB_ICONWARNING);

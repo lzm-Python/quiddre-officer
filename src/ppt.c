@@ -12,6 +12,7 @@
 #include <string.h>
 #include "ppt.h"
 
+#define RT_DOCUMENT         1000
 #define RT_SLIDE            1006
 #define RT_TEXTHEADER       3999
 #define RT_TEXTCHARS        4000
@@ -67,6 +68,7 @@ static void TxtAdd(Txt *x, const wchar_t *s, int n)
     {
         wchar_t ch = s[i];
         if (ch == 0x0B) ch = L'\n';
+        if (ch == 0x0D) ch = L'\n';   /* 1.5：段落符要落在模型里，否则整框挤成一行 */
         if (ch == 0x0C) continue;
         if (ch == 0) continue;
         x->t[x->len++] = ch;
@@ -201,7 +203,27 @@ static void FillPage(QSl *d, int page, Txt *out, int nout)
     if (nout <= 0) return;
 
     /* 第一个框当标题，第二框当正文，多的依次追加到第二框 */
-    QSlSetText(d, page, 0, out[0].t ? out[0].t : L"");
+    if (nout == 1 && out[0].t)
+    {
+        int k = 0;
+        while (out[0].t[k] && out[0].t[k] != L'\n') k++;
+        if (out[0].t[k] == L'\n')
+        {
+            /* 1.5：存回后一页只有一条文字槽，首行当标题、其余落正文 */
+            wchar_t *t1 = (wchar_t *)malloc(sizeof(wchar_t) * ((size_t)k + 2));
+            if (t1)
+            {
+                for (int i = 0; i < k; i++) t1[i] = out[0].t[i];
+                t1[k] = 0;
+                QSlSetText(d, page, 0, t1);
+                QSlSetText(d, page, 1, out[0].t + k + 1);
+                free(t1);
+            }
+            else QSlSetText(d, page, 0, out[0].t);
+        }
+        else QSlSetText(d, page, 0, out[0].t);
+    }
+    else QSlSetText(d, page, 0, out[0].t ? out[0].t : L"");
     if (nout > 1)
     {
         int total = 0;
@@ -229,63 +251,85 @@ static void FillPage(QSl *d, int page, Txt *out, int nout)
     b1->pt = 20; b1->bold = 0; b1->align = 0;
 }
 
-int PptLoad(QSl *d, const unsigned char *doc, int len)
+/* 一层记录里捡 Slide；遇到 Document 容器就进去继续找（真实 .ppt 都嵌一层） */
+static void ScanLevel(QSl *d, const unsigned char *b, int len, int *page, int *found, int depth)
 {
-    if (!PptProbe(doc, len)) return 0;
-
-    /* 顶层：按 Slide 容器逐张取 */
     int p = 0;
-    int page = 0;
-    int found = 0;
-
     while (p + 8 <= len)
     {
-        unsigned ver = Rd16(doc + p) & 0xF;
-        unsigned type = Rd16(doc + p + 2);
-        unsigned long rl = Rd32(doc + p + 4);
+        unsigned ver = Rd16(b + p) & 0xF;
+        unsigned type = Rd16(b + p + 2);
+        unsigned long rl = Rd32(b + p + 4);
         if (p + 8 + (long)rl > len) break;
-        const unsigned char *dd = doc + p + 8;
+        const unsigned char *dd = b + p + 8;
 
         if (type == RT_SLIDE && ver == 0xF)
         {
             Txt *out = NULL;
             int nout = 0, cap = 0;
-            if (found > 0)
+            if (*found > 0)
             {
                 int np = QSlAddPage(d, d->np - 1);
-                if (np >= 0) page = np;
+                if (np >= 0) *page = np;
             }
-            WalkSlide(dd, (int)rl, d, page, 0, &out, &nout, &cap);
+            WalkSlide(dd, (int)rl, d, *page, 0, &out, &nout, &cap);
             if (nout == 0) WalkSlideFallback(dd, (int)rl, &out, &nout, &cap, 0);
-            FillPage(d, page, out, nout);
+            FillPage(d, *page, out, nout);
             for (int i = 0; i < nout; i++) free(out[i].t);
             free(out);
-            found++;
-            if (found == 1 && page == 0 && d->p[0].nb < 2) QSlAddBox(d, 0);
+            (*found)++;
+        }
+        else if (ver == 0xF && depth < 4
+                 && (type == RT_DOCUMENT || type == RT_SLIDELISTWITHTEXT))
+        {
+            /* Document 容器：进去找 Slide。列表容器不进去，避免重复计数 */
+            if (type == RT_DOCUMENT) ScanLevel(d, dd, (int)rl, page, found, depth + 1);
         }
         p += 8 + (int)rl;
     }
+}
+
+/* 递归找第一个 SlideListWithText 的文字（兜底用） */
+static int FindOutline(const unsigned char *b, int len, Txt *out, int depth)
+{
+    int p = 0;
+    while (p + 8 <= len)
+    {
+        unsigned ver = Rd16(b + p) & 0xF;
+        unsigned type = Rd16(b + p + 2);
+        unsigned long rl = Rd32(b + p + 4);
+        if (p + 8 + (long)rl > len) break;
+        if (type == RT_SLIDELISTWITHTEXT)
+        {
+            GatherAtoms(b + p + 8, (int)rl, out, 0);
+            if (out->len > 0) return 1;
+        }
+        else if (ver == 0xF && type == RT_DOCUMENT && depth < 4)
+        {
+            if (FindOutline(b + p + 8, (int)rl, out, depth + 1)) return 1;
+        }
+        p += 8 + (int)rl;
+    }
+    return 0;
+}
+
+int PptLoad(QSl *d, const unsigned char *doc, int len)
+{
+    if (!PptProbe(doc, len)) return 0;
+
+    int page = 0;
+    int found = 0;
+
+    ScanLevel(d, doc, len, &page, &found, 0);
+    if (found == 1 && page == 0 && d->p[0].nb < 2) QSlAddBox(d, 0);
 
     /* 老文件可能只留 SlideListWithText 大纲：兜底把大纲文字放第一页 */
     if (found == 0)
     {
-        p = 0;
-        while (p + 8 <= len)
-        {
-            unsigned type = Rd16(doc + p + 2);
-            unsigned long rl = Rd32(doc + p + 4);
-            if (p + 8 + (long)rl > len) break;
-            if (type == RT_SLIDELISTWITHTEXT)
-            {
-                Txt x;
-                memset(&x, 0, sizeof(x));
-                GatherAtoms(doc + p + 8, (int)rl, &x, 0);
-                if (x.len > 0) FillPage(d, 0, &x, 1);
-                free(x.t);
-                break;
-            }
-            p += 8 + (int)rl;
-        }
+        Txt x;
+        memset(&x, 0, sizeof(x));
+        if (FindOutline(doc, len, &x, 0) && x.len > 0) FillPage(d, 0, &x, 1);
+        free(x.t);
     }
 
     d->cur = 0;

@@ -17,6 +17,8 @@ extern "C" {
 
 int PrcLoad(QDoc *d, const wchar_t *path);   /* 1 = 成功 */
 int WriLoad(QDoc *d, const wchar_t *path);   /* 1 = 成功 */
+int PrcSave(const QDoc *d, const wchar_t *path);   /* 1.5：存回 .prc */
+int WriSave(const QDoc *d, const wchar_t *path);   /* 1.5：存回 .wri */
 
 #ifdef __cplusplus
 }

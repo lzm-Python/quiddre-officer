@@ -282,7 +282,7 @@ int WriLoad(QDoc *d, const wchar_t *path)
     }
 
     /* Write 3.x：0x31 0xBE 开头，正文从 0x80 起，字符与属性字节交替 */
-    if (n < 0x100 || b[0] != 0x31 || b[1] != 0xBE) { free(b); return 0; }
+    if (n < 0x82 || b[0] != 0x31 || b[1] != 0xBE) { free(b); return 0; }
 
     unsigned char *acc = (unsigned char *)malloc((size_t)n + 1);
     if (!acc) { free(b); return 0; }
@@ -322,5 +322,204 @@ int WriLoad(QDoc *d, const wchar_t *path)
     free(w);
     while (d->npar > 1 && QDocParaLen(d, d->npar - 1) == 0) d->npar--;
     d->pos = d->anchor = 0;
+    return 1;
+}
+
+/* ================= 1.5：写回原格式 ================= */
+/*
+ * 这两个格式天生只能装纯文字（PalmDoc 只有段落，Write 3.x 只有字符属性位），
+ * 所以"存回"的含义是：正文一字不丢，样式降级成最接近的原始能力。
+ *   段落之间：\n    表格单元格之间：|
+ */
+
+static FILE *OpenOut(const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+    return fopen(p8, "wb");
+}
+
+/* 拍平成 UTF-8 字节流；返回字节数，*out 由调用方 free */
+static int FlatUtf8(const QDoc *d, unsigned char **out)
+{
+    *out = NULL;
+    int cap = 256, n = 0;
+    unsigned char *b = (unsigned char *)malloc((size_t)cap);
+    if (!b) return 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        const QPara *p = &d->paras[i];
+        const QRun *r;
+        int j, k;
+        if (i)
+        {
+            if (n + 1 > cap) { cap *= 2; }
+            unsigned char *t = (unsigned char *)realloc(b, (size_t)cap);
+            if (!t) { free(b); return 0; }
+            b = t;
+            b[n++] = '\n';
+        }
+        for (k = 0; k < p->nrun; k++)
+        {
+            r = &p->runs[k];
+            if (r->kind != 0 || !r->text) continue;
+            for (j = 0; j < r->len; j++)
+            {
+                wchar_t c = r->text[j];
+                char mb[8];
+                int k2;
+                if (c == QIMG_CH) continue;
+                if (c == QCELL_CH) c = L'|';
+                if (c == L'\r' || c == L'\n') c = L' ';
+                k2 = WideCharToMultiByte(CP_UTF8, 0, &c, 1, mb, 8, NULL, NULL);
+                if (k2 <= 0) continue;
+                while (n + k2 + 1 > cap)
+                {
+                    cap *= 2;
+                    unsigned char *t = (unsigned char *)realloc(b, (size_t)cap);
+                    if (!t) { free(b); return 0; }
+                    b = t;
+                }
+                memcpy(b + n, mb, (size_t)k2);
+                n += k2;
+            }
+        }
+    }
+    *out = b;
+    return n;
+}
+
+/* PDB 全是大端 */
+static void BePut32(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8); p[3] = (unsigned char)v;
+}
+static void BePut16(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char)(v >> 8); p[1] = (unsigned char)v;
+}
+
+/* ---- .prc：Palm 数据库头 + 记录表 + PalmDoc 头 + 不压缩正文块 ---- */
+int PrcSave(const QDoc *d, const wchar_t *path)
+{
+    const int RECSIZE = 4096;
+    unsigned char *txt = NULL;
+    int n = FlatUtf8(d, &txt);
+    int nrec, total, r0, r1, cur, i;
+    unsigned char *hdr;
+    FILE *f;
+
+    if (n <= 0 || !txt) { free(txt); return 0; }
+    nrec = (n + RECSIZE - 1) / RECSIZE;
+    if (nrec < 1) nrec = 1;
+    total = nrec + 1;                     /* 记录 0 = PalmDoc 头 */
+    if (total > 32000) { free(txt); return 0; }
+
+    hdr = (unsigned char *)malloc((size_t)(78 + total * 8));
+    if (!hdr) { free(txt); return 0; }
+    memset(hdr, 0, (size_t)(78 + total * 8));
+    memcpy(hdr, "Quiddre Document", 16);
+    BePut16(hdr + 34, 1);                       /* version */
+    hdr[60] = 'T'; hdr[61] = 'E'; hdr[62] = 'X'; hdr[63] = 't';
+    hdr[64] = 'R'; hdr[65] = 'E'; hdr[66] = 'A'; hdr[67] = 'd';
+    BePut16(hdr + 76, (unsigned)total);         /* numRecords */
+
+    r0 = 78 + total * 8 + 2;
+    r1 = r0 + 16;
+    BePut32(hdr + 78, (unsigned)r0);
+    cur = r1;
+    for (i = 0; i < nrec; i++)
+    {
+        unsigned char *e = hdr + 78 + (i + 1) * 8;
+        int rl = (i == nrec - 1) ? (n - i * RECSIZE) : RECSIZE;
+        BePut32(e, (unsigned)cur);
+        e[5] = (unsigned char)((i + 1) & 0xFF);
+        e[6] = (unsigned char)(((i + 1) >> 8) & 0xFF);
+        cur += rl;
+    }
+
+    f = OpenOut(path);
+    if (!f) { free(hdr); free(txt); return 0; }
+    fwrite(hdr, 1, (size_t)(78 + total * 8), f);
+    fputc(0, f); fputc(0, f);
+    {
+        unsigned char pd[16];
+        memset(pd, 0, 16);
+        BePut16(pd, 1);                               /* compression 1 = store */
+        BePut32(pd + 4, (unsigned)n);                 /* textLength */
+        BePut16(pd + 8, (unsigned)nrec);              /* recordCount */
+        BePut16(pd + 10, 4096);                       /* recordSize */
+        fwrite(pd, 1, 16, f);
+    }
+    for (i = 0; i < nrec; i++)
+    {
+        int rl = (i == nrec - 1) ? (n - i * RECSIZE) : RECSIZE;
+        fwrite(txt + i * RECSIZE, 1, (size_t)rl, f);
+    }
+    fclose(f);
+    free(hdr);
+    free(txt);
+    return 1;
+}
+
+/* ---- .wri：Write 3.x 裸文件，0x80 起"字符 + 属性字节"交替 ---- */
+int WriSave(const QDoc *d, const wchar_t *path)
+{
+    unsigned char *txt = NULL;
+    int n = FlatUtf8(d, &txt);
+    unsigned char *body;
+    int bn = 0, cap;
+    FILE *f;
+    int i;
+
+    if (n <= 0 || !txt) { free(txt); return 0; }
+    cap = n * 4 + 64;
+    body = (unsigned char *)malloc((size_t)cap);
+    if (!body) { free(txt); return 0; }
+
+    i = 0;
+    while (i < n)
+    {
+        unsigned char c = txt[i];
+        if (c == '\n') { body[bn++] = 0x0D; body[bn++] = 0; i++; continue; }
+        if (c < 0x80) { body[bn++] = c; body[bn++] = 0; i++; continue; }
+        /* UTF-8 多字节：按 GBK 落盘，两字节字符 + 一个属性字节 */
+        {
+            int k = 1, code = 0;
+            if ((c & 0xE0) == 0xC0) { k = 2; code = c & 0x1F; }
+            else if ((c & 0xF0) == 0xE0) { k = 3; code = c & 0x0F; }
+            else if ((c & 0xF8) == 0xF0) { k = 4; code = c & 0x07; }
+            for (int j = 1; j < k && i + j < n; j++) code = (code << 6) | (txt[i + j] & 0x3F);
+            i += k;
+            {
+                wchar_t w = (wchar_t)code;
+                char gb[8];
+                int g = WideCharToMultiByte(CP_GBK, 0, &w, 1, gb, 8, NULL, NULL);
+                if (g == 2) { body[bn++] = (unsigned char)gb[0]; body[bn++] = (unsigned char)gb[1]; body[bn++] = 0; }
+                else if (g == 1) { body[bn++] = (unsigned char)gb[0]; body[bn++] = 0; }
+                else { body[bn++] = '?'; body[bn++] = 0; }
+            }
+        }
+        if (bn + 8 > cap) break;
+    }
+
+    f = OpenOut(path);
+    if (!f) { free(body); free(txt); return 0; }
+    {
+        unsigned char h[0x80];
+        memset(h, 0, sizeof(h));
+        h[0] = 0x31; h[1] = 0xBE;
+        h[4] = (unsigned char)(0x80 + bn); h[5] = (unsigned char)((0x80 + bn) >> 8);
+        h[6] = (unsigned char)((0x80 + bn) >> 16); h[7] = (unsigned char)((0x80 + bn) >> 24);
+        h[0x10] = 0x01;                        /* 格式版本 3 */
+        h[0x18] = 0xA0; h[0x19] = 0x0F;        /* 版心宽 4000 twips 量级 */
+        h[0x1E] = 0x01;
+        fwrite(h, 1, sizeof(h), f);
+    }
+    fwrite(body, 1, (size_t)bn, f);
+    fclose(f);
+    free(body);
+    free(txt);
     return 1;
 }
