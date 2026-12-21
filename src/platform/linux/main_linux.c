@@ -43,11 +43,12 @@
 #include "xlsbw.h"
 #include "docw.h"
 #include "pptw.h"
+#include "pptp.h"
 #include "pnm.h"
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.5"
+#define APP_VER  "1.6"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -3300,7 +3301,11 @@ static void QslSavePath(const char *path0)
     if (ExtIs(path, ".ppt"))
     {
         BakUp(path);
-        if (!PptWrite(&g_deck, path)) { Say("PowerPoint 97 写不进去，看看路径"); return; }
+        {   /* 先走编辑式回写：原文件的母版、图片、色块、坐标一律不动，只替换文字 */
+            int pr = PptPatchSave(path, &g_deck);
+            if (pr == 0) { Say("已存回 PowerPoint 97-2003（版式原样保留）"); return; }
+            if (!PptWrite(&g_deck, path)) { Say("PowerPoint 97 写不进去，看看路径"); return; }
+        }
         snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
         g_deck.dirty = 0;
         Say("已存回 PowerPoint 97-2003（.ppt）");

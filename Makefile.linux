@@ -10,7 +10,7 @@ CFLAGS  += -DUNICODE -D_UNICODE -Isrc/platform/linux/shim -Isrc/platform/linux -
 LDFLAGS += $(shell pkg-config --libs $(PKGS)) -lm -lpthread -ljpeg
 
 OUT     := build/linux
-OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qcalc.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o $(OUT)/odf.o $(OUT)/ofd.o $(OUT)/epub.o $(OUT)/legacy.o $(OUT)/cfb.o $(OUT)/doc.o $(OUT)/xls.o $(OUT)/ppt.o $(OUT)/oldbin.o $(OUT)/xlsb.o $(OUT)/cfbw.o $(OUT)/xlsw.o $(OUT)/xlsbw.o $(OUT)/docw.o $(OUT)/pptw.o
+OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qcalc.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o $(OUT)/odf.o $(OUT)/ofd.o $(OUT)/epub.o $(OUT)/legacy.o $(OUT)/cfb.o $(OUT)/doc.o $(OUT)/xls.o $(OUT)/ppt.o $(OUT)/oldbin.o $(OUT)/xlsb.o $(OUT)/cfbw.o $(OUT)/xlsw.o $(OUT)/xlsbw.o $(OUT)/docw.o $(OUT)/pptp.o $(OUT)/pptw.o
 GUI_OBJ := $(OUT)/main_linux.o
 
 all: green render
@@ -87,6 +87,9 @@ $(OUT)/xlsbw.o: src/xlsbw.c src/xlsbw.h src/qref.h src/oozip.h | $(OUT)
 
 $(OUT)/docw.o: src/docw.c src/docw.h src/qdoc.h src/cfbw.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/docw.c -o $@
+
+$(OUT)/pptp.o: src/pptp.c src/pptp.h src/qsl.h src/cfb.h src/cfbw.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/pptp.c -o $@
 
 $(OUT)/pptw.o: src/pptw.c src/pptw.h src/qsl.h src/cfbw.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/pptw.c -o $@
