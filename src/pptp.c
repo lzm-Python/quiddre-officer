@@ -58,6 +58,8 @@ const PSlot *PptSlotAt(int i) { return (i >= 0 && i < g_nps) ? &g_ps[i] : NULL; 
 
 static int g_curPage, g_curBox;
 static int g_ancStack[PSL_MAXANC], g_ancN;
+static int g_pageOff[QSL_MAXPAGE];   /* 1.8：每页 Slide 记录头在流里的偏移 */
+static int g_npage;
 
 /* 入栈时同时记进槽的祖先表（s 为空表示这一层不属于某个槽） */
 static void AncPush(PSlot *s, int off)
@@ -195,6 +197,7 @@ static void ColTop(const unsigned char *base, const unsigned char *b, int len, i
         if (type == RT_SLIDE && ver == 0xF)
         {
             g_ancN = 0;
+            if (g_curPage < QSL_MAXPAGE) g_pageOff[g_curPage] = (int)(b + p - base);
             AncPush(NULL, (int)(b + p - base));
             g_curBox = 0;
             ColSlide(base, b + p + 8, (int)rl, 0);
@@ -215,8 +218,10 @@ int PptSlotScan(const unsigned char *doc, int len)
     g_curPage = 0;
     g_curBox = 0;
     g_ancN = 0;
+    g_npage = 0;
     if (!doc || len < 8) return 0;
     ColTop(doc, doc, len, 0);
+    g_npage = g_curPage;
     return g_nps;
 }
 
@@ -318,6 +323,439 @@ static int BoxToPpt(const QSl *d, int pg, int bx, int kind, unsigned char **out)
     return k;
 }
 
+/* ---------------- 1.8：给已有页补新的文本框 ----------------
+ *
+ * 1.7 之前只能改已有框。要在一页里多放一个框，必须往形状组里插一个
+ * 完整的 SpContainer，而 Escher 容器对「spid 唯一 + FDGG.spidMax 覆盖
+ * 全部形状」是硬约束：复用一个旧 spid，LibreOffice 直接拒开文件。
+ * 实测三条同时成立才通过：
+ *   · 新块分配未占用的 spid
+ *   · 该页 FDGG 的 spidMax 抬到新 spid
+ *   · Current User 里 offsetToCurrentEdit 跟着平移（见打包那步）
+ * 块内容按模板整块复制，只改 spid 与 ClientAnchor，TextChars 全填段落符，
+ * 长度保持不变，所以容器 len 只需加「块长 × 个数」。
+ */
+
+typedef struct {
+    int slide, ppdraw, dg, fdgg, spgr, spgrLen, tpl, tplLen;
+} PInfo;
+
+/* 在一页里定位 PPDrawing / DgContainer / FDGG / SpgrContainer / 模板文本框 */
+static int ScanPage(const unsigned char *doc, int n, int pg, PInfo *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->slide = o->ppdraw = o->dg = o->fdgg = o->spgr = o->tpl = -1;
+    if (pg < 0 || pg >= g_npage) return 0;
+    int s = g_pageOff[pg];
+    if (s < 0 || s + 8 > n) return 0;
+    o->slide = s;
+    int sl = (int)Rd32(doc + s + 4);
+
+    int p = s + 8, e = s + 8 + sl;
+    while (p + 8 <= e)
+    {
+        unsigned v = Rd16(doc + p) & 0xF;
+        unsigned t = Rd16(doc + p + 2);
+        long l = (long)Rd32(doc + p + 4);
+        if (p + 8 + l > e) break;
+        if (t == 1036 && v == 0xF) { o->ppdraw = p; break; }
+        p += 8 + (int)l;
+    }
+    if (o->ppdraw < 0) return 0;
+
+    int pl = (int)Rd32(doc + o->ppdraw + 4);
+    p = o->ppdraw + 8; e = p + pl;
+    while (p + 8 <= e)
+    {
+        unsigned v = Rd16(doc + p) & 0xF;
+        unsigned t = Rd16(doc + p + 2);
+        long l = (long)Rd32(doc + p + 4);
+        if (p + 8 + l > e) break;
+        if (t == 0xF002 && v == 0xF) { o->dg = p; break; }
+        p += 8 + (int)l;
+    }
+    if (o->dg < 0) return 0;
+
+    int dl = (int)Rd32(doc + o->dg + 4);
+    p = o->dg + 8; e = p + dl;
+    while (p + 8 <= e)
+    {
+        unsigned t = Rd16(doc + p + 2);
+        long l = (long)Rd32(doc + p + 4);
+        if (p + 8 + l > e) break;
+        if (t == 0xF008 && o->fdgg < 0) o->fdgg = p;
+        if (t == 0xF003 && o->spgr < 0) { o->spgr = p; o->spgrLen = (int)l; }
+        p += 8 + (int)l;
+    }
+    if (o->spgr < 0) return 0;
+
+    /* 形状组里找模板：第一个含 ClientTextbox 的 SpContainer（跳过组长） */
+    p = o->spgr + 8; e = p + o->spgrLen;
+    while (p + 8 <= e)
+    {
+        unsigned t = Rd16(doc + p + 2);
+        long l = (long)Rd32(doc + p + 4);
+        if (p + 8 + l > e) break;
+        if (t == 0xF004)
+        {
+            int q = p + 8, qe = q + (int)l, has = 0;
+            while (q + 8 <= qe)
+            {
+                unsigned t2 = Rd16(doc + q + 2);
+                long l2 = (long)Rd32(doc + q + 4);
+                if (q + 8 + l2 > qe) break;
+                if (t2 == 0xF00D) { has = 1; break; }
+                q += 8 + (int)l2;
+            }
+            if (has) { o->tpl = p; o->tplLen = (int)l; break; }
+        }
+        p += 8 + (int)l;
+    }
+    return (o->tpl >= 0) ? 1 : 0;
+}
+
+/* 按模板造一个新文本框：换 spid、换 ClientAnchor、文字全填段落符 */
+/* LibreOffice 自己写出的自由文本框头部 144 字节：SpContainer 头 + FSP + Opt +
+   ClientAnchor，取自它「插入文本框」后另存的 .ppt。flags=0xa00、Opt 里没有
+   任何母版占位符项 —— 只有这种头部，第三方解析器才不会把新框当占位符、按
+   版式重排。文字槽（ClientTextbox）改为自己拼，见 MakeBox。 */
+static const unsigned char kFreeBoxHdr[144] = {
+    0x0F, 0x00, 0x04, 0xF0, 0x3A, 0x01, 0x00, 0x00, 0xA2, 0x0C, 0x0A, 0xF0, 0x08, 0x00, 0x00, 0x00,
+    0x03, 0x18, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x03, 0x01, 0x0B, 0xF0, 0x60, 0x00, 0x00, 0x00,
+    0x80, 0x00, 0x84, 0x3F, 0x7A, 0x00, 0x81, 0x00, 0x90, 0x5F, 0x01, 0x00, 0x82, 0x00, 0xC8, 0xAF,
+    0x00, 0x00, 0x83, 0x00, 0x90, 0x5F, 0x01, 0x00, 0x84, 0x00, 0xC8, 0xAF, 0x00, 0x00, 0x85, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0xBF, 0x00, 0x04, 0x00, 0x04, 0x00,
+    0xBF, 0x01, 0x00, 0x00, 0x10, 0x00, 0xC0, 0x01, 0x34, 0x65, 0xA4, 0x00, 0xC1, 0x01, 0x00, 0x00,
+    0x01, 0x00, 0xC2, 0x01, 0xCB, 0x9A, 0x5B, 0x00, 0xD6, 0x01, 0x02, 0x00, 0x00, 0x00, 0xD7, 0x01,
+    0x02, 0x00, 0x00, 0x00, 0xFF, 0x01, 0x00, 0x00, 0x09, 0x00, 0x3F, 0x02, 0x00, 0x00, 0x02, 0x00,
+    0x00, 0x00, 0x10, 0xF0, 0x08, 0x00, 0x00, 0x00, 0x08, 0x07, 0xE0, 0x01, 0xA1, 0x14, 0x70, 0x08,
+};
+
+/* 在已有页新增文本框：自由文本框头部 + 自拼的文字槽。
+   文字槽只用 TextHeader + TextChars 两条（1.5 的 PptWrite 已证明这套能被
+   LibreOffice 正常载入），不搬模板的 StyleTextProp —— 那正是标题样式的来源，
+   一搬过来新框就又按标题版式算尺寸和位置。 */
+static unsigned char *MakeBox(const unsigned char *doc, const PInfo *pi,
+                              unsigned spid, const QSlBox *bx, int *outLen)
+{
+    (void)doc; (void)pi;
+    int n = 0;
+    if (bx && bx->t && bx->len > 0) { n = bx->len; if (n > 200) n = 200; }
+
+    int ctbLen = 12 + (n > 0 ? 8 + n * 2 : 0);
+    int bl = 144 + 8 + ctbLen;
+    unsigned char *b = (unsigned char *)malloc((size_t)bl + 8);
+    if (!b) return NULL;
+    memcpy(b, kFreeBoxHdr, 144);
+    *outLen = bl;
+
+    Wr32(b + 4, (unsigned)bl);          /* SpContainer 头的块长 */
+    Wr32(b + 16, spid);                 /* FSP.spid */
+    Wr16(b + 34, 0x0000);               /* Opt 的 p:spT 清零：不继承任何共享模板 */
+
+    /* ClientTextbox（ver=0xF, inst=0） */
+    Wr16(b + 144, 0x000F);
+    Wr16(b + 146, RT_CLIENTTEXTBOX);
+    Wr32(b + 148, (unsigned)ctbLen);
+    /* TextHeader：fTextType = 6（普通文本框） */
+    Wr16(b + 152, 0x0000);
+    Wr16(b + 154, 3999);
+    Wr32(b + 156, 4);
+    Wr32(b + 160, 6);
+    if (n > 0)
+    {
+        Wr16(b + 164, 0x0000);
+        Wr16(b + 166, RT_TEXTCHARS);
+        Wr32(b + 168, (unsigned)(n * 2));
+        for (int j = 0; j < n; j++)
+        {
+            unsigned c = (unsigned)bx->t[j];
+            if (c == '\n' || c == '\r') c = 0x0D;
+            Wr16(b + 172 + j * 2, c);
+        }
+    }
+
+    /* ClientAnchor 固定在骨架偏移 128，payload 从 +136 起 4 个 u16 */
+    if (bx)
+    {
+        long l = (long)bx->x * 6, t = (long)bx->y * 6;
+        long r = (long)(bx->x + bx->w) * 6, bo = (long)(bx->y + bx->h) * 6;
+        if (l < 0) l = 0;
+        if (t < 0) t = 0;
+        if (r < l) r = l;
+        if (bo < t) bo = t;
+        if (l > 65535) l = 65535;
+        if (t > 65535) t = 65535;
+        if (r > 65535) r = 65535;
+        if (bo > 65535) bo = 65535;
+        Wr16(b + 136, (unsigned)l);
+        Wr16(b + 138, (unsigned)t);
+        Wr16(b + 140, (unsigned)r);
+        Wr16(b + 142, (unsigned)bo);
+    }
+    return b;
+}
+/* 文档级 OfficeArtFDGGBlock（0xF006）里的 spidMax：全文档 spid 的发行上限。
+   母版、备注页的 spid 都在这个空间里，新形状必须从这里往上发，否则撞号。 */
+static int FindDggIn(const unsigned char *doc, int base, int off, int len, int *found)
+{
+    int p = 0;
+    while (p + 8 <= len)
+    {
+        unsigned v = Rd16(doc + base + off + p);
+        unsigned t = Rd16(doc + base + off + p + 2);
+        long l = (long)Rd32(doc + base + off + p + 4);
+        if (p + 8 + l > len) break;
+
+        if (t == 1035)                     /* PPDrawingGroup */
+        {
+            int q = off + p + 8, e = q + (int)l, b2 = base;
+            int r = 0;
+            while (r + 8 <= (int)l)
+            {
+                unsigned t2 = Rd16(doc + b2 + q + r + 2);
+                long l2 = (long)Rd32(doc + b2 + q + r + 4);
+                if (r + 8 + l2 > (int)l) break;
+                if (t2 == 0xF000)          /* OfficeArtDggContainer */
+                {
+                    int s2 = q + r + 8, e2 = s2 + (int)l2, z = 0;
+                    while (z + 8 <= (int)l2)
+                    {
+                        unsigned t3 = Rd16(doc + b2 + s2 + z + 2);
+                        long l3 = (long)Rd32(doc + b2 + s2 + z + 4);
+                        if (z + 8 + l3 > (int)l2) break;
+                        if (t3 == 0xF006 && l3 >= 8)
+                        {
+                            *found = s2 + z;
+                            return (int)Rd32(doc + b2 + s2 + z + 8);
+                        }
+                        z += 8 + (int)l3;
+                    }
+                }
+                r += 8 + (int)l2;
+            }
+            (void)e;
+        }
+        if ((v & 0xF) == 0xF)
+        {
+            int r2 = FindDggIn(doc, base, off + p + 8, (int)l, found);
+            if (r2 > 0) return r2;
+        }
+        p += 8 + (int)l;
+    }
+    return 0;
+}
+
+/* 文档级 OfficeArtFDGGBlock（0xF006）里的 spidMax：全文档 spid 的发行上限。
+   母版、备注页的 spid 都在这个空间里，新形状必须从这里往上发，否则撞号。 */
+static int FindDocSpid(const unsigned char *doc, int n, int *off)
+{
+    *off = -1;
+    return FindDggIn(doc, 0, 0, n, off);
+}
+
+typedef struct { int off, len, pg; unsigned char *b; } GIns;
+
+static int g_gInsAt[QSL_MAXPAGE], g_gInsLen[QSL_MAXPAGE], g_gInsN;
+
+/* 旧偏移 → 新偏移：把 grow 插进去的字节算上（Current User 里存的是旧偏移） */
+static long GMapOld(long P)
+{
+    long d = 0;
+    for (int i = 0; i < g_gInsN; i++) if ((long)g_gInsAt[i] <= P) d += g_gInsLen[i];
+    return P + d;
+}
+
+static long GShift(const GIns *a, int ni, long P)
+{
+    long d = 0;
+    for (int i = 0; i < ni; i++) if ((long)a[i].off <= P) d += a[i].len;
+    return d;
+}
+
+/* 返回新流（调用方 free 旧的），失败给 NULL */
+static unsigned char *PptGrowStream(const unsigned char *doc, int n, const QSl *d, int *outN)
+{
+    *outN = 0;
+    if (g_npage <= 0) return NULL;
+
+    GIns ins[QSL_MAXPAGE];
+    int ni = 0;
+    unsigned pageMax[QSL_MAXPAGE], pageHas[QSL_MAXPAGE], pageCnt[QSL_MAXPAGE];
+    memset(pageMax, 0, sizeof(pageMax));
+    memset(pageHas, 0, sizeof(pageHas));
+    memset(pageCnt, 0, sizeof(pageCnt));
+
+    /* 全局 spid 从文档级 spidMax 往上发；各页 FDGG 的 spidMax 只作兜底 */
+    int docSpidOff = -1;
+    unsigned nextSpid = (unsigned)FindDocSpid(doc, n, &docSpidOff);
+    for (int pg = 0; pg < g_npage; pg++)
+    {
+        PInfo pi;
+        if (!ScanPage(doc, n, pg, &pi) || pi.fdgg < 0) continue;
+        unsigned sm = (unsigned)Rd32(doc + pi.fdgg + 8);
+        if (sm > nextSpid) nextSpid = sm;
+    }
+
+    long total = 0;
+    for (int pg = 0; pg < d->np && pg < g_npage; pg++)
+    {
+        int cnt = 0;
+        for (int i = 0; i < g_nps; i++) if (g_ps[i].page == pg) cnt++;
+        int need = d->p[pg].nb - cnt;
+        if (need <= 0) continue;
+
+        PInfo pi;
+        if (!ScanPage(doc, n, pg, &pi)) goto bad;
+        /* 0xF008 payload = spidFirst(csp 在 +8、spidFirst 在 +12)：散落形状的 spid
+               必须接在 spidFirst 之后，写成小号会被第三方解析器直接丢弃。 */
+        unsigned need0 = pi.fdgg >= 0 ? (unsigned)Rd32(doc + pi.fdgg + 8) : 0;
+        int at = pi.spgr + 8 + pi.spgrLen;                  /* 形状组末尾 */
+        int add = need * (pi.tplLen + 8);
+        unsigned char *blk = (unsigned char *)malloc((size_t)add);
+        if (!blk) goto bad;
+
+        int q = 0;
+        for (int k = 0; k < need; k++)
+        {
+            int bl = 0;
+            /* spid 用「本页形状数 + 序号」，与同页既有形状连号；
+               取全局大号反而与 spidFirst 不匹配，第三方解析器直接拒开 */
+            unsigned id = (unsigned)need0 + 1u + (unsigned)k;
+            unsigned char *one = MakeBox(doc, &pi, id, &d->p[pg].b[cnt + k], &bl);
+            if (!one) { free(blk); goto bad; }
+            memcpy(blk + q, one, (size_t)bl + 8);
+            q += bl + 8;
+            free(one);
+            if (id > pageMax[pg]) pageMax[pg] = id;
+            pageHas[pg] = 1;
+        }
+        pageCnt[pg] = (unsigned)need;
+        ins[ni].off = at; ins[ni].len = q; ins[ni].pg = pg; ins[ni].b = blk;
+        ni++;
+        total += q;
+    }
+    if (ni == 0) return NULL;
+
+    for (int i = 1; i < ni; i++)
+        for (int j = i; j > 0 && ins[j - 1].off > ins[j].off; j--)
+        { GIns t = ins[j - 1]; ins[j - 1] = ins[j]; ins[j] = t; }
+
+    long cap = (long)n + total;
+    unsigned char *out = (unsigned char *)malloc((size_t)cap);
+    if (!out) goto bad;
+
+    {
+        long p = 0, q2 = 0;
+        for (int i = 0; i < ni; i++)
+        {
+            if (ins[i].off < p || ins[i].off > n) { free(out); goto bad; }
+            memcpy(out + q2, doc + p, (size_t)(ins[i].off - p));
+            q2 += ins[i].off - p;
+            p = ins[i].off;
+            memcpy(out + q2, ins[i].b, (size_t)ins[i].len);
+            q2 += ins[i].len;
+        }
+        if (p < n) { memcpy(out + q2, doc + p, (size_t)(n - p)); q2 += n - p; }
+
+        /* 祖先容器 len（由内到外：SpgrContainer → DgContainer → PPDrawing → Slide） */
+        for (int i = 0; i < ni; i++)
+        {
+            PInfo pi;
+            if (!ScanPage(doc, n, ins[i].pg, &pi)) continue;
+            long ch[4];
+            /* 新形状插在 SpgrContainer 之后（组外散落形状），所以绝不能加长组本身：
+               组长度一涨，新形状就被包进组里，坐标按组内相对算、又被版式重排。 */
+            ch[0] = pi.spgr; ch[1] = pi.dg; ch[2] = pi.ppdraw; ch[3] = pi.slide;
+            for (int c = 0; c < 4; c++)
+            {
+                if (ch[c] < 0) continue;
+                long no = ch[c] + GShift(ins, ni, ch[c]);
+                if (no < 0 || no + 8 > cap) continue;
+                Wr32(out + no + 4, Rd32(doc + ch[c] + 4) + (unsigned long)ins[i].len);
+            }
+        }
+
+        /* 页级 0xF008 是 FSPGroup（spidFirst + csp），csp 是本容器形状数，
+           新增几个形状就加几，绝不能写成 spid。 */
+        /* 组外散落形状只被认第一个（实测 LO 直接丢弃其余），所以退回组内插入；
+           页级 0xF008 的 csp 是本容器形状数，新增几个就加几。 */
+        for (int pg = 0; pg < g_npage; pg++)
+        {
+            if (!pageHas[pg] || pageCnt[pg] == 0) continue;
+            PInfo pi;
+            if (!ScanPage(doc, n, pg, &pi) || pi.fdgg < 0) continue;
+            long no = pi.fdgg + GShift(ins, ni, pi.fdgg);
+            if (no >= 0 && no + 8 <= cap)
+                Wr32(out + no + 8, Rd32(doc + pi.fdgg + 8) + (unsigned long)pageCnt[pg]);
+        }
+
+        /* 文档级 spidMax 抬到本次发到的最大值 */
+        if (docSpidOff >= 0)
+        {
+            long no = (long)docSpidOff + GShift(ins, ni, docSpidOff);
+            if (no >= 0 && no + 8 <= cap) Wr32(out + no + 8, nextSpid);
+        }
+
+        /* PersistDirectoryAtom / UserEditAtom 的绝对偏移 */
+        int pdOld = -1, ueOld = -1, p3 = 0;
+        while (p3 + 8 <= n)
+        {
+            unsigned t3 = Rd16(doc + p3 + 2);
+            long l3 = (long)Rd32(doc + p3 + 4);
+            if (p3 + 8 + l3 > n) break;
+            if (t3 == RT_PERSISTDIR) pdOld = p3;
+            if (t3 == RT_USEREDIT) ueOld = p3;
+            p3 += 8 + (int)l3;
+        }
+        if (pdOld >= 0)
+        {
+            long pdn = (long)pdOld + GShift(ins, ni, pdOld);
+            if (pdn >= 0 && pdn + 8 <= cap)
+            {
+                unsigned long l3 = Rd32(out + pdn + 4);
+                if (l3 >= 4)
+                {
+                    int c3 = (int)(Rd32(out + pdn + 8) >> 20);
+                    for (int k = 0; k < c3; k++)
+                    {
+                        long op = pdn + 12 + k * 4;
+                        if (op + 4 > cap) break;
+                        long ov = (long)Rd32(out + op);
+                        Wr32(out + op, (unsigned long)(ov + GShift(ins, ni, ov)));
+                    }
+                }
+            }
+        }
+        if (ueOld >= 0)
+        {
+            long uen = (long)ueOld + GShift(ins, ni, ueOld);
+            if (uen >= 0 && uen + 8 + 16 <= cap)
+            {
+                long op = uen + 8 + 12;
+                long ov = (long)Rd32(out + op);
+                Wr32(out + op, (unsigned long)(ov + GShift(ins, ni, ov)));
+            }
+        }
+        *outN = (int)q2;
+    }
+
+    g_gInsN = 0;
+    for (int j = 0; j < ni; j++)
+    {
+        g_gInsAt[g_gInsN] = ins[j].off;
+        g_gInsLen[g_gInsN] = ins[j].len;
+        g_gInsN++;
+    }
+
+    for (int j = 0; j < ni; j++) free(ins[j].b);
+    return out;
+
+bad:
+    for (int j = 0; j < ni; j++) free(ins[j].b);
+    return NULL;
+}
+
 int PptPatchSave(PPTP_PATH path, const QSl *d)
 {
     Cfb *c = CfbOpen(path);
@@ -327,7 +765,33 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
     unsigned char *doc = CfbStreamByName(c, L"PowerPoint Document", &n);
     if (!doc || n < 32) { if (doc) free(doc); CfbClose(c); return 0; }
 
+    g_gInsN = 0;
     PptSlotScan(doc, n);
+
+    /* 1.8：模型里多出来的框，先往页里补出空文本框，再走原来的替换流程 */
+    {
+        int need = 0;
+        if (d->np > g_npage) need = 2;             /* 加页暂不支持，交给全量重建 */
+        else
+            for (int pg = 0; pg < d->np; pg++)
+            {
+                int cnt = 0;
+                for (int i = 0; i < g_nps; i++) if (g_ps[i].page == pg) cnt++;
+                if (d->p[pg].nb > cnt) need = 1;
+            }
+        if (need == 2) { free(doc); CfbClose(c); return 0; }
+        if (need == 1)
+        {
+            int n2 = 0;
+            unsigned char *doc2 = PptGrowStream(doc, n, d, &n2);
+            if (!doc2 || n2 <= 0) { if (doc2) free(doc2); free(doc); CfbClose(c); return 0; }
+            free(doc);
+            doc = doc2;
+            n = n2;
+            PptSlotScan(doc, n);
+        }
+    }
+
     int ns = g_nps;
     if (ns <= 0) { free(doc); CfbClose(c); return 0; }
 
@@ -661,7 +1125,10 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
                    LibreOffice / PowerPoint 一律报 source file could not be loaded */
                 long ov = (long)Rd32(sd + 16);
                 if (ov > 0 && ov <= (long)n)
-                    Wr32(sd + 16, (unsigned long)(ov + ShiftOf(ov)));
+                {
+                    long nv = GMapOld(ov);
+                    Wr32(sd + 16, (unsigned long)(nv + ShiftOf(nv)));
+                }
                 CfbWAdd(w, nm, sd, sl);
             }
             else
