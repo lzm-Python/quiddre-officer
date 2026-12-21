@@ -30,6 +30,7 @@
 #define RT_USEREDIT      4085
 #define RT_PERSISTDIR    6002
 #define RT_CLIENTTEXTBOX 0xF00D
+#define RT_CLIENTANCHOR  0xF010
 
 #define PSL_CAP 512   /* 每个文字槽预留的字符容量 */
 
@@ -114,12 +115,38 @@ static void ColBox(const unsigned char *base, const unsigned char *hdr, int hlen
     memset(&s, 0, sizeof(s));
     s.styOff = -1;
     s.ruOff = -1;
+    s.acOff = -1;
     s.page = g_curPage;
     s.box = g_curBox;
     s.nanc = 0;
     for (int i = 0; i < g_ancN && i < PSL_MAXANC; i++) s.anc[s.nanc++] = g_ancStack[i];
 
     ColAtoms(base, hdr + 8, hlen - 8, 0, &s);
+
+    /* 1.7：ClientAnchor 挂在 SpContainer 下（ClientTextbox 的兄弟），
+       不在 ClientTextbox 里面，所以用祖先链倒数第二层（SpContainer）扫一遍 */
+    if (s.nanc >= 2)
+    {
+        int sp = s.anc[s.nanc - 2];
+        if (sp >= 0)
+        {
+            int spLen = (int)Rd32(base + sp + 4);
+            int q = 0;
+            while (q + 8 <= spLen)
+            {
+                int t2 = (int)Rd16(base + sp + 8 + q + 2);
+                long l2 = (long)Rd32(base + sp + 8 + q + 4);
+                if (q + 8 + l2 > spLen) break;
+                if (t2 == RT_CLIENTANCHOR && l2 >= 8)
+                {
+                    s.acOff = sp + 8 + q;
+                    const unsigned char *ap = base + s.acOff + 8;
+                    for (int k = 0; k < 4; k++) s.ac[k] = (unsigned short)Rd16(ap + k * 2);
+                    break;
+                }                q += 8 + (int)l2;
+            }
+        }
+    }
 
     if (s.kind != 0 && s.chars > 0)
     {
@@ -377,12 +404,11 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
         }
     }
 
-    if (grow)
-    {   /* 变长编辑交给调用方走全量重建，保证不写出损坏文件 */
-        for (int i = 0; i < ns; i++) free(newBuf[i]);
-        free(newBuf); free(newLen); free(oldLen); free(doc); CfbClose(c);
-        return -2;
-    }
+    /* 1.7：变长编辑不再降级。
+       早先判定「变长必被拒开」是误判——真因是 CurrentUserAtom 里
+       offsetToCurrentEdit 这条绝对偏移没跟着平移（见第 7 步）。
+       修好之后单框变长、多框同时变长都由 LibreOffice 正常载入。 */
+    (void)grow;
 
     long outCap = (long)n + totalDelta;
     if (outCap <= 0 || outCap > 64L * 1024 * 1024) { goto fail; }
@@ -489,6 +515,41 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
         }
 
         skip_anc:
+        /* 4.5) ClientAnchor：位置大小按模型写回（定长 8 字节，越界不可能）
+               v = px * 6（1/576 英寸）；换算后与原值相同就一个字节都不碰，
+               保证「只改文字」时不产生任何位置差异。 */
+        for (int i = 0; i < ns; i++)
+        {
+            const PSlot *s = &g_ps[i];
+            if (s->acOff < 0) continue;
+            if (s->page >= d->np) continue;
+            if (s->box >= d->p[s->page].nb) continue;
+            const QSlBox *bx = &d->p[s->page].b[s->box];
+            if (bx->kind != 0) continue;                 /* 图片框位置另说，先不动 */
+            long an = (long)s->acOff + ShiftOf(s->acOff);
+            if (an < 0 || an + 16 > outCap) continue;
+            long v0 = (long)bx->x * 6;
+            long v1 = (long)bx->y * 6;
+            long v2 = (long)(bx->x + bx->w) * 6;
+            long v3 = (long)(bx->y + bx->h) * 6;
+            if (v0 < 0) v0 = 0;
+            if (v1 < 0) v1 = 0;
+            if (v2 < v0) v2 = v0;
+            if (v3 < v1) v3 = v1;
+            if (v0 > 65535) v0 = 65535;
+            if (v1 > 65535) v1 = 65535;
+            if (v2 > 65535) v2 = 65535;
+            if (v3 > 65535) v3 = 65535;
+            /* 原值比较：四个都相同 → 跳过 */
+            if ((unsigned short)v0 == s->ac[0] && (unsigned short)v1 == s->ac[1] &&
+                (unsigned short)v2 == s->ac[2] && (unsigned short)v3 == s->ac[3]) continue;
+            unsigned char *ap = out + an + 8;
+            Wr16(ap, (unsigned)v0);
+            Wr16(ap + 2, (unsigned)v1);
+            Wr16(ap + 4, (unsigned)v2);
+            Wr16(ap + 6, (unsigned)v3);
+        }
+
         /* 5) StyleTextPropAtom 的 cch（只动第一个 DWORD，且值对得上才动） */
         if (skipC) goto skip_cch;
         for (int i = 0; i < ns; i++)
@@ -576,9 +637,9 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
         }
 
         skip_pd:
-        free(cum);
 
-        /* 7) 打包：把原来所有流原样搬过去，只换 PowerPoint Document */
+        /* 7) 打包：把原来所有流原样搬过去，只换 PowerPoint Document；
+              Current User 里的 offsetToCurrentEdit 同步平移 */
         CfbW *w = CfbWNew();
         if (!w) { free(out); goto fail; }
         int cnt = CfbCount(c);
@@ -593,6 +654,16 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
             {
                 CfbWAdd(w, nm, out, (int)(q > 0 ? q : 0));
             }
+            else if (wcscmp(nm, L"Current User") == 0 && sl >= 20)
+            {
+                /* CurrentUserAtom：payload+8（流内偏移 16）= offsetToCurrentEdit，
+                   存的是文档流的绝对偏移，流一变长就必须一起平移，否则
+                   LibreOffice / PowerPoint 一律报 source file could not be loaded */
+                long ov = (long)Rd32(sd + 16);
+                if (ov > 0 && ov <= (long)n)
+                    Wr32(sd + 16, (unsigned long)(ov + ShiftOf(ov)));
+                CfbWAdd(w, nm, sd, sl);
+            }
             else
             {
                 CfbWAdd(w, nm, sd, sl);
@@ -606,6 +677,7 @@ int PptPatchSave(PPTP_PATH path, const QSl *d)
         int ok = CfbWSave(w, path);
         CfbWFree(w);
         free(out);
+        free(cum);
         if (!ok) goto fail;
     }
 

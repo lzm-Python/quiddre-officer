@@ -31,6 +31,8 @@ typedef struct {
     int extra[PSL_MAXEXTRA];
     int styOff;           /* 同框 StyleTextPropAtom 记录头偏移，-1 无 */
     int ruOff;            /* 同框 TextRulerAtom 记录头偏移，-1 无 */
+    int acOff;            /* 同框 ClientAnchor 记录头偏移，-1 无；1.7 起用来写回位置大小 */
+    unsigned short ac[4]; /* 原 ClientAnchor 的 left/top/right/bottom（1/576 英寸） */
     int anc[PSL_MAXANC];  /* 祖先容器记录头的偏移，patch 时改 len */
     int nanc;
 } PSlot;
