@@ -2582,11 +2582,22 @@ static BOOL PickPath(BOOL save, const wchar_t *filter, const wchar_t *defExt, wc
     }
 }
 
+static BOOL EndsEx(const wchar_t *s, const wchar_t *suf)
+{
+    int ls = lstrlenW(s), lf = lstrlenW(suf);
+    if (lf > ls) return FALSE;
+    return lstrcmpiW(s + ls - lf, suf) == 0;
+}
+
 static BOOL EndsWithI(const wchar_t *s, const wchar_t *suffix)
 {
-    int ls = lstrlenW(s), lf = lstrlenW(suffix);
-    if (lf > ls) return FALSE;
-    return lstrcmpiW(s + ls - lf, suffix) == 0;
+    /* WPS Office 从 2005 年起，.wps / .et / .dps 与 doc / xls / ppt 是同一套
+       二进制（模板 .wpt / .ett / .dpt 同理），扩展名当别名处理即可。 */
+    if (EndsEx(s, suffix)) return TRUE;
+    if (!lstrcmpiW(suffix, L".doc")) return EndsEx(s, L".wps") || EndsEx(s, L".wpt");
+    if (!lstrcmpiW(suffix, L".xls")) return EndsEx(s, L".et")  || EndsEx(s, L".ett");
+    if (!lstrcmpiW(suffix, L".ppt")) return EndsEx(s, L".dps") || EndsEx(s, L".dpt");
+    return FALSE;
 }
 
 static void SetTitle(void)

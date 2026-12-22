@@ -181,24 +181,26 @@ static int ExportSheet(const QRef *s, const wchar_t *path)
     return r;
 }
 
-/* 文字、字号、位置都没动，只是每页末尾多了框 —— 这种情形可以只改 slideN.xml，
-   母版、版式、主题、图片全部原样搬回，版式一点不动。 */
-static int DeckPurelyAppended(const QSl *d, const QSl *old)
+/* 1.9：能不能只改 slideN.xml、别的条目原样搬回。
+   判据从"一个字节都没动"放宽成"结构没变"：允许原框改文字、挪位置、改大小，
+   也允许每页末尾多出新框；只有删框、加图片框、改字号/加粗/对齐这类要动
+   run 属性的改动才退回整包重建。 */
+static int DecksIncremental(const QSl *d, const QSl *old)
 {
     if (!old || old->np != d->np || d->np <= 0) return 0;
     for (int pg = 0; pg < d->np; pg++)
     {
         int on = old->p[pg].nb;
-        if (d->p[pg].nb < on) return 0;
+        if (d->p[pg].nb < on) return 0;              /* 删了框，增量不好表达 */
         for (int i = 0; i < on; i++)
         {
             const QSlBox *a = &old->p[pg].b[i], *b = &d->p[pg].b[i];
-            if (a->x != b->x || a->y != b->y || a->w != b->w || a->h != b->h) return 0;
-            if (a->pt != b->pt || a->kind != b->kind) return 0;
-            if (a->len != b->len) return 0;
-            for (int k = 0; k < a->len; k++)
-                if (a->t[k] != b->t[k]) return 0;
+            if (a->kind != b->kind) return 0;
+            if (!a->raw || a->rawLen <= 0) return 0; /* 来源不是 OOXML，定位不了 */
+            if (a->pt != b->pt || a->bold != b->bold || a->align != b->align) return 0;
         }
+        for (int i = on; i < d->p[pg].nb; i++)
+            if (d->p[pg].b[i].kind != 0) return 0;   /* 新增的只能是文字框 */
     }
     return 1;
 }
@@ -210,17 +212,18 @@ static int ExportDeck(const QSl *d, const wchar_t *path)
     int ok, r;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
 
-    /* 先看原文件：只在末尾加框就走增量插入，保住原版式 */
+    /* 先看原文件：结构没变就走增量回写，保住原版式 */
     QSl old;
     QSlInit(&old);
     int hasOld = OOPptxImport(&old, u8);
-    int inc = hasOld && DeckPurelyAppended(d, &old);
-    QSlFree(&old);
-    if (inc)
+    if (hasOld && DecksIncremental(d, &old))
     {
         Backup(path);
-        return OOPptxAddBoxes(u8, d);
+        int r = OOPptxPatch(u8, d, &old);
+        QSlFree(&old);
+        if (r) return 1;
     }
+    else QSlFree(&old);
 
     memset(&base, 0, sizeof(base));
     ok = OOZipRead(&base, u8);

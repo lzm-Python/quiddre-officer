@@ -20,6 +20,7 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base);
 int OOXlsxExport(const QRef *s, const char *path, const OOZip *base);
 int OOPptxExport(const QSl *d, const char *path, const OOZip *base);
 int OOPptxAddBoxes(const char *path, const QSl *d);   /* 增量插入新增文本框，版式不动 */
+int OOPptxPatch(const char *path, const QSl *d, const QSl *old); /* 1.9 增量回写：原框改字/挪位 + 追加新框 */
 
 /* ---- 读 ---- */
 int OOXlsxImport(QRef *s, const char *path);

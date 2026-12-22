@@ -2583,18 +2583,41 @@ static void SheetMode(int on)
     Say(on ? "Qref 表格" : "回到文档");
 }
 
+/* WPS Office 从 2005 年起，.wps / .et / .dps 与 doc / xls / ppt 是同一套二进制
+   （模板 .wpt / .ett / .dpt 同理），只是扩展名不同。这里做成别名，
+   打开、保存、标题栏、另存为的既有判断全部自动认这三种。 */
+static const char *ExtAliasWps(const char *e)
+{
+    if (!strcmp(e, ".wps") || !strcmp(e, ".wpt")) return ".doc";
+    if (!strcmp(e, ".et")  || !strcmp(e, ".ett")) return ".xls";
+    if (!strcmp(e, ".dps") || !strcmp(e, ".dpt")) return ".ppt";
+    return e;
+}
+
 static int ExtIs(const char *path, const char *ext)
 {
-    int L = (int)strlen(path), E = (int)strlen(ext), i;
-    if (L < E) return 0;
-    for (i = 0; i < E; i++)
+    int L = (int)strlen(path), i = L - 1;
+    while (i > 0 && path[i] != '.') i--;
+    if (i <= 0 || path[i] != '.') return 0;
+    char suf[16];
+    int k = 0;
+    for (; i < L && k < 15; i++)
     {
-        char a = path[L - E + i], b = ext[i];
-        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
-        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
-        if (a != b) return 0;
+        char c = path[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        suf[k++] = c;
     }
-    return 1;
+    suf[k] = 0;
+    char want[16];
+    k = 0;
+    for (int j = 0; ext[j] && k < 15; j++)
+    {
+        char c = ext[j];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        want[k++] = c;
+    }
+    want[k] = 0;
+    return strcmp(ExtAliasWps(suf), ExtAliasWps(want)) == 0;
 }
 
 /* 把扩展名换掉：老二进制只读导入后，保存落到自家格式，原文件一个字节都不动 */

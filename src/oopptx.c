@@ -867,3 +867,343 @@ int OOPptxAddBoxes(const char *path, const QSl *d)
     OOZipFree(&z);
     return ok;
 }
+
+/* ------------------------------------------------------------------ */
+/* 1.9 增量回写：原框改字 / 挪位 / 改大小，末尾再追加新框。
+   仍然只替换 ppt/slides/slideN.xml，其余条目原样搬回，版式一点不动。
+   原框靠 old 里存的原文（raw）在 slide 里定位，改哪段就只动哪段。 */
+
+static const char *MemFind(const char *h, int hn, const char *n, int nn)
+{
+    if (nn <= 0 || hn < nn) return NULL;
+    for (int i = 0; i + nn <= hn; i++)
+        if (h[i] == n[0] && memcmp(h + i, n, (size_t)nn) == 0) return h + i;
+    return NULL;
+}
+
+static void BufRepl(char *b, int *n, int cap, int beg, int end, const char *rep)
+{
+    int rl = (int)strlen(rep), old = end - beg;
+    if (old < 0 || *n - old + rl >= cap) return;
+    memmove(b + beg + rl, b + end, (size_t)(*n - end + 1));
+    memcpy(b + beg, rep, (size_t)rl);
+    *n += rl - old;
+}
+
+/* 在形如 <tag ... name="值" ...> 的标签里取值区间 */
+static int AttrInTag(const char *b, int n, const char *tag, const char *name, int *vs, int *ve)
+{
+    int tl = (int)strlen(tag);
+    const char *p = MemFind(b, n, tag, tl);
+    if (!p) return 0;
+    const char *te = memchr(p, '>', (size_t)(b + n - p));
+    if (!te) return 0;
+    char k[32];
+    snprintf(k, sizeof(k), "%s=\"", name);
+    const char *r = MemFind(p, (int)(te - p), k, (int)strlen(k));
+    if (!r) return 0;
+    int s = (int)(r - b) + (int)strlen(k);
+    const char *e2 = memchr(b + s, '"', (size_t)(n - s));
+    if (!e2) return 0;
+    *vs = s;
+    *ve = (int)(e2 - b);
+    return 1;
+}
+
+static void NumSetTag(char *b, int *n, int cap, const char *tag, const char *name, long val)
+{
+    int vs, ve;
+    if (!AttrInTag(b, *n, tag, name, &vs, &ve)) return;
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), "%ld", val);
+    BufRepl(b, n, cap, vs, ve, tmp);
+}
+
+/* 截出一个自闭合或成对标签的原文，例：<a:pPr .../> 或 <a:rPr ...>…</a:rPr> */
+static void TagCopy(const char *s, const char *e, const char *tag, char *out, int cap)
+{
+    out[0] = 0;
+    int tl = (int)strlen(tag);
+    const char *p = MemFind(s, (int)(e - s), tag, tl);
+    if (!p) return;
+    const char *g = memchr(p, '>', (size_t)(e - p));
+    if (!g) return;
+    int n;
+    if (g[-1] == '/') n = (int)(g + 1 - p);
+    else
+    {
+        char close[64];
+        snprintf(close, sizeof(close), "</%s>", tag + 1);
+        const char *c = MemFind(g, (int)(e - g), close, (int)strlen(close));
+        n = c ? (int)(c + strlen(close) - p) : (int)(g + 1 - p);
+    }
+    if (n >= cap) n = cap - 1;
+    memcpy(out, p, (size_t)n);
+    out[n] = 0;
+}
+
+/* 宽字符转 UTF-8（不转义），用来跟原文里的文字比 */
+static void WToU8(const wchar_t *t, int n, char *o, int cap)
+{
+    int q = 0;
+    for (int i = 0; i < n && q < cap - 5; i++)
+    {
+        unsigned int c = (unsigned int)t[i];
+        if (c < 0x80) o[q++] = (char)c;
+        else if (c < 0x800)
+        {
+            o[q++] = (char)(0xC0 | (c >> 6));
+            o[q++] = (char)(0x80 | (c & 0x3F));
+        }
+        else
+        {
+            o[q++] = (char)(0xE0 | (c >> 12));
+            o[q++] = (char)(0x80 | ((c >> 6) & 0x3F));
+            o[q++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    o[q] = 0;
+}
+
+/* 从一段 sp 原文里拼出纯文字，跨段落补 \n —— 跟导入时的规则一致 */
+static void SpTextOf(const char *sp, int n, char *out, int cap)
+{
+    int ti = 0;
+    out[0] = 0;
+    const char *tp = sp, *lastP = sp;
+    const char *spe = sp + n;
+    while ((tp = MemFind(tp, (int)(spe - tp), "<a:t>", 5)) != NULL && tp < spe)
+    {
+        const char *te = MemFind(tp + 5, (int)(spe - (tp + 5)), "</a:t>", 6);
+        if (!te) break;
+        const char *pend = MemFind(lastP, (int)(tp - lastP), "</a:p>", 6);
+        if (pend && ti > 0 && ti < cap - 2) { out[ti++] = '\n'; out[ti] = 0; }
+        char tmp[1024];
+        TextBetween(tp + 5, te, tmp, sizeof(tmp));
+        int tl = (int)strlen(tmp);
+        if (ti + tl < cap - 1) { memcpy(out + ti, tmp, (size_t)tl); ti += tl; out[ti] = 0; }
+        tp = te + 6;
+        lastP = tp;
+    }
+}
+
+/* 把这一段文字的段落区整体换成新文字（保留原第一段的 pPr / rPr） */
+static void SpSetText(char *b, int *n, int cap, const wchar_t *t, int tl)
+{
+    const char *pbeg = MemFind(b, *n, "<a:p>", 5);
+    if (!pbeg) pbeg = MemFind(b, *n, "<a:p ", 5);
+    if (!pbeg) return;
+
+    const char *pend = NULL, *s = b;
+    while ((s = MemFind(s, (int)(b + *n - s), "</a:p>", 6)) != NULL) { pend = s + 6; s += 6; }
+    if (!pend || pend <= pbeg) return;
+
+    char ppr[600], rpr[600];
+    TagCopy(pbeg, pend, "<a:pPr", ppr, sizeof(ppr));
+    TagCopy(pbeg, pend, "<a:rPr", rpr, sizeof(rpr));
+    /* 原 run 没写 rPr 时绝不能补一个：占位符的字号/字体是从版式继承的，
+       补上 sz 就等于把继承掐断，标题会当场缩成小字。 */
+
+
+    char *blk = (char *)malloc((size_t)cap);
+    if (!blk) return;
+    int q = 0;
+    int i = 0, start = 0;
+    for (;;)
+    {
+        while (i < tl && t[i] != '\n') i++;
+        /* 每段预留：标签 ~200 字节 + 文字最坏 6 倍（中文 3 字节 + 转义翻倍） */
+        if (q + 256 + (i - start) * 6 >= cap) { free(blk); return; }
+        q += snprintf(blk + q, (size_t)(cap - q), "<a:p>%s<a:r>%s<a:t>", ppr, rpr);
+        if (i > start) XEsc(t + start, i - start, blk, &q);
+        q += snprintf(blk + q, (size_t)(cap - q), "</a:t></a:r></a:p>");
+        if (i >= tl) break;
+        i++;
+        start = i;
+    }
+    BufRepl(b, n, cap, (int)(pbeg - b), (int)(pend - b), blk);
+    free(blk);
+}
+
+/* 把一段 sp 原文按新框状态改写：位置、大小、文字。
+   占位符在 slide 里常常没有 xfrm（位置从版式继承），要挪它就得补一个显式
+   <a:xfrm><a:off/> 盖住版式的位置 —— PowerPoint 自己拖动占位符也是这么写的。
+   只补 off 不补 ext，大小仍然跟版式走。 */
+static void SpPatchBody(char *b, int *n, int cap, const QSlBox *box, const QSlBox *old)
+{
+    int moved = (!old) || old->x != box->x || old->y != box->y;
+    int sized = (!old) || old->w != box->w || old->h != box->h;
+    int hasXfrm = MemFind(b, *n, "<a:xfrm", 7) != NULL;
+
+    if (moved)
+    {
+        if (hasXfrm)
+        {
+            NumSetTag(b, n, cap, "<a:off", "x", (long)box->x * 9525);
+            NumSetTag(b, n, cap, "<a:off", "y", (long)box->y * 9525);
+        }
+        else
+        {
+            char ins[256];
+            snprintf(ins, sizeof(ins), "<a:xfrm><a:off x=\"%ld\" y=\"%ld\"/></a:xfrm>",
+                     (long)box->x * 9525, (long)box->y * 9525);
+            const char *emptyp = MemFind(b, *n, "<p:spPr/>", 9);
+            if (emptyp)
+            {
+                /* 自闭合 <p:spPr/> 直接扩成带 xfrm 的成对标签 */
+                int at = (int)(emptyp - b);
+                char blk[320];
+                snprintf(blk, sizeof(blk), "<p:spPr>%s</p:spPr>", ins);
+                BufRepl(b, n, cap, at, at + 9, blk);
+            }
+            else
+            {
+                const char *spp = MemFind(b, *n, "<p:spPr>", 8);
+                if (spp)
+                {
+                    int at = (int)(spp - b) + 8;
+                    BufRepl(b, n, cap, at, at, ins);
+                }
+                else
+                {
+                    const char *nv = MemFind(b, *n, "</p:nvSpPr>", 10);
+                    if (nv)
+                    {
+                        int at = (int)(nv - b) + 10;
+                        char blk[320];
+                        snprintf(blk, sizeof(blk), "<p:spPr>%s</p:spPr>", ins);
+                        BufRepl(b, n, cap, at, at, blk);
+                    }
+                }
+            }
+        }
+    }
+    if (sized && hasXfrm && box->w > 0 && box->h > 0)
+    {
+        NumSetTag(b, n, cap, "<a:ext", "cx", (long)box->w * 9525);
+        NumSetTag(b, n, cap, "<a:ext", "cy", (long)box->h * 9525);
+    }
+
+    /* 文字：只有真变了才重写，没变就一个字都不动，run 的分色分字号全留着 */
+    char cur[4096];
+    SpTextOf(b, *n, cur, sizeof(cur));
+    char want[4096];
+    WToU8(box->t ? box->t : L"", box->len, want, (int)sizeof(want));
+    if (strcmp(cur, want) != 0) SpSetText(b, n, cap, box->t ? box->t : L"", box->len);
+}
+
+int OOPptxPatch(const char *path, const QSl *d, const QSl *old)
+{
+    OOZip z;
+    if (!OOZipRead(&z, path)) return 0;
+
+    int pn = 0, rn = 0;
+    const char *pres = OOZipText(&z, "ppt/presentation.xml", &pn);
+    const char *presRels = OOZipText(&z, "ppt/_rels/presentation.xml.rels", &rn);
+    const char *lst = pres ? strstr(pres, "<p:sldIdLst>") : NULL;
+    const char *lstEnd = lst ? strstr(lst, "</p:sldIdLst>") : NULL;
+    if (!lst || !lstEnd) { OOZipFree(&z); return 0; }
+
+    char names[QSL_MAXPAGE][512];
+    int nm = 0;
+    {
+        const char *p = lst;
+        while (nm < QSL_MAXPAGE && (p = strstr(p, "<p:sldId ")) != NULL && p < lstEnd)
+        {
+            char rid[64], tgt[256];
+            rid[0] = tgt[0] = 0;
+            AttrS(p, "r:id=", rid, sizeof(rid));
+            RelTarget(presRels, rid, tgt, sizeof(tgt));
+            if (tgt[0])
+            {
+                if (tgt[0] == '/') snprintf(names[nm], 512, "%s", tgt + 1);
+                else snprintf(names[nm], 512, "ppt/%s", tgt);
+                nm++;
+            }
+            p += 9;
+        }
+    }
+
+    for (int pg = 0; pg < d->np && pg < QSL_MAXPAGE && pg < nm; pg++)
+    {
+        int nb = d->p[pg].nb;
+        int on = (old && pg < old->np) ? old->p[pg].nb : 0;
+        if (nb < on) continue;
+
+        const char *x0 = OOZipText(&z, names[pg], &pn);
+        if (!x0 || pn <= 0) continue;
+        char *src = (char *)malloc((size_t)pn + 1);
+        if (!src) continue;
+        memcpy(src, x0, (size_t)pn);
+        src[pn] = 0;
+
+        const char *te = strstr(src, "</p:spTree>");
+        if (!te) { free(src); continue; }
+        int off = (int)(te - src);
+
+        int cap = pn * 2 + 4096 + (nb - on + 1) * 4096;
+        char *out = (char *)malloc((size_t)cap);
+        if (!out) { free(src); continue; }
+
+        int q = 0, pos = 0;
+        /* 原框：逐个定位、就地改写 */
+        for (int i = 0; i < on && i < nb; i++)
+        {
+            const QSlBox *o = &old->p[pg].b[i];
+            const QSlBox *b = &d->p[pg].b[i];
+            if (!o->raw || o->rawLen <= 0) continue;
+            const char *sp = MemFind(src + pos, pn - pos, (const char *)o->raw, o->rawLen);
+            if (!sp) continue;
+            int sbeg = (int)(sp - src), send = sbeg + o->rawLen;
+            if (q + (sbeg - pos) < cap) { memcpy(out + q, src + pos, (size_t)(sbeg - pos)); q += sbeg - pos; }
+            int sl = o->rawLen;
+            /* 容器要给足：文字可能比原文长得多，最坏每字 6 字节（中文 + XML 转义） */
+            int sbcap = sl + b->len * 8 + 8192;
+            char *sb = (char *)malloc((size_t)sbcap);
+            if (!sb) { pos = send; continue; }
+            memcpy(sb, o->raw, (size_t)sl);
+            SpPatchBody(sb, &sl, sbcap, b, o);
+            memcpy(out + q, sb, (size_t)sl);
+            q += sl;
+            free(sb);
+            pos = send;
+        }
+        if (q + (off - pos) < cap) { memcpy(out + q, src + pos, (size_t)(off - pos)); q += off - pos; }
+
+        /* 新增框：追加到 spTree 末尾（沿用 1.8 的写法） */
+        for (int i = on; i < nb; i++)
+        {
+            const QSlBox *b = &d->p[pg].b[i];
+            if (b->kind != 0) continue;
+            static const char *algn[3] = { "l", "ctr", "r" };
+            int a = (b->align >= 0 && b->align <= 2) ? b->align : 0;
+            long x = (long)b->x * 9525, y = (long)b->y * 9525;
+            long cx = (long)b->w * 9525, cy = (long)b->h * 9525;
+            if (cx < 9525) cx = 9525;
+            if (cy < 9525) cy = 9525;
+            q += snprintf(out + q, (size_t)(cap - q),
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"QuiddreBox%d\"/>"
+                "<p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
+                "<p:spPr><a:xfrm><a:off x=\"%ld\" y=\"%ld\"/><a:ext cx=\"%ld\" cy=\"%ld\"/></a:xfrm>"
+                "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/>"
+                "<a:ln><a:noFill/></a:ln></p:spPr>"
+                "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"45720\""
+                " rIns=\"91440\" bIns=\"45720\" anchor=\"t\"/><a:lstStyle/>"
+                "<a:p><a:pPr algn=\"%s\"/><a:r><a:rPr lang=\"zh-CN\" sz=\"%d\" b=\"%d\" dirty=\"0\"/>"
+                "<a:t>",
+                900 + i, 900 + i, x, y, cx, cy, algn[a], b->pt > 0 ? b->pt * 100 : 1800, b->bold ? 1 : 0);
+            if (b->t && b->len > 0) XEsc(b->t, b->len, out, &q);
+            q += snprintf(out + q, (size_t)(cap - q),
+                "</a:t></a:r><a:endParaRPr lang=\"zh-CN\" dirty=\"0\"/></a:p></p:txBody></p:sp>");
+        }
+
+        if (q + (pn - off) < cap) { memcpy(out + q, src + off, (size_t)(pn - off)); q += pn - off; }
+        OOZipSet(&z, names[pg], out, q);
+        free(out);
+        free(src);
+    }
+
+    int ok = OOZipWrite(&z, path);
+    OOZipFree(&z);
+    return ok;
+}
