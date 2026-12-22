@@ -157,6 +157,9 @@ static void ClearDeck(QSl *d)
     d->care = 0;
 }
 
+/* 每页导入时的原有框数：增量插入只补超出这个数的框，避免重复 */
+static int g_pptx_orig[QSL_MAXPAGE];
+
 int OOPptxImport(QSl *d, const char *path)
 {
     OOZip z;
@@ -169,6 +172,7 @@ int OOPptxImport(QSl *d, const char *path)
     const char *presRels = OOZipText(&z, "ppt/_rels/presentation.xml.rels", &rn);
 
     ClearDeck(d);
+    for (int i = 0; i < QSL_MAXPAGE; i++) g_pptx_orig[i] = 0;
 
     /* 页序：presentation.xml 里 sldIdLst 的 r:id 顺序 */
     const char *lst = strstr(pres, "<p:sldIdLst>");
@@ -370,6 +374,7 @@ int OOPptxImport(QSl *d, const char *path)
                         gsp = gse + 9;
                     }
 
+                    if (page < QSL_MAXPAGE) g_pptx_orig[page] = d->p[page].nb;
                     page++;
                 }
             }
@@ -737,5 +742,128 @@ int OOPptxExport(const QSl *d, const char *path, const OOZip *base)
     int ok = OOZipWrite(&z, path);
     for (int i = baseN; i < z.n; i++) { free(z.e[i].name); free(z.e[i].data); }
     free(z.e);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* 往已有 .pptx 的页里增量插入文本框：只替换 ppt/slides/slideN.xml，
+   其余条目（母版、版式、主题、图片）原样搬回，所以原文件的版式一点不动。
+   坐标用 EMU（1 像素 = 9525 EMU），位置是精确的。 */
+
+static void XEsc(const wchar_t *t, int n, char *o, int *q)
+{
+    for (int i = 0; i < n; i++)
+    {
+        wchar_t c = t[i];
+        if (c == '&') { o[(*q)++] = '&'; o[(*q)++] = 'a'; o[(*q)++] = 'm'; o[(*q)++] = 'p'; o[(*q)++] = ';'; }
+        else if (c == '<') { o[(*q)++] = '&'; o[(*q)++] = 'l'; o[(*q)++] = 't'; o[(*q)++] = ';'; }
+        else if (c == '>') { o[(*q)++] = '&'; o[(*q)++] = 'g'; o[(*q)++] = 't'; o[(*q)++] = ';'; }
+        else if (c == '"') { o[(*q)++] = '&'; o[(*q)++] = 'q'; o[(*q)++] = 'u'; o[(*q)++] = 'o'; o[(*q)++] = 't'; o[(*q)++] = ';'; }
+        else if (c < 128)
+        {
+            if (c == '\n' || c == '\r') { o[(*q)++] = ' '; }
+            else o[(*q)++] = (char)c;
+        }
+        else if (c < 0x800)
+        {
+            o[(*q)++] = (char)(0xC0 | (c >> 6));
+            o[(*q)++] = (char)(0x80 | (c & 0x3F));
+        }
+        else
+        {
+            o[(*q)++] = (char)(0xE0 | (c >> 12));
+            o[(*q)++] = (char)(0x80 | ((c >> 6) & 0x3F));
+            o[(*q)++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    o[(*q)] = 0;
+}
+
+int OOPptxAddBoxes(const char *path, const QSl *d)
+{
+    OOZip z;
+    if (!OOZipRead(&z, path)) return 0;
+
+    int pn = 0, rn = 0;
+    const char *pres = OOZipText(&z, "ppt/presentation.xml", &pn);
+    const char *presRels = OOZipText(&z, "ppt/_rels/presentation.xml.rels", &rn);
+    const char *lst = pres ? strstr(pres, "<p:sldIdLst>") : NULL;
+    const char *lstEnd = lst ? strstr(lst, "</p:sldIdLst>") : NULL;
+    if (!lst || !lstEnd) { OOZipFree(&z); return 0; }
+
+    /* 页序跟 presentation.xml 的 sldIdLst 走，别按文件名猜 */
+    char names[QSL_MAXPAGE][512];
+    int nm = 0;
+    {
+        const char *p = lst;
+        while (nm < QSL_MAXPAGE && (p = strstr(p, "<p:sldId ")) != NULL && p < lstEnd)
+        {
+            char rid[64], tgt[256];
+            rid[0] = tgt[0] = 0;
+            AttrS(p, "r:id=", rid, sizeof(rid));
+            RelTarget(presRels, rid, tgt, sizeof(tgt));
+            if (tgt[0])
+            {
+                if (tgt[0] == '/') snprintf(names[nm], 512, "%s", tgt + 1);
+                else snprintf(names[nm], 512, "ppt/%s", tgt);
+                nm++;
+            }
+            p += 9;
+        }
+    }
+
+    for (int pg = 0; pg < d->np && pg < QSL_MAXPAGE && pg < nm; pg++)
+    {
+        int nb = d->p[pg].nb;
+        int from = g_pptx_orig[pg];
+        if (nb <= from) continue;
+
+        const char *name = names[pg];
+        int slen = 0;
+        const char *xml = OOZipText(&z, name, &slen);
+        if (!xml || slen <= 0) continue;
+        const char *tail = "</p:spTree>";
+        const char *e = strstr(xml, tail);
+        if (!e) continue;
+        int off = (int)(e - xml);
+
+        int cap = slen + 2048 + (nb - from) * 3000;
+        char *out = (char *)malloc((size_t)cap);
+        if (!out) continue;
+        memcpy(out, xml, (size_t)off);
+        int q = off;
+        for (int i = from; i < nb; i++)
+        {
+            const QSlBox *b = &d->p[pg].b[i];
+            if (b->kind != 0) continue;
+            static const char *algn[3] = { "l", "ctr", "r" };
+            int a = (b->align >= 0 && b->align <= 2) ? b->align : 0;
+            long x = (long)b->x * 9525, y = (long)b->y * 9525;
+            long cx = (long)b->w * 9525, cy = (long)b->h * 9525;
+            if (cx < 9525) cx = 9525;
+            if (cy < 9525) cy = 9525;
+            q += snprintf(out + q, (size_t)(cap - q),
+                "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"QuiddreBox%d\"/>"
+                "<p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
+                "<p:spPr><a:xfrm><a:off x=\"%ld\" y=\"%ld\"/><a:ext cx=\"%ld\" cy=\"%ld\"/></a:xfrm>"
+                "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/>"
+                "<a:ln><a:noFill/></a:ln></p:spPr>"
+                "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"45720\""
+                " rIns=\"91440\" bIns=\"45720\" anchor=\"t\"/><a:lstStyle/>"
+                "<a:p><a:pPr algn=\"%s\"/><a:r><a:rPr lang=\"zh-CN\" sz=\"%d\" b=\"%d\" dirty=\"0\"/>"
+                "<a:t>",
+                900 + i, 900 + i, x, y, cx, cy, algn[a], b->pt > 0 ? b->pt * 100 : 1800, b->bold ? 1 : 0);
+            if (b->t && b->len > 0) XEsc(b->t, b->len, out, &q);
+            q += snprintf(out + q, (size_t)(cap - q),
+                "</a:t></a:r><a:endParaRPr lang=\"zh-CN\" dirty=\"0\"/></a:p></p:txBody></p:sp>");
+        }
+        memcpy(out + q, xml + off, (size_t)(slen - off));
+        q += slen - off;
+        OOZipSet(&z, name, out, q);
+        free(out);
+    }
+
+    int ok = OOZipWrite(&z, path);
+    OOZipFree(&z);
     return ok;
 }

@@ -181,12 +181,47 @@ static int ExportSheet(const QRef *s, const wchar_t *path)
     return r;
 }
 
+/* 文字、字号、位置都没动，只是每页末尾多了框 —— 这种情形可以只改 slideN.xml，
+   母版、版式、主题、图片全部原样搬回，版式一点不动。 */
+static int DeckPurelyAppended(const QSl *d, const QSl *old)
+{
+    if (!old || old->np != d->np || d->np <= 0) return 0;
+    for (int pg = 0; pg < d->np; pg++)
+    {
+        int on = old->p[pg].nb;
+        if (d->p[pg].nb < on) return 0;
+        for (int i = 0; i < on; i++)
+        {
+            const QSlBox *a = &old->p[pg].b[i], *b = &d->p[pg].b[i];
+            if (a->x != b->x || a->y != b->y || a->w != b->w || a->h != b->h) return 0;
+            if (a->pt != b->pt || a->kind != b->kind) return 0;
+            if (a->len != b->len) return 0;
+            for (int k = 0; k < a->len; k++)
+                if (a->t[k] != b->t[k]) return 0;
+        }
+    }
+    return 1;
+}
+
 static int ExportDeck(const QSl *d, const wchar_t *path)
 {
     char u8[1024];
     OOZip base;
     int ok, r;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
+
+    /* 先看原文件：只在末尾加框就走增量插入，保住原版式 */
+    QSl old;
+    QSlInit(&old);
+    int hasOld = OOPptxImport(&old, u8);
+    int inc = hasOld && DeckPurelyAppended(d, &old);
+    QSlFree(&old);
+    if (inc)
+    {
+        Backup(path);
+        return OOPptxAddBoxes(u8, d);
+    }
+
     memset(&base, 0, sizeof(base));
     ok = OOZipRead(&base, u8);
     Backup(path);

@@ -395,6 +395,12 @@ static int OOZipParse(OOZip *z, const unsigned char *zip, int zn)
                 }
                 if (out)
                 {
+                    /* 解压结果换成「多一个 \0」的新块：上层大量用 strstr 找标记，
+                       没有终止符会读越界。用新分配而不是 realloc，指针关系更干净。 */
+                    {
+                        unsigned char *g = (unsigned char *)malloc((size_t)outLen + 1);
+                        if (g) { memcpy(g, out, (size_t)outLen); g[outLen] = 0; free(out); out = g; }
+                    }
                     if (z->n + 1 > z->cap)
                     {
                         int nc = z->cap ? z->cap * 2 : 8;
@@ -448,7 +454,16 @@ int OOZipReadMem(OOZip *z, const unsigned char *buf, int len)
 void OOZipFree(OOZip *z)
 {
     if (z->own)
-        for (int i = 0; i < z->n; i++) EntFree(&z->e[i]);
+        for (int i = 0; i < z->n; i++)
+        {
+            /* 两个条目万一指向同一块内存，只能释放一次 */
+            for (int j = 0; j < i; j++)
+            {
+                if (z->e[i].data && z->e[j].data == z->e[i].data) z->e[i].data = NULL;
+                if (z->e[i].raw && z->e[j].raw == z->e[i].raw) z->e[i].raw = NULL;
+            }
+            EntFree(&z->e[i]);
+        }
     else
         for (int i = 0; i < z->n; i++) { /* 借用：只清指针，不释放 */ }
     free(z->e);
@@ -508,6 +523,7 @@ int OOZipSet(OOZip *z, const char *name, const void *data, int len)
     {
         if (z->own) free(z->e[i].data);
         if (z->own) free(z->e[i].raw);   /* 借用的容器里 raw 归 base，只作废不释放 */
+        z->e[i].raw = NULL;              /* 必须置空：否则收尾时会对同一块再 free 一次 */
         z->e[i].rawlen = 0;              /* 内容要重写，旧压缩块不再复用 */
         z->e[i].method = 0;
         z->e[i].data = NULL;
