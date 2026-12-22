@@ -19,6 +19,8 @@
 
 /* ---------------- 小工具 ---------------- */
 
+static const char *MemFind(const char *h, int hn, const char *n, int nn);
+
 static int IsBoundary(char c)
 {
     return c == ' ' || c == 9 || c == 10 || c == 13 || c == '>' || c == '<' || c == 0;
@@ -302,6 +304,47 @@ int OOPptxImport(QSl *d, const char *path)
                                 wchar_t wbuf[2048];
                                 U8ToW(text, wbuf, 1024);
                                 QSlSetText(d, page, bi, wbuf);
+
+                                /* 形状认回来：不是文本框、也不是占位符的 sp，按 prstGeom 定形状并取色 */
+                                int spl = (int)(spe + 7 - sp);
+                                if (!MemFind(sp, spl, "txBox=\"1\"", 9) &&
+                                    !MemFind(sp, spl, "<p:ph", 5))
+                                {
+                                    const char *g = MemFind(sp, spl, "<a:prstGeom", 11);
+                                    if (g)
+                                    {
+                                        char pr[32];
+                                        pr[0] = 0;
+                                        AttrS(g, "prst=", pr, sizeof(pr));
+                                        int tk = 0;
+                                        if (strcmp(pr, "rect") == 0) tk = 2;
+                                        else if (strcmp(pr, "roundRect") == 0) tk = 3;
+                                        else if (strcmp(pr, "ellipse") == 0) tk = 4;
+                                        else if (strcmp(pr, "rightArrow") == 0) tk = 5;
+                                        else if (strcmp(pr, "line") == 0) tk = 6;
+                                        if (tk)
+                                        {
+                                            b->kind = tk;
+                                            char v[16];
+                                            const char *sf = MemFind(sp, spl, "<a:solidFill>", 13);
+                                            const char *c = sf ? MemFind(sf, spl - (int)(sf - sp), "<a:srgbClr", 10) : NULL;
+                                            if (c)
+                                            {
+                                                v[0] = 0;
+                                                AttrS(c, "val=", v, sizeof(v));
+                                                if (v[0]) b->fill = (unsigned int)strtoul(v, NULL, 16) & 0xFFFFFF;
+                                            }
+                                            const char *l2 = MemFind(sp, spl, "<a:ln", 5);
+                                            c = l2 ? MemFind(l2, spl - (int)(l2 - sp), "<a:srgbClr", 10) : NULL;
+                                            if (c)
+                                            {
+                                                v[0] = 0;
+                                                AttrS(c, "val=", v, sizeof(v));
+                                                if (v[0]) b->ln = (unsigned int)strtoul(v, NULL, 16) & 0xFFFFFF;
+                                            }
+                                        }
+                                    }
+                                }
                                 /* 原 sp 留着：文字没改就整段贴回，字体/字号/颜色/项目符号都不丢 */
                                 if (spe > sp)
                                     QSlSetBoxRaw(d, page, bi, sp, (int)(spe + 7 - sp));
@@ -531,6 +574,30 @@ static void BuildSlide(const QSl *d, int page, SX *x, int *mediaCount, SX *slide
         }
 
         int pt100 = (b->pt > 0 ? b->pt : 18) * 100;
+        if (b->kind >= 2 && b->kind <= 6)
+        {
+            /* 基本形状：写 prstGeom，颜色用框上存的那个色 */
+            const char *prst = "rect";
+            if (b->kind == 3) prst = "roundRect";
+            else if (b->kind == 4) prst = "ellipse";
+            else if (b->kind == 5) prst = "rightArrow";
+            else if (b->kind == 6) prst = "line";
+            char fc[8], lc[8];
+            snprintf(fc, sizeof(fc), "%06X", (unsigned)(b->fill ? (b->fill & 0xFFFFFF) : 0x4A90D9));
+            snprintf(lc, sizeof(lc), "%06X", (unsigned)(b->ln ? (b->ln & 0xFFFFFF) : 0x1F5C99));
+            SXf(x, "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"形状 %d\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>"
+                   "<p:spPr><a:xfrm><a:off x=\"%d\" y=\"%d\"/><a:ext cx=\"%d\" cy=\"%d\"/></a:xfrm>"
+                   "<a:prstGeom prst=\"%s\"><a:avLst/></a:prstGeom>"
+                   "<a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill>"
+                   "<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill></a:ln>"
+                   "</p:spPr>"
+                   "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"45720\" tIns=\"27432\" rIns=\"45720\" bIns=\"27432\""
+                   " anchor=\"ctr\"><a:normAutofit/></a:bodyPr><a:lstStyle/>",
+                id++, i + 1,
+                PX2EMU(b->x), PX2EMU(b->y), PX2EMU(b->w), PX2EMU(b->h),
+                prst, fc, lc);
+        }
+        else
         SXf(x, "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"文本框 %d\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
                "<p:spPr><a:xfrm><a:off x=\"%d\" y=\"%d\"/><a:ext cx=\"%d\" cy=\"%d\"/></a:xfrm>"
                "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>"
@@ -1029,8 +1096,88 @@ static void SpSetText(char *b, int *n, int cap, const wchar_t *t, int tl)
    占位符在 slide 里常常没有 xfrm（位置从版式继承），要挪它就得补一个显式
    <a:xfrm><a:off/> 盖住版式的位置 —— PowerPoint 自己拖动占位符也是这么写的。
    只补 off 不补 ext，大小仍然跟版式走。 */
+/* 把 tag 之后第一个 attr=\"...\" 的值换掉（attr 要带等号） */
+static void SetAttrVal(char *b, int *n, int cap, const char *tagp, const char *attr, const char *v)
+{
+    int rest = *n - (int)(tagp - b);
+    const char *a = MemFind(tagp, rest, attr, (int)strlen(attr));
+    if (!a) return;
+    const char *q1 = a + strlen(attr);
+    if (*q1 != '"') return;
+    q1++;
+    const char *q2 = strchr(q1, '"');
+    if (!q2) return;
+    int s0 = (int)(q1 - b), e0 = (int)(q2 - b);
+    BufRepl(b, n, cap, s0, e0, v);
+}
+
+/* 就地改 sp 的填充色（which=0）或描边色（which=1），只动色值，形状和文字都不碰 */
+static void SpSetColor(char *b, int *n, int cap, int which, unsigned int val)
+{
+    char hex[8], blk[128];
+    snprintf(hex, sizeof(hex), "%06X", val & 0xFFFFFF);
+
+    if (which == 0)
+    {
+        const char *sf = MemFind(b, *n, "<a:solidFill>", 13);
+        if (sf)
+        {
+            const char *c = MemFind(sf, *n - (int)(sf - b), "<a:srgbClr", 10);
+            if (c) { SetAttrVal(b, n, cap, c, "val=", hex); return; }
+        }
+        const char *nf = MemFind(b, *n, "<a:noFill/>", 11);
+        if (nf)
+        {
+            snprintf(blk, sizeof(blk), "<a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill>", hex);
+            int at = (int)(nf - b);
+            BufRepl(b, n, cap, at, at + 11, blk);
+            return;
+        }
+        const char *e = MemFind(b, *n, "</a:spPr>", 9);
+        if (e)
+        {
+            snprintf(blk, sizeof(blk), "<a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill>", hex);
+            int at = (int)(e - b);
+            BufRepl(b, n, cap, at, at, blk);
+        }
+        return;
+    }
+
+    const char *ln = MemFind(b, *n, "<a:ln", 5);
+    if (ln)
+    {
+        int rest = *n - (int)(ln - b);
+        const char *c = MemFind(ln, rest, "<a:srgbClr", 10);
+        if (c) { SetAttrVal(b, n, cap, c, "val=", hex); return; }
+        const char *nf = MemFind(ln, rest, "<a:noFill/>", 11);
+        if (nf)
+        {
+            snprintf(blk, sizeof(blk), "<a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill>", hex);
+            int at = (int)(nf - b);
+            BufRepl(b, n, cap, at, at + 11, blk);
+            return;
+        }
+        return;
+    }
+    const char *e = MemFind(b, *n, "</a:spPr>", 9);
+    if (e)
+    {
+        snprintf(blk, sizeof(blk), "<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill></a:ln>", hex);
+        int at = (int)(e - b);
+        BufRepl(b, n, cap, at, at, blk);
+    }
+}
+
 static void SpPatchBody(char *b, int *n, int cap, const QSlBox *box, const QSlBox *old)
 {
+    /* 形状改色：只替换 raw 里的色值，形状本身一个标签都不动 */
+    if (box->kind >= 2 && box->kind <= 6)
+    {
+        unsigned int of = old ? old->fill : 0, ol = old ? old->ln : 0;
+        if (box->fill && box->fill != of) SpSetColor(b, n, cap, 0, box->fill);
+        if (box->ln && box->ln != ol) SpSetColor(b, n, cap, 1, box->ln);
+    }
+
     int moved = (!old) || old->x != box->x || old->y != box->y;
     int sized = (!old) || old->w != box->w || old->h != box->h;
     int hasXfrm = MemFind(b, *n, "<a:xfrm", 7) != NULL;
@@ -1092,7 +1239,7 @@ static void SpPatchBody(char *b, int *n, int cap, const QSlBox *box, const QSlBo
     if (strcmp(cur, want) != 0) SpSetText(b, n, cap, box->t ? box->t : L"", box->len);
 }
 
-int OOPptxPatch(const char *path, const QSl *d, const QSl *old)
+int OOPptxPatch(const char *path, QSl *d, const QSl *old)
 {
     OOZip z;
     if (!OOZipRead(&z, path)) return 0;
@@ -1188,6 +1335,7 @@ int OOPptxPatch(const char *path, const QSl *d, const QSl *old)
             else if (k == 4) prst = "ellipse";
             else if (k == 5) prst = "rightArrow";
             else if (k == 6) prst = "line";
+            int q0 = q;   /* 这一框的起点，写完把原文存回 raw */
 
             if (k == 0)
             {
@@ -1201,16 +1349,19 @@ int OOPptxPatch(const char *path, const QSl *d, const QSl *old)
             }
             else
             {
-                /* 形状：蓝底 + 深蓝边，颜色跟界面里画的一致 */
+                /* 形状：颜色取框上存的，没存过就用默认蓝 */
+                char fc[8], lc[8];
+                snprintf(fc, sizeof(fc), "%06X", (unsigned)(b->fill ? (b->fill & 0xFFFFFF) : 0x4A90D9));
+                snprintf(lc, sizeof(lc), "%06X", (unsigned)(b->ln ? (b->ln & 0xFFFFFF) : 0x1F5C99));
                 q += snprintf(out + q, (size_t)(cap - q),
                     "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"QuiddreShape%d\"/>"
                     "<p:cNvSpPr/><p:nvPr/></p:nvSpPr>"
                     "<p:spPr><a:xfrm><a:off x=\"%ld\" y=\"%ld\"/><a:ext cx=\"%ld\" cy=\"%ld\"/></a:xfrm>"
                     "<a:prstGeom prst=\"%s\"><a:avLst/></a:prstGeom>"
-                    "<a:solidFill><a:srgbClr val=\"4A90D9\"/></a:solidFill>"
-                    "<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"1F5C99\"/></a:solidFill></a:ln>"
+                    "<a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill>"
+                    "<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"%s\"/></a:solidFill></a:ln>"
                     "</p:spPr>",
-                    900 + i, 900 + i, x, y, cx, cy, prst);
+                    900 + i, 900 + i, x, y, cx, cy, prst, fc, lc);
             }
 
             q += snprintf(out + q, (size_t)(cap - q),
@@ -1222,6 +1373,8 @@ int OOPptxPatch(const char *path, const QSl *d, const QSl *old)
             if (b->t && b->len > 0) XEsc(b->t, b->len, out, &q);
             q += snprintf(out + q, (size_t)(cap - q),
                 "</a:t></a:r><a:endParaRPr lang=\"zh-CN\" dirty=\"0\"/></a:p></p:txBody></p:sp>");
+            /* 新框把刚写出去的 sp 原文记回模型：下次保存就能走增量，不会退回整包重建丢母版 */
+            if (q > q0) QSlSetBoxRaw(d, pg, i, out + q0, q - q0);
         }
 
         if (q + (pn - off) < cap) { memcpy(out + q, src + off, (size_t)(pn - off)); q += pn - off; }

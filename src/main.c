@@ -47,7 +47,7 @@
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER    L"1.5"
+#define APP_VER L"1.11"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -174,6 +174,7 @@ enum {
 #define ID_SL_RECT   1200
 #define ID_SL_ARROW  1201
 #define ID_SL_ELLIPSE 1202
+#define ID_SL_COLOR  1203
 #define ID_SH_IMG   1092
 #define ID_SH_DELIMG 1093
 #define ID_EXP_DOCX  1094
@@ -1440,6 +1441,7 @@ static void LayoutRibbon(void)
         RibBig(TAB_TBL, &x, yb, IC_BORDER, L"矩形", ID_SL_RECT);
         RibBig(TAB_TBL, &x, yb, IC_BORDER, L"箭头", ID_SL_ARROW);
         RibBig(TAB_TBL, &x, yb, IC_BORDER, L"椭圆", ID_SL_ELLIPSE);
+        RibBig(TAB_TBL, &x, yb, IC_BORDER, L"换色", ID_SL_COLOR);
         RibGroup(TAB_TBL, s, x - 6, L"形状");
 
         x += 8; s = x;
@@ -4569,6 +4571,9 @@ static void DoItem(int id)
                 int nb = QSlAddBox(&g_deck, g_deck.cur);
                 if (nb >= 0) { g_deck.cb = nb; g_deck.care = 0; g_deck.dirty = 1; SlEnsure(); }
             }
+            break;
+        case ID_SL_COLOR:
+            if (QSlCycleColor(&g_deck, g_deck.cur, g_deck.cb)) { g_deck.dirty = 1; SlEnsure(); }
             break;
         case ID_SL_RECT:
         case ID_SL_ARROW:

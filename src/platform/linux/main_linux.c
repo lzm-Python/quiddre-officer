@@ -48,7 +48,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.8"
+#define APP_VER  "1.11"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -956,7 +956,7 @@ enum {
     X_SL_NEW, X_SL_ADD, X_SL_DEL, X_SL_UP, X_SL_DOWN, X_SL_BOX, X_SL_DELBOX, X_SL_BACK,
     X_SL_SZUP, X_SL_SZDN, X_SL_BOLD, X_SL_AL, X_SL_AC, X_SL_AR,
     X_SL_IMG, X_SL_DELIMG, X_SL_FIT, X_SL_BIG, X_SL_SMALL,
-    X_SL_RECT, X_SL_ARROW, X_SL_ELLIPSE,
+    X_SL_RECT, X_SL_ARROW, X_SL_ELLIPSE, X_SL_COLOR,
     X_SH_IMG, X_SH_DELIMG
 };
 
@@ -1548,6 +1548,7 @@ static void LayoutRibbon(void)
         RibBig(TAB_TBL, &x, yb, X_SL_RECT,   I_BORDER,    "矩形");
         RibBig(TAB_TBL, &x, yb, X_SL_ARROW,  I_AR,        "箭头");
         RibBig(TAB_TBL, &x, yb, X_SL_ELLIPSE,I_BORDER,    "椭圆");
+        RibBig(TAB_TBL, &x, yb, X_SL_COLOR,   I_COLOR,     "换色");
         RibBig(TAB_TBL, &x, yb, X_SL_DELBOX, I_BORDER,    "删框");
         x += 6;
         RibBig(TAB_TBL, &x, yb, X_SL_IMG,    I_IMAGE,     "插入图片");
@@ -2906,18 +2907,21 @@ static int SlLineWidth(const QSlBox *b, int line, int px, int bold)
 
 /* 画一行字，按框内对齐摆 */
 /* 1.9：基本形状的画法，颜色跟导出的 pptx 一致（蓝底深蓝边） */
-static void SlDrawShape(cairo_t *cr, double x, double y, double w, double h, int kind)
+static void SlDrawShape(cairo_t *cr, double x, double y, double w, double h, int kind,
+                        unsigned int fill, unsigned int lns)
 {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    cairo_set_source_rgb(cr, 0.290, 0.565, 0.851);   /* 4A90D9 */
+    unsigned int fv = fill ? (fill & 0xFFFFFF) : 0x4A90D9;
+    unsigned int lv = lns ? (lns & 0xFFFFFF) : 0x1F5C99;
+    cairo_set_source_rgb(cr, ((fv >> 16) & 255) / 255.0, ((fv >> 8) & 255) / 255.0, (fv & 255) / 255.0);
     cairo_set_line_width(cr, 1.5);
 
     if (kind == 6)   /* 直线 */
     {
         cairo_move_to(cr, x, y + h / 2);
         cairo_line_to(cr, x + w, y + h / 2);
-        cairo_set_source_rgb(cr, 0.122, 0.361, 0.600);
+        cairo_set_source_rgb(cr, ((lv >> 16) & 255) / 255.0, ((lv >> 8) & 255) / 255.0, (lv & 255) / 255.0);
         cairo_stroke(cr);
         return;
     }
@@ -2966,7 +2970,7 @@ static void SlDrawShape(cairo_t *cr, double x, double y, double w, double h, int
         cairo_rectangle(cr, x, y, w, h);
         cairo_fill_preserve(cr);
     }
-    cairo_set_source_rgb(cr, 0.122, 0.361, 0.600);   /* 1F5C99 */
+    cairo_set_source_rgb(cr, ((lv >> 16) & 255) / 255.0, ((lv >> 8) & 255) / 255.0, (lv & 255) / 255.0);
     cairo_stroke(cr);
 }
 
@@ -3144,7 +3148,7 @@ static void DrawSlideView(void)
 
         if (b->kind >= 2 && b->kind <= 6)
         {
-            SlDrawShape(cr, bxx, byy, bww, bhh, b->kind);
+            SlDrawShape(cr, bxx, byy, bww, bhh, b->kind, b->fill, b->ln);
             if (k == g_deck.cb)
             {
                 cairo_set_source_rgb(cr, CL_BLUE);
@@ -4377,6 +4381,14 @@ static void RunButton(int id)
         Say("加了一个文本框");
         break;
     }
+    case X_SL_COLOR:
+        if (QSlCycleColor(&g_deck, g_deck.cur, g_deck.cb))
+        {
+            SlEnsure();
+            Say("形状换了个颜色");
+        }
+        else Say("先选中一个形状（矩形/圆角/椭圆/箭头/直线）");
+        break;
     case X_SL_RECT:
     case X_SL_ARROW:
     case X_SL_ELLIPSE:

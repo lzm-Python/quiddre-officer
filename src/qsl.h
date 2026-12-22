@@ -27,6 +27,8 @@ typedef struct {
     int bold;
     int align;           /* 0 左 1 中 2 右 */
     int kind;            /* 0 文字框 1 图片框 2 矩形 3 圆角矩形 4 椭圆 5 右箭头 6 直线 */
+    unsigned int fill;   /* 形状填充色 0xRRGGBB，0 = 用默认蓝 */
+    unsigned int ln;     /* 形状描边色 0xRRGGBB，0 = 用默认深蓝 */
     unsigned char *img;  /* 图片框：原始图片字节 */
     int imgLen;
     wchar_t *t;
@@ -89,6 +91,9 @@ const unsigned char *QSlBoxImage(const QSl *d, int page, int box, int *len);
 /* ---- 外来形状原样保留 ---- */
 int  QSlAddExtra(QSl *d, int page, const char *xml, int len);       /* 图表/组合/表格片段 */
 int  QSlSetBoxRaw(QSl *d, int page, int box, const char *xml, int len);  /* 占位符原文 */
+
+/* ---- 形状换色 ---- */
+int  QSlCycleColor(QSl *d, int page, int box);   /* 换下一个预设色，返回 1=换了 */
 unsigned int QSlTextHash(const wchar_t *t);                         /* 文字指纹 */
 
 /* ---- 存储 ---- */

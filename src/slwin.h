@@ -99,9 +99,12 @@ static IWICBitmapSource *SlImgGet(const QSlBox *b, int *w, int *h)
 
 /* 把图片等比塞进给定的屏幕矩形，居中画 */
 /* 形状：矩形 / 圆角矩形 / 椭圆 / 右箭头 / 直线 */
-static void SlDrawShapeW(HDC dc, int x, int y, int w, int h, int kind)
+static void SlDrawShapeW(HDC dc, int x, int y, int w, int h, int kind, unsigned int fill, unsigned int lns)
 {
-    COLORREF fl = RGB(0x4A, 0x90, 0xD9), ln = RGB(0x1F, 0x5C, 0x99);
+    unsigned int fv = fill ? (fill & 0xFFFFFF) : 0x4A90D9;
+    unsigned int lv = lns ? (lns & 0xFFFFFF) : 0x1F5C99;
+    COLORREF fl = RGB((int)((fv >> 16) & 255), (int)((fv >> 8) & 255), (int)(fv & 255));
+    COLORREF ln = RGB((int)((lv >> 16) & 255), (int)((lv >> 8) & 255), (int)(lv & 255));
     if (w < 2) w = 2;
     if (h < 2) h = 2;
     if (kind == 6)
@@ -283,7 +286,7 @@ static void DrawSlides(HDC dc, int width, int bottom)
 
         if (b->kind >= 2 && b->kind <= 6)
         {
-            SlDrawShapeW(dc, bx, by, bw, bh, b->kind);
+            SlDrawShapeW(dc, bx, by, bw, bh, b->kind, b->fill, b->ln);
             if (k == g_deck.cb)
             {
                 HPEN pen2 = CreatePen(PS_DOT, 1, C_BLUE);

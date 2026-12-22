@@ -117,7 +117,7 @@ static void BoxInit(QSlBox *b, int x, int y, int w, int h, int pt, int bold, int
 {
     b->x = x; b->y = y; b->w = w; b->h = h;
     b->pt = pt; b->bold = bold; b->align = align;
-    b->kind = 0; b->img = NULL; b->imgLen = 0;
+    b->kind = 0; b->fill = 0; b->ln = 0; b->img = NULL; b->imgLen = 0;
     b->t = NULL; b->len = 0; b->cap = 0;
     b->raw = NULL; b->rawLen = 0; b->rawHash = 0;
     b->t = WcsDup(L"", 0);
@@ -558,7 +558,7 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
 #endif
     if (!f) return 0;
 
-    fputs("QRSL 3\r\n", f);
+    fputs("QRSL 4\r\n", f);
     fprintf(f, "size=%d,%d\r\n", d->w, d->h);
     fprintf(f, "pages=%d\r\n", d->np);
 
@@ -569,9 +569,9 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
         for (int j = 0; j < pg->nb; j++)
         {
             const QSlBox *b = &pg->b[j];
-            fprintf(f, "box=%d,%d,%d,%d,%d,%d,%d,%d\r\n",
+            fprintf(f, "box=%d,%d,%d,%d,%d,%d,%d,%d,%u,%u\r\n",
                     b->x, b->y, b->w, b->h, b->pt, b->bold, b->align,
-                    b->kind);
+                    b->kind, b->fill, b->ln);
             if (b->kind == 1 && b->img && b->imgLen > 0)
             {
                 fprintf(f, "I=%d\r\n", b->imgLen);
@@ -700,7 +700,7 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
         {
             first = 0;
             if (strncmp(line, "QRSL 1", 6) != 0 && strncmp(line, "QRSL 2", 6) != 0 &&
-                strncmp(line, "QRSL 3", 6) != 0) { ok = 0; break; }
+                strncmp(line, "QRSL 3", 6) != 0 && strncmp(line, "QRSL 4", 6) != 0) { ok = 0; break; }
             ok = 1;
             continue;
         }
@@ -734,8 +734,9 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
         else if (strncmp(line, "box=", 4) == 0 && pg && pg->nb < QSL_MAXBOX)
         {
             int x, y, w, h, pt, bold, al, kind = 0;
-            int got = sscanf(line + 4, "%d,%d,%d,%d,%d,%d,%d,%d",
-                             &x, &y, &w, &h, &pt, &bold, &al, &kind);
+            unsigned int fl = 0, lc = 0;
+            int got = sscanf(line + 4, "%d,%d,%d,%d,%d,%d,%d,%d,%u,%u",
+                             &x, &y, &w, &h, &pt, &bold, &al, &kind, &fl, &lc);
             if (got >= 7)
             {
                 if (w < 8) w = 8;
@@ -744,7 +745,8 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
                 if (pt > 200) pt = 200;
                 if (al < 0 || al > 2) al = 0;
                 BoxInit(&pg->b[pg->nb], x, y, w, h, pt, bold ? 1 : 0, al);
-                pg->b[pg->nb].kind = (got == 8 && kind >= 0 && kind <= 9) ? kind : 0;
+                pg->b[pg->nb].kind = (got >= 8 && kind >= 0 && kind <= 9) ? kind : 0;
+                if (got >= 10) { pg->b[pg->nb].fill = fl & 0xFFFFFF; pg->b[pg->nb].ln = lc & 0xFFFFFF; }
                 pg->nb++;
             }
         }
@@ -827,5 +829,30 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
 
     QSlFree(d);
     *d = nd;
+    return 1;
+}
+
+/* 形状换色：六个预设色循环，填充与描边成对 */
+int QSlCycleColor(QSl *d, int page, int box)
+{
+    static const unsigned int PAL[6][2] = {
+        { 0x4A90D9, 0x1F5C99 },
+        { 0x43A047, 0x2E7D32 },
+        { 0xFB8C00, 0xE65100 },
+        { 0xE53935, 0xB71C1C },
+        { 0x8E24AA, 0x4A148C },
+        { 0x607D8B, 0x37474F }
+    };
+    if (page < 0 || page >= d->np) return 0;
+    if (box < 0 || box >= d->p[page].nb) return 0;
+    QSlBox *b = &d->p[page].b[box];
+    if (b->kind < 2 || b->kind > 6) return 0;
+    int cur = -1;
+    for (int i = 0; i < 6; i++)
+        if ((b->fill & 0xFFFFFF) == PAL[i][0]) { cur = i; break; }
+    int nx = (cur < 0) ? 1 : (cur + 1) % 6;   /* 没设过色时直接跳到绿，点一下就能看见变化 */
+    b->fill = PAL[nx][0];
+    b->ln = PAL[nx][1];
+    d->dirty = 1;
     return 1;
 }
