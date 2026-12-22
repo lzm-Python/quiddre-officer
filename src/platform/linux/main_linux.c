@@ -26,6 +26,7 @@
 #include "render.h"
 #include "qref.h"
 #include "oldbin.h"
+#include "more.h"
 #include "xlsb.h"
 #include "qsl.h"
 #include "oofile.h"
@@ -48,7 +49,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "1.12"
+#define APP_VER  "2.0"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -724,7 +725,10 @@ static void DoOpenPath(const char *path)
     int isOfdFmt = ExtIs(path, ".ofd");
     int isDocBin = ExtIs(path, ".doc");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
-                   ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri");
+                   ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri") ||
+                   ExtIs(path, ".fodt") || ExtIs(path, ".mht") || ExtIs(path, ".mhtml");
+    /* 2.0：.xml 要看内容才知道是 Word 2003 还是 Excel 2003 */
+    int isXmlDoc = ExtIs(path, ".xml") && XmlProbe(wp) == 1;
     int ok;
     if (isMd) ok = MdLoad(&nd, wp);
     else if (isDocx) ok = QDocxLoad(&nd, wp);
@@ -739,7 +743,7 @@ static void DoOpenPath(const char *path)
         if (!ok && FileIsZip(path)) ok = QDocxLoad(&nd, wp);
     }
     else if (isOfdFmt) ok = OfdLoad(&nd, wp);
-    else if (isOfdDoc) ok = OFDocOpen(&nd, wp);
+    else if (isOfdDoc || isXmlDoc) ok = OFDocOpen(&nd, wp);
     else ok = QrofLoad(&nd, wp);
     if (!ok)
     {
@@ -2756,7 +2760,15 @@ static void QrefOpenPath(const char *path)
         Say(m);
         return;
     }
-    int isXlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".ods");
+    int isXmlSheet = 0;
+    if (ExtIs(path, ".xml"))
+    {
+        wchar_t wx[1024];
+        U2W(path, wx, 1024);
+        isXmlSheet = (XmlProbe(wx) == 2);
+    }
+    int isXlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".ods") ||
+                 ExtIs(path, ".fods") || isXmlSheet;
     if (isXlsx)
     {
         wchar_t wp[1024];
@@ -3409,7 +3421,7 @@ static void QslOpenPath(const char *path)
             return;
         }
     }
-    int isPptx = ExtIs(path, ".pptx") || ExtIs(path, ".odp");
+    int isPptx = ExtIs(path, ".pptx") || ExtIs(path, ".odp") || ExtIs(path, ".fodp");
     if (isPptBin)
     {
         /* 上面已经导进来了，这里什么都不做 */

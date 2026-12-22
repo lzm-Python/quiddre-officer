@@ -68,6 +68,10 @@ int   OOWriteAll(const char *path, const void *data, int len);
 #define OO_EPUB 15
 #define OO_PRC  16
 #define OO_WRI  17
+#define OO_FODT 18
+#define OO_FODS 19
+#define OO_FODP 20
+#define OO_MHT  21
 
 #ifdef __cplusplus
 }

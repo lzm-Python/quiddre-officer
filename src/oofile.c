@@ -7,6 +7,7 @@
  *   覆盖写之前先复制一份 .bak。
  */
 #include "oofile.h"
+#include "more.h"
 #include "wpl.h"
 #include "md.h"
 #include "csv.h"
@@ -68,6 +69,14 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".pptx") || EndsI(path, L".pptm") ||
         EndsI(path, L".potx") || EndsI(path, L".potm") ||
         EndsI(path, L".ppsx") || EndsI(path, L".ppsm")) return OO_PPTX;
+    /* 2.0：加载项与单页放映，和正体同构 */
+    if (EndsI(path, L".xlam")) return OO_XLSX;
+    if (EndsI(path, L".ppam") || EndsI(path, L".sldx") || EndsI(path, L".sldm")) return OO_PPTX;
+    /* 2.0：flat ODF 与单文件网页 */
+    if (EndsI(path, L".fodt")) return OO_FODT;
+    if (EndsI(path, L".fods")) return OO_FODS;
+    if (EndsI(path, L".fodp")) return OO_FODP;
+    if (EndsI(path, L".mht") || EndsI(path, L".mhtml")) return OO_MHT;
     if (EndsI(path, L".md") || EndsI(path, L".markdown")) return OO_MD;
     if (EndsI(path, L".csv") || EndsI(path, L".tsv")) return OO_CSV;
     if (EndsI(path, L".rtf")) return OO_RTF;
@@ -122,6 +131,9 @@ static void Backup(const wchar_t *path)
 int OFDocOpen(QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
+    if (k == OO_FODT) return FodtLoad(d, path);
+    if (k == OO_MHT)  return MhtLoad(d, path);
+    if (k == OO_NONE && XmlProbe(path) == 1) return WmlLoad(d, path);
     if (k == OO_DOCX) return QDocxLoad(d, path) ? 1 : 0;
     if (k == OO_ODT)  return OdtLoad(d, path);
     if (k == OO_EPUB) return EpubLoad(d, path);
@@ -135,6 +147,8 @@ int OFSheetOpen(QRef *s, const wchar_t *path)
     char u8[1024];
     int k = OFKind(path);
     if (k == OO_ODS) return OdsLoad(s, path);
+    if (k == OO_FODS) return FodsLoad(s, path);
+    if (k == OO_NONE && XmlProbe(path) == 2) return SpmlLoad(s, path);
     if (k != OO_XLSX) return 0;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
     return OOXlsxImport(s, u8);
@@ -145,6 +159,7 @@ int OFDeckOpen(QSl *d, const wchar_t *path)
     char u8[1024];
     int k = OFKind(path);
     if (k == OO_ODP) return OdpLoad(d, path);
+    if (k == OO_FODP) return FodpLoad(d, path);
     if (k != OO_PPTX) return 0;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
     int ok = OOPptxImport(d, u8);

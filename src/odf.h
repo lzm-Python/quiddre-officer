@@ -21,6 +21,11 @@ extern "C" {
 int OdtLoad(QDoc *d, const wchar_t *path);          /* 1 = 成功 */
 int OdtSave(const QDoc *d, const wchar_t *path);
 
+/* flat ODF（.fodt/.fods/.fodp）复用：直接喂整份 XML 文本 */
+int OdtLoadBody(QDoc *d, const char *xml, int xmlLen);
+int OdsLoadBody(QRef *s, const char *xml, int xmlLen);
+int OdpLoadBody(QSl *d, const char *xml, int xmlLen, const void *zv); /* zv = OOZip* 或 NULL */
+
 int OdsLoad(QRef *s, const wchar_t *path);
 int OdsSave(const QRef *s, const wchar_t *path);
 

@@ -6,6 +6,21 @@
 
 ## 当前状态
 
+**2.0 — Office 全家桶里能加的格式都加上了（Windows / Linux 同一版号）**
+
+1.12 之前能吃的是三件套的正体：docx / xlsx / pptx、三套模板与启用宏的那几支、老二进制、WPS 私有、ODF、PDF、RTF、HTML、Markdown、CSV、PNM。这一版把 Office 周边那些"能读但一直没接"的格式一次补齐，全部只读进模型，写侧仍按原格式或 QROF / QREF / QRSL 另存：
+
+- Word 2003 XML（`.xml`）：`w:wordDocument` 那一支，`w:p` / `w:pPr` / `w:jc` / `w:sz` / `w:b` / `w:i` 全部认，标题居中 22pt 粗体、正文段落、`&amp;` `&lt;` 这类实体都还原对。`.xml` 没有固定身份，靠根元素分辨：`XmlProbe` 返回 1 走 Word 2003，返回 2 走 Excel 2003，都不是就退回普通 XML 树视图。
+- Excel 2003 XML（`.xml`）：`ss:Table` / `ss:Row` / `ss:Cell` / `ss:Data`，`ss:Index` 跳列照样跳（`ss:Index="3"` 直接落到第 3 列），`ss:Type` 的 `Number` / `String` 都进格子。
+- 单文件网页 `.mht / .mhtml`：按 MIME 分段找 `text/html` 那一节，base64 与 quoted-printable 两种编码都解，落成同目录临时文件交给 HTML 解析器，读完就删。Word 的"另存为单个文件网页"出来的东西直接能开。
+- Flat ODF 三件（`.fodt / .fods / .fodp`）：LibreOffice 的"平面 XML"版本，没有 zip 壳。为了不再写一套解析器，把 `odf.c` 里的三个解析主体拆成可按字符串调用的 `OdtLoadBody` / `OdsLoadBody` / `OdpLoadBody`，包版与平面版共用同一份逻辑。平面版先截到 `<office:body` 再喂，否则 `office:meta` 里的 `dc:title`、`meta:generator` 会被当成正文，首页顶上会多出一行 `LibreOffice/7.3.7.2`。
+- 加载项后缀：`.xlam`（Excel 加载项）按 `.xlsx` 开、`.ppam`（PowerPoint 加载项）与 `.sldx / .sldm`（幻灯片库）按 `.pptx` 开——它们内部就是同一套 OOXML，只是 `[Content_Types].xml` 的 main part 不一样，读取侧不需要区分。
+- 顺手修掉三处老毛病：`.odp` 导入长期只出第 1 页（`</draw:page>` 把 `inPage` 复位，后面的页全挤进第 0 页），现在用独立 `pageSeen` 标志、`AddPage` 后清掉两个默认占位框；`<draw:page-thumbnail>` 不再被误当页；`<presentation:notes>` 里的备注占位框不再混进正文；LibreOffice 导出的自由文本框 `<draw:custom-shape>` 现在也认。`.odt / .epub` 段落尾部多空行、ODS 单元格首尾空白一并清掉（`TrimW` / `CleanLines` / `TidyParas` 段尾清理）。
+
+实测（`/tmp/p20/`，样本全部由 Word 2003 手写格式与 LibreOffice 转出）：`w.xml` 6 段、标题居中 22pt 粗体、实体正确；`s.xml` 3×2 含跳列；`m.mht`（quoted-printable）2 段 H1 22pt + 正文；`a.fodt` 6 段；`b.fods` 2×3 干净 `[a][b][c] / [1][2][3]`；`deck.fodp` 与 `deck.odp` 均 3 页各 2 框、文字正确。`w.xml` 转 QROF 后 `qrender` 出图排版正确，`a.fodt`、`m.mht` 同样出图。全套 7 个用例过 ASan 无报错。
+
+本版体积：Windows exe 1,732,732 B、Setup 2,416,235 B、portable 1,277,809 B；Linux 二进制 668,536 B、tar.gz 1,034,987 B、deb 778,804 B。
+
 **1.12 — 另存为新文件也带着母版和版式走（Windows / Linux 同一版号）**
 
 1.11 稳住了"原地保存"：文本框和形状都走增量回写，母版一个字节不动。可只要换成"另存为"、或者动了框的数量（删框、加图片框）导致退回整包重建，出来的 pptx 就只有 15 条——自建的母版、自建的版式、自建的主题，原来那套全丢，客户打开发现配色、占位符、页码位置都变了。这一版把这条路补上：
@@ -465,6 +480,11 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 | .wri | ✓ | ✓ | 1.5 起写回 Windows Write（3.x 裸文件 / 95 后的 OLE） |
 | .prc / .pdb | ✓ | ✓ | 1.5 起写回 PalmDoc / Mobipocket，PDB 头大端 |
 | .pdf | ✓ | ✓ | 1.5 起导入改完存回：按当前排版重排导出，非逐字节回写，原件进 .bak |
+| .xml（Word 2003） | ✓ | — | 2.0 起读：`w:wordDocument` 一支，标题/字号/粗斜/对齐/实体都认；按根元素分辨，写侧另存 QROF 或 docx |
+| .xml（Excel 2003） | ✓ | — | 2.0 起读：`ss:Table / ss:Row / ss:Cell / ss:Data`，`ss:Index` 跳列，数字与文本都进格子 |
+| .mht / .mhtml | ✓ | — | 2.0 起读：MIME 里取 `text/html`，base64 与 quoted-printable 都解，转 HTML 解析 |
+| .fodt / .fods / .fodp | ✓ | — | 2.0 起读：平面 ODF，与 .odt/.ods/.odp 共用同一套解析主体（图片取不到，flat 里没有包） |
+| .xlam / .ppam / .sldx / .sldm | ✓ | ✓ | 2.0 起按 xlsx / pptx 同引擎打开，加载项与幻灯片库都是同一套 OOXML |
 
 ## 路线
 
@@ -479,7 +499,8 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 9. ~~Linux 版：平台垫层 + cairo 外壳 + 绿色版/.deb~~（0.8.0-linux 完成）
 10. ~~剪贴板与 JPEG 解码补齐~~（0.9.0 完成）
 11. 老二进制写回全量对齐 Office 原版版式（`.ppt` 母版/绘图树、`.doc` 图片与表格）
-12. 1.6：`.wps / .et / .dps` 之外的冷门补充与批量转换
+12. ~~冷门格式补充：Office 2003 XML、单文件网页、平面 ODF、加载项后缀~~（2.0 完成）
+13. 2.1：邮件 `.eml/.msg`、日历名片 `.ics/.vcf`、大纲与思维导图、固定页 `.xps/.oxps`、国产 UOF
 
 ## 版权
 

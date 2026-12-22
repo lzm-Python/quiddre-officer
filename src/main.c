@@ -25,6 +25,7 @@
 #include "qref.h"
 #include "qsl.h"
 #include "oofile.h"
+#include "more.h"
 #include "md.h"
 #include "csv.h"
 #include "rtf.h"
@@ -47,7 +48,7 @@
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"1.11"
+#define APP_VER L"2.0"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -2807,6 +2808,9 @@ static void DoOpen(void)
                             L"纯文本 (*.txt)\0*.txt\0"
                             L"播放列表 (*.wpl)\0*.wpl\0"
                             L"ODF 文档 (*.odt;*.ods;*.odp)\0*.odt;*.ods;*.odp\0"
+                            L"flat ODF (*.fodt;*.fods;*.fodp)\0*.fodt;*.fods;*.fodp\0"
+                            L"单文件网页 (*.mht;*.mhtml)\0*.mht;*.mhtml\0"
+                            L"Office 2003 XML (*.xml)\0*.xml\0"
                             L"EPUB 电子书 (*.epub)\0*.epub\0"
                             L"老写字板 (*.wri;*.prc)\0*.wri;*.prc\0"
                             L"所有文件 (*.*)\0*.*\0";
@@ -3221,7 +3225,8 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
-    if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", L".ods", NULL))
+    if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", L".ods", L".fods") ||
+        (EndsWithI(path, L".xml") && XmlProbe(path) == 2))
     {
         QRef tmp;
         QRefInit(&tmp);
@@ -3236,7 +3241,8 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
-    if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm") || EndsWithI(path, L".odp"))
+    if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm") ||
+        EndsWithI(path, L".odp") || EndsWithI(path, L".fodp"))
     {
         QSl tmp;
         QSlInit(&tmp);
@@ -3271,7 +3277,11 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".ofd")) { QDocClear(&g_doc); ok = OfdLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL) ||
-             ExtIn6(path, L".odt", L".epub", NULL, NULL, NULL, NULL))
+             ExtIn6(path, L".odt", L".epub", NULL, NULL, NULL, NULL) ||
+             ExtIn6(path, L".fodt", L".mht", L".mhtml", NULL, NULL, NULL))
+    { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
+    /* 2.0：.xml 看内容才知道是 Word 2003 还是 Excel 2003 */
+    else if (EndsWithI(path, L".xml") && XmlProbe(path) == 1)
     { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     /* 1.5：.wri / .prc / .pdb 走 legacy 通道，才能写回原格式 */
     else if (EndsWithI(path, L".wri")) { QDocClear(&g_doc); ok = WriLoad(&g_doc, path) ? TRUE : FALSE; }

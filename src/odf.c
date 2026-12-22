@@ -24,6 +24,7 @@
 #include <stdarg.h>
 
 #include "odf.h"
+#include <stdio.h>
 #include "oozip.h"
 #include "ooxml.h"
 
@@ -76,6 +77,57 @@ static wchar_t *U8ToW(const char *s, int n, int *wn)
 }
 
 /* 跳过空白 */
+/* 去掉首尾空白：LO 生成的文件里单元格与框内文字常带缩进换行 */
+/* AddPage 会塞两个默认占位框，导入别人的文件时不要 */
+static void ClearPageBoxes(QSl *d, int pg)
+{
+    if (!d || pg < 0 || pg >= d->np) return;
+    QSlPage *p = &d->p[pg];
+    for (int k = 0; k < p->nb; k++)
+    {
+        free(p->b[k].t);
+        free(p->b[k].img);
+        free(p->b[k].raw);
+    }
+    p->nb = 0;
+    p->nex = 0;
+}
+
+/* 多行文本按行 trim、丢空行：LO 的 XML 缩进会带一堆空白行 */
+static void CleanLines(wchar_t *w)
+{
+    if (!w) return;
+    wchar_t *out = w, *p = w;
+    int first = 1;
+    while (p && *p)
+    {
+        wchar_t *e = wcschr(p, L'\n');
+        int len = e ? (int)(e - p) : (int)wcslen(p);
+        int s = 0;
+        while (s < len && (p[s] == L' ' || p[s] == L'\t' || p[s] == L'\r')) s++;
+        while (len > s && (p[len - 1] == L' ' || p[len - 1] == L'\t' || p[len - 1] == L'\r')) len--;
+        if (len > s)
+        {
+            if (!first) *out++ = L'\n';
+            for (int i = s; i < len; i++) *out++ = p[i];
+            first = 0;
+        }
+        p = e ? e + 1 : NULL;
+    }
+    *out = 0;
+}
+
+static void TrimW(wchar_t *w)
+{
+    if (!w) return;
+    int n = (int)wcslen(w), i = 0, j;
+    while (i < n && (w[i] == L' ' || w[i] == L'\t' || w[i] == L'\r' || w[i] == L'\n')) i++;
+    j = n;
+    while (j > i && (w[j - 1] == L' ' || w[j - 1] == L'\t' || w[j - 1] == L'\r' || w[j - 1] == L'\n')) j--;
+    if (i > 0) wmemmove(w, w + i, (size_t)(j - i));
+    w[j - i] = 0;
+}
+
 static const char *SkipWs(const char *p, const char *end)
 {
     while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
@@ -384,6 +436,22 @@ static void TidyParas(QDoc *d)
             if (rn->len > 0) break;
         }
     }
+    /* 段尾空白与换行也去掉：LO 的 text:p 结尾常带换行，会多出空行 */
+    for (int i3 = d->npar - 1; i3 >= 0; i3--)
+    {
+        QPara *pa3 = &d->paras[i3];
+        for (int r3 = pa3->nrun - 1; r3 >= 0; r3--)
+        {
+            QRun *rn3 = &pa3->runs[r3];
+            if (rn3->kind != 0 || rn3->len <= 0) continue;
+            int e3 = rn3->len;
+            while (e3 > 0 && (rn3->text[e3 - 1] == L' ' || rn3->text[e3 - 1] == L'\n' ||
+                              rn3->text[e3 - 1] == L'\t' || rn3->text[e3 - 1] == L'\r')) e3--;
+            rn3->len = e3;
+            rn3->text[e3] = 0;
+            if (e3 > 0) break;
+        }
+    }
     while (d->npar > 1 && QDocParaLen(d, d->npar - 1) <= 0)
     {
         free(d->paras[d->npar - 1].runs);
@@ -535,7 +603,7 @@ static void OdtCellStart(OdtCtx *c, const char *tag, const char *end)
     if (c->cell >= QTBL_MAXCOL) c->cell = QTBL_MAXCOL - 1;
 }
 
-static int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
+int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
 {
     OdtCtx c;
     memset(&c, 0, sizeof(c));
@@ -1141,20 +1209,11 @@ typedef struct {
     int numeric;
 } OdsCell;
 
-int OdsLoad(QRef *s, const wchar_t *path)
+/* 拆开：.ods 与 .fods（flat，整份 XML 一个文件）共用这份解析 */
+int OdsLoadBody(QRef *s, const char *xml, int len)
 {
-    char p8[1024];
-    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
-
-    OOZip z;
-    if (!OOZipRead(&z, p8)) return 0;
-
-    int len = 0;
-    char *xml = ZipCopy(&z, "content.xml", &len);
-    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
-
     OdsCell *cells = (OdsCell *)calloc((size_t)ODS_MAXROW * ODS_MAXCOL, sizeof(OdsCell));
-    if (!cells) { free(xml); OOZipFree(&z); return 0; }
+    if (!cells) return 0;
 
     const char *p = xml, *end = xml + len;
     int inSheet = 0, done = 0;
@@ -1342,7 +1401,7 @@ int OdsLoad(QRef *s, const wchar_t *path)
         for (int c = 0; c < cols; c++)
         {
             OdsCell *cc = &cells[r * ODS_MAXCOL + c];
-            if (cc->t && cc->t[0]) QRefSetCell(s, r, c, cc->t);
+            if (cc->t && cc->t[0]) { TrimW(cc->t); if (cc->t[0]) QRefSetCell(s, r, c, cc->t); }
             if (cc->spanC > 1 || cc->spanR > 1)
                 QRefAddMerge(s, r, c, r + cc->spanR - 1, c + cc->spanC - 1);
         }
@@ -1350,9 +1409,25 @@ int OdsLoad(QRef *s, const wchar_t *path)
     for (int i = 0; i < ODS_MAXROW * ODS_MAXCOL; i++) free(cells[i].t);
     free(cells);
     free(ctext.b);
+    return 1;
+}
+
+int OdsLoad(QRef *s, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    OOZip z;
+    if (!OOZipRead(&z, p8)) return 0;
+
+    int len = 0;
+    char *xml = ZipCopy(&z, "content.xml", &len);
+    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
+
+    int ok = OdsLoadBody(s, xml, len);
     free(xml);
     OOZipFree(&z);
-    return 1;
+    return ok;
 }
 
 int OdsSave(const QRef *s, const wchar_t *path)
@@ -1454,35 +1529,17 @@ int OdsSave(const QRef *s, const wchar_t *path)
 
 /* ================= ODP ================= */
 
-int OdpLoad(QSl *d, const wchar_t *path)
+int OdpLoadBody(QSl *d, const char *xml, int len, const void *zv)
 {
-    char p8[1024];
-    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
-
-    OOZip z;
-    if (!OOZipRead(&z, p8)) return 0;
-
-    int len = 0;
-    char *xml = ZipCopy(&z, "content.xml", &len);
-    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
-
+    /* flat 版（.fodp）没有包，图片取不到，zv 传 NULL 即可 */
+    const OOZip *zp = (const OOZip *)zv;
     QSlFree(d);
     QSlInit(d);
     int page = 0;
-    if (d->np > 0)
-    {
-        for (int k = 0; k < d->p[0].nb; k++)
-        {
-            free(d->p[0].b[k].t);
-            free(d->p[0].b[k].img);
-            free(d->p[0].b[k].raw);
-        }
-        d->p[0].nb = 0;
-        d->p[0].nex = 0;
-    }
+    ClearPageBoxes(d, 0);
 
     const char *p = xml, *end = xml + len;
-    int inPage = 0;
+    int inPage = 0, notes = 0, pageSeen = 0;
     int box = -1;
     int bx = 0, by = 0, bw = 0, bh = 0, boxKind = 0;
     Buf btext;
@@ -1526,7 +1583,7 @@ int OdpLoad(QSl *d, const wchar_t *path)
                     if (boxKind == 1 && imgHref[0])
                     {
                         int ilen = 0;
-                        unsigned char *ib = OOZipGet(&z, imgHref, &ilen);
+                        unsigned char *ib = zp ? OOZipGet(zp, imgHref, &ilen) : NULL;
                         if (ib && ilen > 0)
                         {
                             int bi = QSlAddImageBox(d, page, ib, ilen, bx, by, bw > 0 ? bw : 200, bh > 0 ? bh : 150);
@@ -1538,7 +1595,8 @@ int OdpLoad(QSl *d, const wchar_t *path)
                     {
                         int wn = 0;
                         wchar_t *w = U8ToW(btext.b, btext.len, &wn);
-                        if (w)
+                        if (w) CleanLines(w);
+                        if (w && w[0])
                         {
                             int bi = QSlAddBox(d, page);
                             if (bi >= 0)
@@ -1567,15 +1625,29 @@ int OdpLoad(QSl *d, const wchar_t *path)
         const char *te = TagEnd(lt, end);
         if (!te) break;
 
-        if (!strncmp(lt, "<draw:page", 10))
+        if (!strncmp(lt, "<draw:page", 10) && (lt[10] == ' ' || lt[10] == '>' || lt[10] == '\t' || lt[10] == '\r' || lt[10] == '\n'))
         {
-            if (inPage) page = QSlAddPage(d, page);
+            /* inPage 会在 </draw:page> 复位，所以另用 pageSeen 记住"已经开过页" */
+            if (pageSeen)
+            {
+                int np2 = QSlAddPage(d, d->np - 1);
+                if (np2 < 0) break;
+                page = np2;
+                ClearPageBoxes(d, page);
+            }
+            pageSeen = 1;
             inPage = 1;
+            notes = 0;
             p = te;
             continue;
         }
-        if (!strncmp(lt, "<draw:frame", 11) || !strncmp(lt, "<draw:g", 7))
+        /* 备注页里的框不算正文框 */
+        if (!strncmp(lt, "<presentation:notes", 19)) { notes = 1; p = te; continue; }
+        if (!strncmp(lt, "</presentation:notes", 20)) { notes = 0; p = te; continue; }
+        if (!strncmp(lt, "<draw:frame", 11) || !strncmp(lt, "<draw:g", 7) ||
+            !strncmp(lt, "<draw:custom-shape", 18))
         {
+            if (notes) { p = te; continue; }
             bx = (int)LenPx(lt, te, "svg:x=");
             by = (int)LenPx(lt, te, "svg:y=");
             bw = (int)LenPx(lt, te, "svg:width=");
@@ -1613,9 +1685,25 @@ int OdpLoad(QSl *d, const wchar_t *path)
     d->cur = 0;
     d->dirty = 0;
     free(btext.b);
+    return 1;
+}
+
+int OdpLoad(QSl *d, const wchar_t *path)
+{
+    char p8[1024];
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, p8, 1023, NULL, NULL);
+
+    OOZip z;
+    if (!OOZipRead(&z, p8)) return 0;
+
+    int len = 0;
+    char *xml = ZipCopy(&z, "content.xml", &len);
+    if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
+
+    int ok = OdpLoadBody(d, xml, len, &z);
     free(xml);
     OOZipFree(&z);
-    return 1;
+    return ok;
 }
 
 int OdpSave(const QSl *d, const wchar_t *path)
