@@ -40,6 +40,7 @@
 #include "xlsbw.h"
 #include "docw.h"
 #include "pptw.h"
+#include "pptp.h"
 #include "legacy.h"
 #include "ofd.h"
 #include "oldbin.h"
