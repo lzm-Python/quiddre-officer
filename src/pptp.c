@@ -418,7 +418,7 @@ static int ScanPage(const unsigned char *doc, int n, int pg, PInfo *o)
 /* 自由文本框骨架 304 字节：SpContainer 头 + FSP + Opt(256) + ClientAnchor，
    取自 python-pptx 新建文本框转出的 .ppt（没有 ClientData，也就没有母版
    占位符登记）。Opt 里带完整的 fill/line/geometry 默认值。 */
-static const unsigned char kFreeBoxHdr[304] = {
+static const unsigned char kFreeBoxHdr[328] = {
     0x0F, 0x00, 0x04, 0xF0, 0xA6, 0x01, 0x00, 0x00, 0x12, 0x00, 0x0A, 0xF0, 0x08, 0x00, 0x00, 0x00,
     0x02, 0x1C, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x83, 0x01, 0x0B, 0xF0, 0x00, 0x01, 0x00, 0x00,
     0x80, 0x00, 0xA4, 0x40, 0x7A, 0x00, 0x81, 0x00, 0x90, 0x5F, 0x01, 0x00, 0x82, 0x00, 0xC8, 0xAF,
@@ -438,6 +438,9 @@ static const unsigned char kFreeBoxHdr[304] = {
     0x00, 0x00, 0x00, 0x00, 0x5F, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x80, 0x02, 0x00, 0x00, 0x80,
     0x00, 0x00, 0x10, 0xF0, 0x08, 0x00, 0x00, 0x00, 0xB3, 0x02, 0x1F, 0x05, 0x61, 0x08, 0x98, 0x03,
+    /* ClientData：有它 LO 才把框当普通绘图对象，位置才认 ClientAnchor */
+    0x00, 0x00, 0x11, 0xF0, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
 /* 在已有页新增文本框：自由框骨架 + 自拼文字槽（TextHeader + TextChars）。 */
@@ -449,32 +452,33 @@ static unsigned char *MakeBox(const unsigned char *doc, const PInfo *pi,
     if (bx && bx->t && bx->len > 0) { n = bx->len; if (n > 200) n = 200; }
 
     int ctbLen = 12 + (n > 0 ? 8 + n * 2 : 0);
-    int bl = 304 + 8 + ctbLen;
+    /* kFreeBoxHdr 自带 8 字节 SpContainer 头，记录长度 = 骨架 + 文字块 - 8 */
+    int bl = 328 - 8 + 8 + ctbLen;
     unsigned char *b = (unsigned char *)malloc((size_t)bl + 8);
     if (!b) return NULL;
-    memcpy(b, kFreeBoxHdr, 304);
+    memcpy(b, kFreeBoxHdr, 328);
     *outLen = bl;
 
     Wr32(b + 4, (unsigned)bl);
     Wr32(b + 16, spid);
 
-    Wr16(b + 304, 0x000F);
-    Wr16(b + 306, RT_CLIENTTEXTBOX);
-    Wr32(b + 308, (unsigned)ctbLen);
-    Wr16(b + 312, 0x0000);
-    Wr16(b + 314, 3999);
-    Wr32(b + 316, 4);
-    Wr32(b + 320, 6);
+    Wr16(b + 328, 0x000F);
+    Wr16(b + 330, RT_CLIENTTEXTBOX);
+    Wr32(b + 332, (unsigned)ctbLen);
+    Wr16(b + 336, 0x0000);
+    Wr16(b + 338, 3999);
+    Wr32(b + 340, 4);
+    Wr32(b + 344, 6);
     if (n > 0)
     {
-        Wr16(b + 324, 0x0000);
-        Wr16(b + 326, RT_TEXTCHARS);
-        Wr32(b + 328, (unsigned)(n * 2));
+        Wr16(b + 348, 0x0000);
+        Wr16(b + 350, RT_TEXTCHARS);
+        Wr32(b + 352, (unsigned)(n * 2));
         for (int j = 0; j < n; j++)
         {
             unsigned c = (unsigned)bx->t[j];
             if (c == '\n' || c == '\r') c = 0x0D;
-            Wr16(b + 332 + j * 2, c);
+            Wr16(b + 356 + j * 2, c);
         }
     }
 
@@ -615,7 +619,8 @@ static unsigned char *PptGrowStream(const unsigned char *doc, int n, const QSl *
                必须接在 spidFirst 之后，写成小号会被第三方解析器直接丢弃。 */
         unsigned need0 = pi.fdgg >= 0 ? (unsigned)Rd32(doc + pi.fdgg + 8) : 0;
         int at = pi.spgr + 8 + pi.spgrLen;                  /* 形状组末尾 */
-        int add = need * (pi.tplLen + 8);
+        /* 新框比模板框可能长得多（骨架 + 最长 200 字），按上限给够，别压坏堆 */
+        int add = need * (pi.tplLen + 8 + 900);
         unsigned char *blk = (unsigned char *)malloc((size_t)add);
         if (!blk) goto bad;
 
