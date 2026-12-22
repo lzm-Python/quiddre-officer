@@ -98,6 +98,54 @@ static IWICBitmapSource *SlImgGet(const QSlBox *b, int *w, int *h)
 }
 
 /* 把图片等比塞进给定的屏幕矩形，居中画 */
+/* 形状：矩形 / 圆角矩形 / 椭圆 / 右箭头 / 直线 */
+static void SlDrawShapeW(HDC dc, int x, int y, int w, int h, int kind)
+{
+    COLORREF fl = RGB(0x4A, 0x90, 0xD9), ln = RGB(0x1F, 0x5C, 0x99);
+    if (w < 2) w = 2;
+    if (h < 2) h = 2;
+    if (kind == 6)
+    {
+        HPEN p6 = CreatePen(PS_SOLID, 2, ln);
+        HGDIOBJ o6 = SelectObject(dc, p6);
+        MoveToEx(dc, x, y + h, NULL);
+        LineTo(dc, x + w, y);
+        SelectObject(dc, o6);
+        DeleteObject(p6);
+        return;
+    }
+    HBRUSH br = CreateSolidBrush(fl);
+    HPEN pn = CreatePen(PS_SOLID, 2, ln);
+    HGDIOBJ ob = SelectObject(dc, br);
+    HGDIOBJ op = SelectObject(dc, pn);
+    if (kind == 2) Rectangle(dc, x, y, x + w, y + h);
+    else if (kind == 3)
+    {
+        int r = (w < h ? w : h) / 7;
+        if (r > 18) r = 18;
+        if (r < 3) r = 3;
+        RoundRect(dc, x, y, x + w, y + h, r * 2, r * 2);
+    }
+    else if (kind == 4) Ellipse(dc, x, y, x + w, y + h);
+    else if (kind == 5)
+    {
+        int sh = (int)(h * 0.30), tw = (int)(w * 0.32);
+        int y0 = y + (h - sh) / 2;
+        POINT pt[7];
+        pt[0].x = x; pt[0].y = y0;
+        pt[1].x = x + w - tw; pt[1].y = y0;
+        pt[2].x = x + w - tw; pt[2].y = y;
+        pt[3].x = x + w; pt[3].y = y + h / 2;
+        pt[4].x = x + w - tw; pt[4].y = y + h;
+        pt[5].x = x + w - tw; pt[5].y = y0 + sh;
+        pt[6].x = x; pt[6].y = y0 + sh;
+        Polygon(dc, pt, 7);
+    }
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(br);
+    DeleteObject(pn);
+}
 static void SlDrawPic(HDC dc, const QSlBox *b, int x, int y, int w, int h)
 {
     int iw = 0, ih = 0;
@@ -231,6 +279,22 @@ static void DrawSlides(HDC dc, int width, int bottom)
                 DeleteObject(pen);
             }
             continue;
+        }
+
+        if (b->kind >= 2 && b->kind <= 6)
+        {
+            SlDrawShapeW(dc, bx, by, bw, bh, b->kind);
+            if (k == g_deck.cb)
+            {
+                HPEN pen2 = CreatePen(PS_DOT, 1, C_BLUE);
+                HGDIOBJ op2 = SelectObject(dc, pen2);
+                HGDIOBJ ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Rectangle(dc, bx, by, bx + bw, by + bh);
+                SelectObject(dc, ob2);
+                SelectObject(dc, op2);
+                DeleteObject(pen2);
+            }
+            if (b->len < 1) continue;
         }
 
         int px = (int)SlFpx(b->pt);
@@ -444,6 +508,7 @@ static int SlBoxAt(int mx, int my)
         if (dx >= b->x && dx <= b->x + b->w && dy >= b->y && dy <= b->y + b->h)
         {
             if (b->kind == 1) { g_deck.cb = k; g_deck.care = 0; return k; }
+            if (b->kind >= 2 && b->kind <= 6 && b->len < 1) { g_deck.cb = k; g_deck.care = 0; return k; }
             int px = (int)SlFpx(b->pt);
             if (px < 6) px = 6;
             int lh = (int)(px * 1.32);
@@ -791,10 +856,16 @@ static void SlideSave(void)
     if (EndsWithI(path, L".ppt"))
     {
         BakUpW(path);
-        if (!PptWrite(&g_deck, path))
-        {
-            MessageBoxW(g_main, L"写回 .ppt 失败，看看文件是不是被 PowerPoint 占着。", L"Quiddre Officer", MB_ICONERROR);
-            return;
+        {   /* 1.6：先走编辑式回写，原文件的母版/图片/色块/坐标一律不动，只替换文字 */
+            int pr = PptPatchSave(path, &g_deck);
+            if (pr != 0)
+            {
+                if (!PptWrite(&g_deck, path))
+                {
+                    MessageBoxW(g_main, L"写回 .ppt 失败，看看文件是不是被 PowerPoint 占着。", L"Quiddre Officer", MB_ICONERROR);
+                    return;
+                }
+            }
         }
         wcscpy_s(g_deckFile, MAX_PATH, path);
         g_deck.dirty = 0;
