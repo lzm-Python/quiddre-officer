@@ -544,8 +544,10 @@ static void BuildSlide(const QSl *d, int page, SX *x, int *mediaCount, SX *slide
     for (int i = 0; i < pg->nb; i++)
     {
         const QSlBox *b = &pg->b[i];
-        /* 占位符：文字没动过就把原 sp 原样贴回（字号/字体/颜色/项目符号都保住） */
-        if (b->raw && b->rawLen > 0 && b->rawHash == QSlTextHash(b->t))
+        /* 占位符：文字没动过就把原 sp 原样贴回（字号/字体/颜色/项目符号都保住）。
+           形状只要设过色就不贴原文，改按 prstGeom + 框上的色重写，否则改色白改 */
+        if (b->raw && b->rawLen > 0 && b->rawHash == QSlTextHash(b->t) &&
+            !(b->kind >= 2 && b->kind <= 6 && (b->fill || b->ln)))
         {
             SXs(x, b->raw);
             continue;
@@ -710,8 +712,48 @@ int OOPptxExport(const QSl *d, const char *path, const OOZip *base)
         SXInit(&slide);
         SXInit(&srels);
         SXs(&srels, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-                    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>");
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+
+        /* 版式目标优先跟原包：原 slide 用的是 slideLayout3 就还指 slideLayout3，
+           找不到对齐的才退回自建的 slideLayout1 */
+        char layTgt[320];
+        snprintf(layTgt, sizeof(layTgt), "../slideLayouts/slideLayout1.xml");
+        {
+            char oldRp[96];
+            snprintf(oldRp, sizeof(oldRp), "ppt/slides/_rels/slide%d.xml.rels", page + 1);
+            int orn2 = 0;
+            const char *oldr2 = OOZipText(&z, oldRp, &orn2);
+            if (oldr2 && orn2 > 0)
+            {
+                const char *rp2 = oldr2;
+                while ((rp2 = strstr(rp2, "<Relationship ")) != NULL)
+                {
+                    const char *re2 = strstr(rp2, "/>");
+                    if (!re2) break;
+                    char body2[900];
+                    int bl2 = (int)(re2 - rp2);
+                    if (bl2 > 0 && bl2 < (int)sizeof(body2))
+                    {
+                        memcpy(body2, rp2, (size_t)bl2);
+                        body2[bl2] = 0;
+                        char typ2[400];
+                        typ2[0] = 0;
+                        AttrS(body2, "Type=", typ2, sizeof(typ2));
+                        const char *t3 = strrchr(typ2, '/');
+                        if (t3 && strcmp(t3 + 1, "slideLayout") == 0)
+                        {
+                            char tg2[320];
+                            tg2[0] = 0;
+                            AttrS(body2, "Target=", tg2, sizeof(tg2));
+                            if (tg2[0]) snprintf(layTgt, sizeof(layTgt), "%s", tg2);
+                            break;
+                        }
+                    }
+                    rp2 = re2 + 2;
+                }
+            }
+        }
+        SXf(&srels, "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"%s\"/>", layTgt);
 
         /* 原有 slide rels 里除版式/图片之外的关系（图表、超链接、媒体…）要留着，
            否则原样贴回的 graphicFrame 会指向不存在的 rId */
@@ -766,17 +808,50 @@ int OOPptxExport(const QSl *d, const char *path, const OOZip *base)
     SXf(&pres, "<p:sldSz cx=\"%d\" cy=\"%d\"/>", PX2EMU(d->w > 0 ? d->w : 960), PX2EMU(d->h > 0 ? d->h : 540));
     SXs(&pres, "<p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>");
 
-    OOZipSet(&z, "ppt/presentation.xml", pres.p, pres.n);
-    SXFree(&pres);
+    /* 页数和原包一样时，presentation.xml 与它的 rels 原样沿用：
+       母版、版式、主题、备注、自定义放映这些关系全在原处，不用重建 */
+    int keptPres = 0;
+    if (base && base->ok)
+    {
+        int bn = 0, rn2 = 0;
+        const char *bp = OOZipText(&z, "ppt/presentation.xml", &bn);
+        const char *br = OOZipText(&z, "ppt/_rels/presentation.xml.rels", &rn2);
+        if (bp && bn > 0 && br && rn2 > 0)
+        {
+            int cnt = 0;
+            const char *q = bp;
+            int left = bn;
+            while (left > 8) { const char *h = MemFind(q, left, "<p:sldId ", 9); if (!h) break; cnt++; left -= (int)(h + 9 - q); q = h + 9; }
+            if (cnt == d->np)
+            {
+                char *pb = (char *)malloc((size_t)bn), *rb = (char *)malloc((size_t)rn2);
+                if (pb && rb)
+                {
+                    memcpy(pb, bp, (size_t)bn);
+                    memcpy(rb, br, (size_t)rn2);
+                    OOZipSet(&z, "ppt/presentation.xml", pb, bn);
+                    OOZipSet(&z, "ppt/_rels/presentation.xml.rels", rb, rn2);
+                    keptPres = 1;
+                }
+                free(pb);
+                free(rb);
+            }
+        }
+    }
+    if (!keptPres)
+    {
+        OOZipSet(&z, "ppt/presentation.xml", pres.p, pres.n);
 
-    SX pr;
-    SXInit(&pr);
-    SXs(&pr, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
-    SXs(&pr, presRels.p ? presRels.p : "");
-    SXs(&pr, "</Relationships>");
-    OOZipSet(&z, "ppt/_rels/presentation.xml.rels", pr.p, pr.n);
-    SXFree(&pr);
+        SX pr;
+        SXInit(&pr);
+        SXs(&pr, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+        SXs(&pr, presRels.p ? presRels.p : "");
+        SXs(&pr, "</Relationships>");
+        OOZipSet(&z, "ppt/_rels/presentation.xml.rels", pr.p, pr.n);
+        SXFree(&pr);
+    }
+    SXFree(&pres);
     SXFree(&presRels);
 
     PutMedia(d, &z);

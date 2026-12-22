@@ -856,3 +856,19 @@ int QSlCycleColor(QSl *d, int page, int box)
     d->dirty = 1;
     return 1;
 }
+
+void QSlSetSrc(QSl *d, const char *u8)
+{
+    if (!d) return;
+    d->src[0] = 0;
+    if (!u8) return;
+    size_t n = strlen(u8);
+    if (n >= sizeof(d->src)) n = sizeof(d->src) - 1;
+    memcpy(d->src, u8, n);
+    d->src[n] = 0;
+}
+
+const char *QSlSrc(const QSl *d)
+{
+    return (d && d->src[0]) ? d->src : NULL;
+}

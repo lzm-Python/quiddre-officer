@@ -59,6 +59,7 @@ typedef struct {
     int cb;              /* 当前框 */
     int care;            /* 框内光标（字符下标，含 \n） */
     int dirty;
+    char src[512];       /* 从哪个文件打开（UTF-8），另存为时拿它当母版底 */
 } QSl;
 
 /* ---- 生命周期 ---- */
@@ -94,6 +95,8 @@ int  QSlSetBoxRaw(QSl *d, int page, int box, const char *xml, int len);  /* 占�
 
 /* ---- 形状换色 ---- */
 int  QSlCycleColor(QSl *d, int page, int box);   /* 换下一个预设色，返回 1=换了 */
+void QSlSetSrc(QSl *d, const char *u8);
+const char *QSlSrc(const QSl *d);
 unsigned int QSlTextHash(const wchar_t *t);                         /* 文字指纹 */
 
 /* ---- 存储 ---- */

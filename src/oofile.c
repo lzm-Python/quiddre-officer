@@ -147,7 +147,9 @@ int OFDeckOpen(QSl *d, const wchar_t *path)
     if (k == OO_ODP) return OdpLoad(d, path);
     if (k != OO_PPTX) return 0;
     if (!W2U8(path, u8, (int)sizeof(u8))) return 0;
-    return OOPptxImport(d, u8);
+    int ok = OOPptxImport(d, u8);
+    if (ok) QSlSetSrc(d, u8);
+    return ok;
 }
 
 /* ---------- 写 ----------
@@ -230,8 +232,17 @@ static int ExportDeck(const QSl *d, const wchar_t *path)
 
     memset(&base, 0, sizeof(base));
     ok = OOZipRead(&base, u8);
+    /* 另存为新文件：目标还没有包，就拿"从哪儿打开的"那份当底，
+       母版、版式、主题、图片、备注都不会丢 */
+    int fromSrc = 0;
+    if (!ok)
+    {
+        const char *src = QSlSrc(d);
+        if (src && OOZipRead(&base, src)) { ok = 1; fromSrc = 1; }
+    }
     Backup(path);
     r = OOPptxExport(d, u8, ok ? &base : NULL);
+    (void)fromSrc;
     if (ok) OOZipFree(&base);
     return r;
 }
