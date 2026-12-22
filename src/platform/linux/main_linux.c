@@ -670,6 +670,7 @@ static void DefaultPath(char *out, int cap)
 }
 
 static int g_pageTab;
+static int  FileIsZip(const char *path);
 static int  ExtIs(const char *path, const char *ext);
 static void SwapExt(char *path, const char *newext);
 static int  QrefIsPath(const char *path);
@@ -732,7 +733,11 @@ static void DoOpenPath(const char *path)
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
     else if (isWpl) ok = WplLoad(&nd, wp);
-    else if (isDocBin) ok = OldBinLoadDoc(&nd, path);
+    else if (isDocBin)
+    {
+        ok = OldBinLoadDoc(&nd, path);
+        if (!ok && FileIsZip(path)) ok = QDocxLoad(&nd, wp);
+    }
     else if (isOfdFmt) ok = OfdLoad(&nd, wp);
     else if (isOfdDoc) ok = OFDocOpen(&nd, wp);
     else ok = QrofLoad(&nd, wp);
@@ -951,6 +956,7 @@ enum {
     X_SL_NEW, X_SL_ADD, X_SL_DEL, X_SL_UP, X_SL_DOWN, X_SL_BOX, X_SL_DELBOX, X_SL_BACK,
     X_SL_SZUP, X_SL_SZDN, X_SL_BOLD, X_SL_AL, X_SL_AC, X_SL_AR,
     X_SL_IMG, X_SL_DELIMG, X_SL_FIT, X_SL_BIG, X_SL_SMALL,
+    X_SL_RECT, X_SL_ARROW, X_SL_ELLIPSE,
     X_SH_IMG, X_SH_DELIMG
 };
 
@@ -1539,7 +1545,10 @@ static void LayoutRibbon(void)
         RibStack2(TAB_TBL, x, yb, 96, X_SL_UP, I_AL, "上移", X_SL_DOWN, I_AR, "下移");
         x += 100;
         RibBig(TAB_TBL, &x, yb, X_SL_BOX,    I_TABLE,     "加文本框");
-        RibBig(TAB_TBL, &x, yb, X_SL_DELBOX, I_BORDER,    "删文本框");
+        RibBig(TAB_TBL, &x, yb, X_SL_RECT,   I_BORDER,    "矩形");
+        RibBig(TAB_TBL, &x, yb, X_SL_ARROW,  I_AR,        "箭头");
+        RibBig(TAB_TBL, &x, yb, X_SL_ELLIPSE,I_BORDER,    "椭圆");
+        RibBig(TAB_TBL, &x, yb, X_SL_DELBOX, I_BORDER,    "删框");
         x += 6;
         RibBig(TAB_TBL, &x, yb, X_SL_IMG,    I_IMAGE,     "插入图片");
         RibBig(TAB_TBL, &x, yb, X_SL_FIT,    I_PAPER,     "铺满画布");
@@ -2583,6 +2592,18 @@ static void SheetMode(int on)
     Say(on ? "Qref 表格" : "回到文档");
 }
 
+/* 看前 4 字节判断是不是 ZIP（OOXML 系）：WPS 少数版本另存 .wps/.et/.dps 时会
+   套一层 OOXML 壳，这时不能走 OLE2 解析，要改走 docx/xlsx/pptx。 */
+static int FileIsZip(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char h[4] = { 0, 0, 0, 0 };
+    size_t n = fread(h, 1, 4, f);
+    fclose(f);
+    return n == 4 && h[0] == 'P' && h[1] == 'K' && h[2] == 3 && h[3] == 4;
+}
+
 /* WPS Office 从 2005 年起，.wps / .et / .dps 与 doc / xls / ppt 是同一套二进制
    （模板 .wpt / .ett / .dpt 同理），只是扩展名不同。这里做成别名，
    打开、保存、标题栏、另存为的既有判断全部自动认这三种。 */
@@ -2659,6 +2680,23 @@ static void QrefOpenPath(const char *path)
         g_shScroll = g_shScrollX = 0;
         SheetMode(1);
         Say("已导入 XLSB 二进制工作簿（只读，Ctrl+S 另存为 QREF / XLSX）");
+        return;
+    }
+    if (ExtIs(path, ".xls") && FileIsZip(path))
+    {
+        if (!OOXlsxImport(&tmp, path))
+        {
+            QRefFree(&tmp);
+            Say("这个文件看着像 OOXML 壳，但读不出来");
+            return;
+        }
+        if (g_sheetInit) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInit = 1;
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_shScroll = g_shScrollX = 0;
+        SheetMode(1);
+        Say("已打开（WPS 的 OOXML 壳，按 xlsx 读的）");
         return;
     }
     if (ExtIs(path, ".xls"))
@@ -2867,6 +2905,71 @@ static int SlLineWidth(const QSlBox *b, int line, int px, int bold)
 }
 
 /* 画一行字，按框内对齐摆 */
+/* 1.9：基本形状的画法，颜色跟导出的 pptx 一致（蓝底深蓝边） */
+static void SlDrawShape(cairo_t *cr, double x, double y, double w, double h, int kind)
+{
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    cairo_set_source_rgb(cr, 0.290, 0.565, 0.851);   /* 4A90D9 */
+    cairo_set_line_width(cr, 1.5);
+
+    if (kind == 6)   /* 直线 */
+    {
+        cairo_move_to(cr, x, y + h / 2);
+        cairo_line_to(cr, x + w, y + h / 2);
+        cairo_set_source_rgb(cr, 0.122, 0.361, 0.600);
+        cairo_stroke(cr);
+        return;
+    }
+    if (kind == 4)   /* 椭圆 */
+    {
+        cairo_save(cr);
+        cairo_translate(cr, x + w / 2, y + h / 2);
+        cairo_scale(cr, w / 2, h / 2);
+        cairo_arc(cr, 0, 0, 1, 0, 2 * 3.14159265358979);
+        cairo_restore(cr);
+        cairo_fill_preserve(cr);
+    }
+    else if (kind == 3)   /* 圆角矩形 */
+    {
+        double r = (w < h ? w : h) * 0.14;
+        if (r > 18) r = 18;
+        cairo_move_to(cr, x + r, y);
+        cairo_line_to(cr, x + w - r, y);
+        cairo_arc(cr, x + w - r, y + r, r, -1.5708, 0);
+        cairo_line_to(cr, x + w, y + h - r);
+        cairo_arc(cr, x + w - r, y + h - r, r, 0, 1.5708);
+        cairo_line_to(cr, x + r, y + h);
+        cairo_arc(cr, x + r, y + h - r, r, 1.5708, 3.14159);
+        cairo_line_to(cr, x, y + r);
+        cairo_arc(cr, x + r, y + r, r, 3.14159, 4.71239);
+        cairo_close_path(cr);
+        cairo_fill_preserve(cr);
+    }
+    else if (kind == 5)   /* 右箭头 */
+    {
+        double sh = h * 0.30;            /* 箭杆高 */
+        double tw = w < h ? w * 0.32 : w * 0.30;  /* 箭头宽 */
+        double y0 = y + (h - sh) / 2;
+        cairo_move_to(cr, x, y0);
+        cairo_line_to(cr, x + w - tw, y0);
+        cairo_line_to(cr, x + w - tw, y);
+        cairo_line_to(cr, x + w, y + h / 2);
+        cairo_line_to(cr, x + w - tw, y + h);
+        cairo_line_to(cr, x + w - tw, y0 + sh);
+        cairo_line_to(cr, x, y0 + sh);
+        cairo_close_path(cr);
+        cairo_fill_preserve(cr);
+    }
+    else              /* 2 矩形 */
+    {
+        cairo_rectangle(cr, x, y, w, h);
+        cairo_fill_preserve(cr);
+    }
+    cairo_set_source_rgb(cr, 0.122, 0.361, 0.600);   /* 1F5C99 */
+    cairo_stroke(cr);
+}
+
 static void SlDrawLine(cairo_t *cr, const QSlBox *b, double bx, double by,
                        double innerW, int line)
 {
@@ -3037,6 +3140,21 @@ static void DrawSlideView(void)
                 cairo_set_dash(cr, NULL, 0, 0);
             }
             continue;
+        }
+
+        if (b->kind >= 2 && b->kind <= 6)
+        {
+            SlDrawShape(cr, bxx, byy, bww, bhh, b->kind);
+            if (k == g_deck.cb)
+            {
+                cairo_set_source_rgb(cr, CL_BLUE);
+                cairo_set_line_width(cr, 1.5);
+                cairo_set_dash(cr, (double[]){ 5, 4 }, 2, 0);
+                cairo_rectangle(cr, bxx + 0.5, byy + 0.5, bww - 1, bhh - 1);
+                cairo_stroke(cr);
+                cairo_set_dash(cr, NULL, 0, 0);
+            }
+            if (!b->t || b->len <= 0) continue;
         }
 
         double bx = g_slOx + b->x * g_slScale + 10 * g_slScale;
@@ -3268,7 +3386,17 @@ static void QslOpenPath(const char *path)
     QSl tmp;
     QSlInit(&tmp);
     int isPptBin = ExtIs(path, ".ppt");
-    if (isPptBin)
+    if (isPptBin && FileIsZip(path))
+    {
+        if (!OOPptxImport(&tmp, path))
+        {
+            QSlFree(&tmp);
+            Say("这个文件看着像 OOXML 壳，但读不出来");
+            return;
+        }
+        isPptBin = 0;      /* 后面按 pptx 处理，保存也回写 pptx 条目 */
+    }
+    else if (isPptBin)
     {
         if (!OldBinLoadPpt(&tmp, path))
         {
@@ -4247,6 +4375,21 @@ static void RunButton(int id)
         g_deck.cb = nb;
         g_deck.care = 0;
         Say("加了一个文本框");
+        break;
+    }
+    case X_SL_RECT:
+    case X_SL_ARROW:
+    case X_SL_ELLIPSE:
+    {
+        int nb = QSlAddBox(&g_deck, g_deck.cur);
+        if (nb < 0) { Say("一个页面最多 64 个框"); break; }
+        QSlBox *b = &g_deck.p[g_deck.cur].b[nb];
+        b->kind = (id == X_SL_RECT) ? 2 : (id == X_SL_ARROW) ? 5 : 4;
+        if (b->kind == 5) { b->w = 220; b->h = 70; }
+        else { b->w = 180; b->h = 120; }
+        g_deck.cb = nb;
+        g_deck.care = 0;
+        Say(b->kind == 2 ? "加了一个矩形" : b->kind == 5 ? "加了一个箭头" : "加了一个椭圆");
         break;
     }
     case X_SL_DELBOX:

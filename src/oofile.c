@@ -200,7 +200,10 @@ static int DecksIncremental(const QSl *d, const QSl *old)
             if (a->pt != b->pt || a->bold != b->bold || a->align != b->align) return 0;
         }
         for (int i = on; i < d->p[pg].nb; i++)
-            if (d->p[pg].b[i].kind != 0) return 0;   /* 新增的只能是文字框 */
+        {
+            int k = d->p[pg].b[i].kind;
+            if (k != 0 && (k < 2 || k > 6)) return 0;   /* 新增的只能是文字框或基本形状 */
+        }
     }
     return 1;
 }

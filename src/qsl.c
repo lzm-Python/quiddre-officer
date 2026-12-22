@@ -571,7 +571,7 @@ int QSlSave(const QSl *d, const QSL_PATH *path)
             const QSlBox *b = &pg->b[j];
             fprintf(f, "box=%d,%d,%d,%d,%d,%d,%d,%d\r\n",
                     b->x, b->y, b->w, b->h, b->pt, b->bold, b->align,
-                    b->kind == 1 ? 1 : 0);
+                    b->kind);
             if (b->kind == 1 && b->img && b->imgLen > 0)
             {
                 fprintf(f, "I=%d\r\n", b->imgLen);
@@ -744,7 +744,7 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
                 if (pt > 200) pt = 200;
                 if (al < 0 || al > 2) al = 0;
                 BoxInit(&pg->b[pg->nb], x, y, w, h, pt, bold ? 1 : 0, al);
-                pg->b[pg->nb].kind = (got == 8 && kind == 1) ? 1 : 0;
+                pg->b[pg->nb].kind = (got == 8 && kind >= 0 && kind <= 9) ? kind : 0;
                 pg->nb++;
             }
         }

@@ -26,7 +26,7 @@ typedef struct {
     int pt;              /* 字号（磅） */
     int bold;
     int align;           /* 0 左 1 中 2 右 */
-    int kind;            /* 0 文字框 1 图片框 */
+    int kind;            /* 0 文字框 1 图片框 2 矩形 3 圆角矩形 4 椭圆 5 右箭头 6 直线 */
     unsigned char *img;  /* 图片框：原始图片字节 */
     int imgLen;
     wchar_t *t;

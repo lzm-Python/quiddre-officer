@@ -1170,28 +1170,55 @@ int OOPptxPatch(const char *path, const QSl *d, const QSl *old)
         }
         if (q + (off - pos) < cap) { memcpy(out + q, src + pos, (size_t)(off - pos)); q += off - pos; }
 
-        /* 新增框：追加到 spTree 末尾（沿用 1.8 的写法） */
+        /* 新增框：追加到 spTree 末尾。kind 0 是文本框，2..6 是基本形状 */
         for (int i = on; i < nb; i++)
         {
             const QSlBox *b = &d->p[pg].b[i];
-            if (b->kind != 0) continue;
+            int k = b->kind;
+            if (k != 0 && (k < 2 || k > 6)) continue;
             static const char *algn[3] = { "l", "ctr", "r" };
             int a = (b->align >= 0 && b->align <= 2) ? b->align : 0;
             long x = (long)b->x * 9525, y = (long)b->y * 9525;
             long cx = (long)b->w * 9525, cy = (long)b->h * 9525;
             if (cx < 9525) cx = 9525;
             if (cy < 9525) cy = 9525;
+
+            const char *prst = "rect";
+            if (k == 3) prst = "roundRect";
+            else if (k == 4) prst = "ellipse";
+            else if (k == 5) prst = "rightArrow";
+            else if (k == 6) prst = "line";
+
+            if (k == 0)
+            {
+                q += snprintf(out + q, (size_t)(cap - q),
+                    "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"QuiddreBox%d\"/>"
+                    "<p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
+                    "<p:spPr><a:xfrm><a:off x=\"%ld\" y=\"%ld\"/><a:ext cx=\"%ld\" cy=\"%ld\"/></a:xfrm>"
+                    "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/>"
+                    "<a:ln><a:noFill/></a:ln></p:spPr>",
+                    900 + i, 900 + i, x, y, cx, cy);
+            }
+            else
+            {
+                /* 形状：蓝底 + 深蓝边，颜色跟界面里画的一致 */
+                q += snprintf(out + q, (size_t)(cap - q),
+                    "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"QuiddreShape%d\"/>"
+                    "<p:cNvSpPr/><p:nvPr/></p:nvSpPr>"
+                    "<p:spPr><a:xfrm><a:off x=\"%ld\" y=\"%ld\"/><a:ext cx=\"%ld\" cy=\"%ld\"/></a:xfrm>"
+                    "<a:prstGeom prst=\"%s\"><a:avLst/></a:prstGeom>"
+                    "<a:solidFill><a:srgbClr val=\"4A90D9\"/></a:solidFill>"
+                    "<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"1F5C99\"/></a:solidFill></a:ln>"
+                    "</p:spPr>",
+                    900 + i, 900 + i, x, y, cx, cy, prst);
+            }
+
             q += snprintf(out + q, (size_t)(cap - q),
-                "<p:sp><p:nvSpPr><p:cNvPr id=\"%d\" name=\"QuiddreBox%d\"/>"
-                "<p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
-                "<p:spPr><a:xfrm><a:off x=\"%ld\" y=\"%ld\"/><a:ext cx=\"%ld\" cy=\"%ld\"/></a:xfrm>"
-                "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/>"
-                "<a:ln><a:noFill/></a:ln></p:spPr>"
                 "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"45720\""
-                " rIns=\"91440\" bIns=\"45720\" anchor=\"t\"/><a:lstStyle/>"
+                " rIns=\"91440\" bIns=\"45720\" anchor=\"%s\"/><a:lstStyle/>"
                 "<a:p><a:pPr algn=\"%s\"/><a:r><a:rPr lang=\"zh-CN\" sz=\"%d\" b=\"%d\" dirty=\"0\"/>"
                 "<a:t>",
-                900 + i, 900 + i, x, y, cx, cy, algn[a], b->pt > 0 ? b->pt * 100 : 1800, b->bold ? 1 : 0);
+                k == 5 ? "ctr" : "t", algn[a], b->pt > 0 ? b->pt * 100 : 1800, b->bold ? 1 : 0);
             if (b->t && b->len > 0) XEsc(b->t, b->len, out, &q);
             q += snprintf(out + q, (size_t)(cap - q),
                 "</a:t></a:r><a:endParaRPr lang=\"zh-CN\" dirty=\"0\"/></a:p></p:txBody></p:sp>");
