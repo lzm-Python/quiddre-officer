@@ -13,6 +13,8 @@
 - 模型用 `kind` 一个字段区分：0 文字框、1 图片框、2 矩形、3 圆角矩形、4 椭圆、5 右箭头、6 直线。QRSL 存取改成保留原值，旧文件的 0/1 照样读得对。
 - 导出写 `a:prstGeom` 的 `prst`（`rect` / `roundRect` / `ellipse` / `rightArrow` / `line`），蓝底 `4A90D9` 深蓝边 `1F5C99`，颜色跟界面里画的一致。形状里也能带文字，导出到 `a:t`，箭头里的字垂直居中（`anchor="ctr"`）。
 - 界面在「加文本框」旁边多了矩形、箭头、椭圆三个按钮，画布上按形状画（圆角、箭头轮廓、椭圆的缩放弧都是自己算的）。实测四种形状一次放进同一页，转 PDF 渲染位置与轮廓都对，zip 条目数仍是 42 条，母版一个字节没动。
+- Windows 外壳同步：`slwin.h` 加了 `SlDrawShapeW()`（GDI 的 `Rectangle` / `RoundRect` / `Ellipse` / `Polygon` 七点多边形画箭头 / 直线），工具栏「文本框」组右侧新增矩形、箭头、椭圆三个按钮（`ID_SL_RECT / ID_SL_ARROW / ID_SL_ELLIPSE`），点一下就在当前页居中放进一个默认尺寸的形状；形状为空时点选直接命中，不会进文字编辑。
+- 本版体积：Windows exe 1,714,255 B、Setup 2,397,758 B、portable 1,268,309 B；Linux 二进制 647,312 B、tar.gz 1,014,094 B、deb 767,582 B。
 
 WPS 的 OOXML 壳兜底：少数版本另存 `.wps / .et / .dps` 时不是 OLE2，而是套一层 ZIP。现在打开失败后看前 4 字节，是 `50 4B 03 04` 就转走 docx / xlsx / pptx 解析。实测一个 ZIP 壳的 `.wps` 会让 OLE2 解析返回 0，句柄随即交给 docx 那条路。
 
