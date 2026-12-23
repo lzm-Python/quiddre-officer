@@ -27,14 +27,61 @@ if errorlevel 1 goto fail
 call :link ".tsv" "Quiddre.TsvSheet" "TSV Table" 7
 if errorlevel 1 goto fail
 
-rem 0.9.8: Office 三件套换图标（#8 / #9 / #10），双击仍交给 Office / WPS
-call :icon ".docx" 8 "Quiddre.Officer.Docx"
-call :icon ".xlsx" 9 "Quiddre.Officer.Xlsx"
-call :icon ".pptx" 10 "Quiddre.Officer.Pptx"
+rem 0.9.8 + 2.2.1: Office family #8 / #9 / #10, now default too
+call :take ".docx" 8 "Quiddre.Officer.Docx" "Word Document"
+call :take ".xlsx" 9 "Quiddre.Officer.Xlsx" "Excel Workbook"
+call :take ".pptx" 10 "Quiddre.Officer.Pptx" "PowerPoint Presentation"
 
-echo [ok] .qrof / .qref / .qrsl / .md / .csv / .tsv are now linked to Quiddre Officer
-echo      icons: QuiddreOfficer.exe icon resources #5 (md) / #6 (csv) / #7 (tsv)
-echo      .docx / .xlsx / .pptx icons set to #8 / #9 / #10, double-click still opens Office / WPS
+rem 2.2.1: dot / xlt / pot / eml / xhtml do take the default
+call :take ".dot" 8 "Quiddre.Officer.Dot" "Word Template"
+if errorlevel 1 goto fail
+call :take ".xlt" 9 "Quiddre.Officer.Xlt" "Excel Template"
+if errorlevel 1 goto fail
+call :take ".pot" 10 "Quiddre.Officer.Pot" "PowerPoint Template"
+if errorlevel 1 goto fail
+call :take ".eml" 2 "Quiddre.Officer.Eml" "Email Message"
+if errorlevel 1 goto fail
+call :take ".xhtml" 2 "Quiddre.XhtmlDoc" "XHTML Document"
+if errorlevel 1 goto fail
+
+rem 2.2: ODF template suffixes
+call :link ".ott" "Quiddre.OttDoc" "ODF Text Template" 2
+if errorlevel 1 goto fail
+call :link ".ots" "Quiddre.OtsSheet" "ODF Spreadsheet Template" 3
+if errorlevel 1 goto fail
+call :link ".otp" "Quiddre.OtpDeck" "ODF Presentation Template" 4
+if errorlevel 1 goto fail
+call :link ".text" "Quiddre.TextDoc" "Plain Text" 2
+if errorlevel 1 goto fail
+call :link ".mdown" "Quiddre.Markdown" "Markdown Document" 5
+if errorlevel 1 goto fail
+call :link ".mkd" "Quiddre.Markdown" "Markdown Document" 5
+if errorlevel 1 goto fail
+
+rem 2.2: spreadsheet interchange / dBASE / Lotus / StarOffice 1.x
+call :link ".slk" "Quiddre.SlkSheet" "SYLK Spreadsheet" 3
+if errorlevel 1 goto fail
+call :link ".dif" "Quiddre.DifSheet" "DIF Spreadsheet" 3
+if errorlevel 1 goto fail
+call :link ".dbf" "Quiddre.DbfTable" "dBASE Table" 3
+if errorlevel 1 goto fail
+call :link ".wk1" "Quiddre.Wk1Sheet" "Lotus 1-2-3 Worksheet" 3
+if errorlevel 1 goto fail
+call :link ".wk3" "Quiddre.Wk3Sheet" "Lotus 1-2-3 Worksheet" 3
+if errorlevel 1 goto fail
+call :link ".123" "Quiddre.L123Sheet" "Lotus 1-2-3 Workbook" 3
+if errorlevel 1 goto fail
+call :link ".sxw" "Quiddre.SxwDoc" "StarOffice Writer" 2
+if errorlevel 1 goto fail
+call :link ".sxc" "Quiddre.SxcSheet" "StarOffice Calc" 3
+if errorlevel 1 goto fail
+call :link ".sxi" "Quiddre.SxiDeck" "StarOffice Impress" 4
+if errorlevel 1 goto fail
+
+echo [ok] Quiddre Officer now owns: .qrof .qref .qrsl .md .markdown .csv .tsv
+echo      .dot .xlt .pot .eml .xhtml .ott .ots .otp .text .mdown .mkd
+echo      .slk .dif .dbf .wk1 .wk3 .123 .sxw .sxc .sxi
+echo      .docx .xlsx .pptx
 ie4uinit.exe -show >nul 2>&1
 popd
 pause
@@ -55,6 +102,25 @@ reg add "HKCU\Software\Classes\%~2\DefaultIcon" /ve /d "\"%EXE%\",-%~4" /f >nul
 if errorlevel 1 exit /b 1
 reg add "HKCU\Software\Classes\%~2\shell\open\command" /ve /d "\"%EXE%\" \"%%1\"" /f >nul
 if errorlevel 1 exit /b 1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\%~1\UserChoice" /f >nul 2>&1
+exit /b 0
+
+:take
+set "EXT=%~1"
+set "ID=%~2"
+set "PROG=%~3"
+set "DESC=%~4"
+set "NAME=%EXT:.=%"
+set "EXEP=%~dp0QuiddreOfficer.exe"
+set "CUR="
+for /f "tokens=2,*" %%a in ('reg query "HKCR\%EXT%" /ve 2^>nul ^| findstr /i "REG_SZ"') do set "CUR=%%b"
+if not "%CUR%"=="" if /i not "%CUR%"=="%PROG%" reg add "HKCU\Software\Quiddre\Officer\Backup\%NAME%.prog" /ve /d "%CUR%" /f >nul
+reg add "HKCU\Software\Classes\%PROG%" /ve /d "%DESC%" /f >nul
+reg add "HKCU\Software\Classes\%PROG%\DefaultIcon" /ve /d "\"%EXEP%\",-%ID%" /f >nul
+reg add "HKCU\Software\Classes\%PROG%\shell\open\command" /ve /d "\"%EXEP%\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\%EXT%" /ve /d "%PROG%" /f >nul
+if errorlevel 1 exit /b 1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\%EXT%\UserChoice" /f >nul 2>&1
 exit /b 0
 
 :icon
