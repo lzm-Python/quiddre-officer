@@ -14,6 +14,7 @@
 - Flat ODF 读歪：`.fodt / .fods / .fodp` 是缩进排版过的 XML，标签之间那些只有空白的换行原来被当成正文塞进去，表格格子会被灌成一堆空格（实测 `甲` `乙` 之间挤了 7 个空格）。现在只含空白且带换行的片段一律按排版空白丢掉，`<text:s>` 里的真实空格照旧保留。
 - Flat ODF 存不了：`OFDocSave` 遇到 `.fodt` 原来落到 `QrofSave`，等于把 QROF 二进制写进 `.fodt`，存完自己都读不回来。现在 `.fodt / .fods / .fodp` 走真正的单文件输出：正文构建仍用 `OdtSave / OdsSave / OdpSave` 那三套，根元素从 `office:document-content` 换成带 `office:mimetype` 的 `office:document`，直接落盘不套 zip。LibreOffice 反向读得回来（`.fodt` 转 txt 文字段段对、`.fods` 转 csv 数值对、`.fodp` 转 pdf 12 KB）。
 - ODS 一片空白列：LibreOffice 的 ods 在标签里声明 1024 列，原来 `maxCol` 直接顶到上限，打开就是 3 列内容 + 29 列空白。现在落模型前先裁掉尾部全空的行列（纯空格也算空），`s.ods` 从 5×32 变成 3×3。
+- 幻灯片标题栏：打开 `.pptx / .ppt / .odp / .fodp` 后标题栏原来一律显示「未命名」（`SetTitle` 只认文档和表格两路，`g_pageTab == 2` 时没取 `g_deckFile`），现在显示真实文件名。
 - 往返测试（打开 → 存回原格式 → 重新读）21 个组合全绿：docx / odt / fodt、xlsx / ods / fods / xlsm / xltx / xltm / xlam、pptx / odp / fodp / pptm / potx / potm / ppsx / ppsm / ppam / sldx / sldm，段数、字数、行数、列数、页数全部对齐。
 
 本版体积：Linux 二进制 672,880 B、tar.gz 1,013K、deb 762K；Windows exe / Setup / portable 见下方 Release。
