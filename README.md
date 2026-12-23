@@ -6,6 +6,18 @@
 
 ## 当前状态
 
+**2.1 — 全格式自测：56 个扩展名逐个打开，把打不开的和读歪的都修了（Windows / Linux 同一版号）**
+
+这一版没加新格式，专门干一件事：把 2.0 声称支持的每一个后缀都造真样本、逐个打开、逐个存回、再重新读一遍，谁出问题修谁。样本全部由我们自己的写入器或 LibreOffice 7.3.7.2 生成，cd 到 `/tmp/allfmt/corpus` 跑 `loadall` 一次过完 56 个。
+
+- 补齐两壳分派缺口（就是"双击打不开"的真正原因）：Linux 表格侧漏了 `.xlsm / .xltx / .xltm / .xlam`，幻灯侧漏了 `.pptm / .potx / .potm / .ppsx / .ppsm / .ppam / .sldx / .sldm`，文档侧漏了 `.docm / .dotx / .dotm`；Windows 表格侧漏 `.xlam`、幻灯侧漏 `.ppam / .sldx / .sldm`。同一批后缀在两边现在完全对称，打开和保存两条路都认。
+- Flat ODF 读歪：`.fodt / .fods / .fodp` 是缩进排版过的 XML，标签之间那些只有空白的换行原来被当成正文塞进去，表格格子会被灌成一堆空格（实测 `甲` `乙` 之间挤了 7 个空格）。现在只含空白且带换行的片段一律按排版空白丢掉，`<text:s>` 里的真实空格照旧保留。
+- Flat ODF 存不了：`OFDocSave` 遇到 `.fodt` 原来落到 `QrofSave`，等于把 QROF 二进制写进 `.fodt`，存完自己都读不回来。现在 `.fodt / .fods / .fodp` 走真正的单文件输出：正文构建仍用 `OdtSave / OdsSave / OdpSave` 那三套，根元素从 `office:document-content` 换成带 `office:mimetype` 的 `office:document`，直接落盘不套 zip。LibreOffice 反向读得回来（`.fodt` 转 txt 文字段段对、`.fods` 转 csv 数值对、`.fodp` 转 pdf 12 KB）。
+- ODS 一片空白列：LibreOffice 的 ods 在标签里声明 1024 列，原来 `maxCol` 直接顶到上限，打开就是 3 列内容 + 29 列空白。现在落模型前先裁掉尾部全空的行列（纯空格也算空），`s.ods` 从 5×32 变成 3×3。
+- 往返测试（打开 → 存回原格式 → 重新读）21 个组合全绿：docx / odt / fodt、xlsx / ods / fods / xlsm / xltx / xltm / xlam、pptx / odp / fodp / pptm / potx / potm / ppsx / ppsm / ppam / sldx / sldm，段数、字数、行数、列数、页数全部对齐。
+
+本版体积：Linux 二进制 672,880 B、tar.gz 1,013K、deb 762K；Windows exe / Setup / portable 见下方 Release。
+
 **2.0 — Office 全家桶里能加的格式都加上了（Windows / Linux 同一版号）**
 
 1.12 之前能吃的是三件套的正体：docx / xlsx / pptx、三套模板与启用宏的那几支、老二进制、WPS 私有、ODF、PDF、RTF、HTML、Markdown、CSV、PNM。这一版把 Office 周边那些"能读但一直没接"的格式一次补齐，全部只读进模型，写侧仍按原格式或 QROF / QREF / QRSL 另存：

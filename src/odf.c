@@ -117,6 +117,8 @@ static void CleanLines(wchar_t *w)
     *out = 0;
 }
 
+static int WOnlyWs(const wchar_t *w){while(*w){if(*w!=L' '&&*w!=L'\t'&&*w!=L'\r'&&*w!=L'\n')return 0;w++;}return 1;}
+
 static void TrimW(wchar_t *w)
 {
     if (!w) return;
@@ -132,6 +134,21 @@ static const char *SkipWs(const char *p, const char *end)
 {
     while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
     return p;
+}
+
+/* 标签之间只有排版用的空白（含换行）→ 不是正文，跳过。
+   flat ODF（.fodt/.fods/.fodp）是缩进排版过的，否则每个格子会灌进一堆空格。 */
+static int XmlPad(const char *p, int n)
+{
+    int nl = 0;
+    if (n <= 0) return 0;
+    for (int i = 0; i < n; i++)
+    {
+        char ch = p[i];
+        if (ch == '\n') nl = 1;
+        else if (ch != ' ' && ch != '\t' && ch != '\r') return 0;
+    }
+    return nl;
 }
 
 /* p 指向 '<'，找这个标签的 '>'，返回其后；失败返回 NULL */
@@ -624,7 +641,7 @@ int OdtLoadBody(QDoc *d, const char *xml, int xmlLen)
         if (!lt) break;
 
         /* 标签之间的文字 */
-        if (lt > p)
+        if (lt > p && !XmlPad(p, (int)(lt - p)))
         {
             wchar_t *w = U8ToW(p, (int)(lt - p), NULL);
             if (w)
@@ -962,6 +979,24 @@ static void RunToXmlFmt(Buf *x, const wchar_t *t, int n, const QRun *r)
 }
 
 /* 空的 ODF 包：mimetype 必须是第一个条目（store），所以顺序不能变 */
+/* flat ODF 输出：把整份 document-content 改名成 office:document 直接落盘 */
+static int FlatWrite(Buf *c, const char *p8)
+{
+    if (!c->b) return 0;
+    const char *tail = "</office:document-content>";
+    int tl = (int)strlen(tail);
+    if (c->len >= tl && !strcmp(c->b + c->len - tl, tail))
+    {
+        c->len -= tl;
+        Bs(c, "</office:document>");
+    }
+    FILE *f = fopen(p8, "wb");
+    if (!f) return 0;
+    size_t n = c->len > 0 ? fwrite(c->b, 1, (size_t)c->len, f) : 0;
+    fclose(f);
+    return (int)n == c->len;
+}
+
 static int OdfZipOut(OOZip *z, const char *mime, Buf *content, Buf *styles, Buf *meta)
 {
     Buf mf;
@@ -985,10 +1020,22 @@ static int OdfZipOut(OOZip *z, const char *mime, Buf *content, Buf *styles, Buf 
     return 1;
 }
 
+/* flat ODF（.fodt/.fods/.fodp）保存时用：整个文档写成一个 XML，根元素是 office:document */
+static int g_flatOut;
+static const char *g_flatMime;
+
 static void XmlHead(Buf *x)
 {
     Bs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    Bs(x, "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
+    if (g_flatOut)
+    {
+        Bf(x, "<office:document office:mimetype=\"%s\"", g_flatMime ? g_flatMime : "application/vnd.oasis.opendocument.text");
+    }
+    else
+    {
+        Bs(x, "<office:document-content");
+    }
+    Bs(x, " xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
           " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\""
           " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\""
           " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\""
@@ -1183,6 +1230,13 @@ int OdtSave(const QDoc *d, const wchar_t *path)
     if (curTbl >= 0) Bs(&c, "</table:table-row></table:table>");
     Bs(&c, "</office:text></office:body></office:document-content>");
 
+    if (g_flatOut)
+    {
+        int fr = FlatWrite(&c, p8);
+        free(c.b); free(sty.b);
+        return fr;
+    }
+
     Buf st, mt;
     memset(&st, 0, sizeof(st));
     memset(&mt, 0, sizeof(mt));
@@ -1231,7 +1285,8 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
         if (!lt) break;
 
         /* 文字：只收当前格里 */
-        if (lt > p && cellActive && !numLock && row >= 0 && col < ODS_MAXCOL)
+        if (lt > p && cellActive && !numLock && row >= 0 && col < ODS_MAXCOL &&
+            !XmlPad(p, (int)(lt - p)))
         {
             wchar_t *w = U8ToW(p, (int)(lt - p), NULL);
             if (w)
@@ -1390,6 +1445,32 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
         p = te;
     }
 
+    /* 尾部全空的行列裁掉：ODS 常把 1024 列/上千行声明在标签里，不裁会显示成大片空白 */
+    if (maxCol > ODS_MAXCOL) maxCol = ODS_MAXCOL;
+#define OdsBlank(cc) (!(cc)->t || !(cc)->t[0] || WOnlyWs((cc)->t))
+    while (maxCol > 1)
+    {
+        int c = maxCol - 1, empty = 1;
+        for (int r = 0; r <= maxRow && empty; r++)
+        {
+            OdsCell *cc = &cells[r * ODS_MAXCOL + c];
+            if (!OdsBlank(cc) || cc->spanC > 1 || cc->spanR > 1) empty = 0;
+        }
+        if (!empty) break;
+        maxCol--;
+    }
+    while (maxRow > 0)
+    {
+        int r = maxRow, empty = 1;
+        for (int c = 0; c < maxCol && empty; c++)
+        {
+            OdsCell *cc = &cells[r * ODS_MAXCOL + c];
+            if (!OdsBlank(cc) || cc->spanC > 1 || cc->spanR > 1) empty = 0;
+        }
+        if (!empty) break;
+        maxRow--;
+    }
+
     /* 落进模型 */
     int rows = maxRow + 1, cols = maxCol;
     if (rows < 1) rows = 1;
@@ -1512,6 +1593,13 @@ int OdsSave(const QRef *s, const wchar_t *path)
         Bs(&c, "</table:table-row>");
     }
     Bs(&c, "</table:table></office:spreadsheet></office:body></office:document-content>");
+
+    if (g_flatOut)
+    {
+        int fr = FlatWrite(&c, p8);
+        free(c.b); free(sty.b);
+        return fr;
+    }
 
     Buf st, mt;
     memset(&st, 0, sizeof(st));
@@ -1862,6 +1950,13 @@ int OdpSave(const QSl *d, const wchar_t *path)
         Bs(&c, "</office:presentation></office:body></office:document-content>");
     }
 
+    if (g_flatOut)
+    {
+        int fr = FlatWrite(&c, p8);
+        free(c.b); free(sty.b);
+        return fr;
+    }
+
     Buf st, mt;
     memset(&st, 0, sizeof(st));
     memset(&mt, 0, sizeof(mt));
@@ -1876,4 +1971,35 @@ int OdpSave(const QSl *d, const wchar_t *path)
     OOZipFree(&z);
     free(c.b); free(st.b); free(mt.b); free(sty.b);
     return ok;
+}
+
+/* flat ODF（.fodt/.fods/.fodp）：同一套正文构建，落成单文件 XML */
+int OdtSaveFlat(const QDoc *d, const wchar_t *path)
+{
+    g_flatOut = 1;
+    g_flatMime = "application/vnd.oasis.opendocument.text";
+    int r = OdtSave(d, path);
+    g_flatOut = 0;
+    g_flatMime = NULL;
+    return r;
+}
+
+int OdsSaveFlat(const QRef *s, const wchar_t *path)
+{
+    g_flatOut = 1;
+    g_flatMime = "application/vnd.oasis.opendocument.spreadsheet";
+    int r = OdsSave(s, path);
+    g_flatOut = 0;
+    g_flatMime = NULL;
+    return r;
+}
+
+int OdpSaveFlat(const QSl *d, const wchar_t *path)
+{
+    g_flatOut = 1;
+    g_flatMime = "application/vnd.oasis.opendocument.presentation";
+    int r = OdpSave(d, path);
+    g_flatOut = 0;
+    g_flatMime = NULL;
+    return r;
 }

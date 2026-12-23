@@ -48,7 +48,7 @@
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.0"
+#define APP_VER L"2.1"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3226,6 +3226,7 @@ static BOOL LoadAny(const wchar_t *path)
     }
 
     if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", L".ods", L".fods") ||
+        EndsWithI(path, L".xlam") ||
         (EndsWithI(path, L".xml") && XmlProbe(path) == 2))
     {
         QRef tmp;
@@ -3242,6 +3243,7 @@ static BOOL LoadAny(const wchar_t *path)
     }
 
     if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm") ||
+        ExtIn6(path, L".ppam", L".sldx", L".sldm", NULL, NULL, NULL) ||
         EndsWithI(path, L".odp") || EndsWithI(path, L".fodp"))
     {
         QSl tmp;

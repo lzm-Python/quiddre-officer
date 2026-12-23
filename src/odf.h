@@ -32,6 +32,11 @@ int OdsSave(const QRef *s, const wchar_t *path);
 int OdpLoad(QSl *d, const wchar_t *path);
 int OdpSave(const QSl *d, const wchar_t *path);
 
+/* flat ODF（.fodt/.fods/.fodp）单文件输出 */
+int OdtSaveFlat(const QDoc *d, const wchar_t *path);
+int OdsSaveFlat(const QRef *s, const wchar_t *path);
+int OdpSaveFlat(const QSl *d, const wchar_t *path);
+
 #ifdef __cplusplus
 }
 #endif

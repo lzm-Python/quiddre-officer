@@ -265,6 +265,7 @@ static int ExportDeck(const QSl *d, const wchar_t *path)
 int OFDocSave(const QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
+    if (k == OO_FODT) return OdtSaveFlat(d, path);
     if (k == OO_DOCX) return ExportDoc(d, path);
     if (k == OO_MD) return MdSave(d, path);
     if (k == OO_RTF) return RtfSave(d, path);
@@ -290,6 +291,7 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
 int OFSheetSave(const QRef *s, const wchar_t *path)
 {
     int k = OFKind(path);
+    if (k == OO_FODS) return OdsSaveFlat(s, path);
     if (k == OO_XLSX) return ExportSheet(s, path);
     if (k == OO_CSV) return QCsvSave(s, path, QCsvSepFor(path), 1);
     if (k == OO_JSON) return JsonSaveSheet(s, path);
@@ -307,6 +309,7 @@ int OFSheetSave(const QRef *s, const wchar_t *path)
 int OFDeckSave(const QSl *d, const wchar_t *path)
 {
     int k = OFKind(path);
+    if (k == OO_FODP) return OdpSaveFlat(d, path);
     if (k == OO_PPTX) return ExportDeck(d, path);
     if (k == OO_ODP)
     {

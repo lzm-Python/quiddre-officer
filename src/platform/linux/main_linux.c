@@ -49,7 +49,7 @@
 #include "pngenc.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.0"
+#define APP_VER  "2.1"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -698,7 +698,14 @@ static void DoNew(void)
 
 static void DoOpenPath(const char *path)
 {
-    if (QrefIsPath(path)) { QrefOpenPath(path); return; }
+    /* .xml 两种都可能：先探内容，Excel 2003 走表格，Word 2003 交给下面的文档分支 */
+    if (ExtIs(path, ".xml"))
+    {
+        wchar_t wx[1024];
+        U2W(path, wx, 1024);
+        if (XmlProbe(wx) == 2) { QrefOpenPath(path); return; }
+    }
+    else if (QrefIsPath(path)) { QrefOpenPath(path); return; }
     if (QslIsPath(path)) { QslOpenPath(path); return; }
     wchar_t wp[1024];
     U2W(path, wp, 1024);
@@ -724,6 +731,7 @@ static void DoOpenPath(const char *path)
     int isWpl = ExtIs(path, ".wpl");
     int isOfdFmt = ExtIs(path, ".ofd");
     int isDocBin = ExtIs(path, ".doc");
+    int isOoxDoc = isDocx || ExtIs(path, ".docm") || ExtIs(path, ".dotx") || ExtIs(path, ".dotm");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
                    ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri") ||
                    ExtIs(path, ".fodt") || ExtIs(path, ".mht") || ExtIs(path, ".mhtml");
@@ -731,7 +739,7 @@ static void DoOpenPath(const char *path)
     int isXmlDoc = ExtIs(path, ".xml") && XmlProbe(wp) == 1;
     int ok;
     if (isMd) ok = MdLoad(&nd, wp);
-    else if (isDocx) ok = QDocxLoad(&nd, wp);
+    else if (isOoxDoc) ok = QDocxLoad(&nd, wp);
     else if (isRtf) ok = RtfLoad(&nd, wp);
     else if (isPdf) ok = PdfLoad(&nd, wp);
     else if (isHtml) ok = HtmlLoad(&nd, wp);
@@ -2662,6 +2670,8 @@ static void SwapExt(char *path, const char *newext)
 static int QrefIsPath(const char *path)
 {
     return ExtIs(path, ".qref") || ExtIs(path, ".xlsx") || ExtIs(path, ".ods") ||
+           ExtIs(path, ".fods") || ExtIs(path, ".xlsm") || ExtIs(path, ".xltx") ||
+           ExtIs(path, ".xltm") || ExtIs(path, ".xlam") ||
            ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json") ||
            ExtIs(path, ".xls") || ExtIs(path, ".xlsb");
 }
@@ -2767,7 +2777,8 @@ static void QrefOpenPath(const char *path)
         U2W(path, wx, 1024);
         isXmlSheet = (XmlProbe(wx) == 2);
     }
-    int isXlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".ods") ||
+    int isXlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".xlsm") || ExtIs(path, ".xltx") ||
+                 ExtIs(path, ".xltm") || ExtIs(path, ".xlam") || ExtIs(path, ".ods") ||
                  ExtIs(path, ".fods") || isXmlSheet;
     if (isXlsx)
     {
@@ -2839,7 +2850,8 @@ static void QrefSavePath(const char *path0)
         Say(m);
         return;
     }
-    if (ExtIs(path, ".xlsx") || ExtIs(path, ".ods"))
+    if (ExtIs(path, ".xlsx") || ExtIs(path, ".xlsm") || ExtIs(path, ".xltx") ||
+        ExtIs(path, ".xltm") || ExtIs(path, ".xlam") || ExtIs(path, ".ods"))
     {
         wchar_t wp[1024];
         U2W(path, wp, 1024);
@@ -3393,7 +3405,10 @@ static void SlideMode(int on)
 
 static int QslIsPath(const char *path)
 {
-    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx") || ExtIs(path, ".odp") ||
+    return ExtIs(path, ".qrsl") || ExtIs(path, ".pptx") || ExtIs(path, ".pptm") ||
+           ExtIs(path, ".potx") || ExtIs(path, ".potm") || ExtIs(path, ".ppsx") ||
+           ExtIs(path, ".ppsm") || ExtIs(path, ".ppam") || ExtIs(path, ".sldx") ||
+           ExtIs(path, ".sldm") || ExtIs(path, ".odp") || ExtIs(path, ".fodp") ||
            ExtIs(path, ".ppt");
 }
 
@@ -3421,7 +3436,10 @@ static void QslOpenPath(const char *path)
             return;
         }
     }
-    int isPptx = ExtIs(path, ".pptx") || ExtIs(path, ".odp") || ExtIs(path, ".fodp");
+    int isPptx = ExtIs(path, ".pptx") || ExtIs(path, ".pptm") || ExtIs(path, ".potx") ||
+                 ExtIs(path, ".potm") || ExtIs(path, ".ppsx") || ExtIs(path, ".ppsm") ||
+                 ExtIs(path, ".ppam") || ExtIs(path, ".sldx") || ExtIs(path, ".sldm") ||
+                 ExtIs(path, ".odp") || ExtIs(path, ".fodp");
     if (isPptBin)
     {
         /* 上面已经导进来了，这里什么都不做 */
@@ -3478,7 +3496,10 @@ static void QslSavePath(const char *path0)
         Say("已存回 PowerPoint 97-2003（.ppt）");
         return;
     }
-    if (ExtIs(path, ".pptx") || ExtIs(path, ".odp"))
+    if (ExtIs(path, ".pptx") || ExtIs(path, ".pptm") || ExtIs(path, ".potx") ||
+        ExtIs(path, ".potm") || ExtIs(path, ".ppsx") || ExtIs(path, ".ppsm") ||
+        ExtIs(path, ".ppam") || ExtIs(path, ".sldx") || ExtIs(path, ".sldm") ||
+        ExtIs(path, ".odp"))
     {
         wchar_t wp[1024];
         U2W(path, wp, 1024);
