@@ -47,9 +47,10 @@
 #include "pptp.h"
 #include "pnm.h"
 #include "pngenc.h"
+#include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.1.1"
+#define APP_VER  "2.2"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -731,6 +732,8 @@ static void DoOpenPath(const char *path)
     int isWpl = ExtIs(path, ".wpl");
     int isOfdFmt = ExtIs(path, ".ofd");
     int isDocBin = ExtIs(path, ".doc");
+    int isEml = ExtIs(path, ".eml");      /* 2.2：邮件 */
+    int isSxw = ExtIs(path, ".sxw");      /* 2.2：StarOffice 1.x 文档 */
     int isOoxDoc = isDocx || ExtIs(path, ".docm") || ExtIs(path, ".dotx") || ExtIs(path, ".dotm");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
                    ExtIs(path, ".prc") || ExtIs(path, ".pdb") || ExtIs(path, ".wri") ||
@@ -745,6 +748,8 @@ static void DoOpenPath(const char *path)
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
     else if (isWpl) ok = WplLoad(&nd, wp);
+    else if (isEml) ok = EmlLoad(&nd, wp);
+    else if (isSxw) ok = SxwLoad(&nd, wp);
     else if (isDocBin)
     {
         ok = OldBinLoadDoc(&nd, path);
@@ -810,6 +815,20 @@ static void DoSavePath(const char *path0)
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
     wchar_t wp[1024];
+    if (ExtIs(path, ".sxw"))
+    {
+        Say("StarOffice 1.x 是只读导入，请另存为 .docx / .qrof");
+        return;
+    }
+    if (ExtIs(path, ".eml"))
+    {
+        U2W(path, wp, 1024);
+        BakUp(path);
+        if (!EmlSave(&g_doc, wp)) { Say("邮件写不进去，看看路径"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回邮件（.eml，RFC 822）");
+        return;
+    }
     if (ExtIs(path, ".doc"))
     {
         BakUp(path);
@@ -2625,6 +2644,16 @@ static const char *ExtAliasWps(const char *e)
     if (!strcmp(e, ".wps") || !strcmp(e, ".wpt")) return ".doc";
     if (!strcmp(e, ".et")  || !strcmp(e, ".ett")) return ".xls";
     if (!strcmp(e, ".dps") || !strcmp(e, ".dpt")) return ".ppt";
+    /* 2.2：老 Office 模板与同族后缀，容器和正体完全一样，做成别名最省事 */
+    if (!strcmp(e, ".dot")) return ".doc";
+    if (!strcmp(e, ".xlt")) return ".xls";
+    if (!strcmp(e, ".pot")) return ".ppt";
+    if (!strcmp(e, ".ott")) return ".odt";
+    if (!strcmp(e, ".ots")) return ".ods";
+    if (!strcmp(e, ".otp")) return ".odp";
+    if (!strcmp(e, ".text")) return ".txt";
+    if (!strcmp(e, ".mdown") || !strcmp(e, ".mkd")) return ".md";
+    if (!strcmp(e, ".xhtml")) return ".html";
     return e;
 }
 
@@ -2673,7 +2702,10 @@ static int QrefIsPath(const char *path)
            ExtIs(path, ".fods") || ExtIs(path, ".xlsm") || ExtIs(path, ".xltx") ||
            ExtIs(path, ".xltm") || ExtIs(path, ".xlam") ||
            ExtIs(path, ".csv") || ExtIs(path, ".tsv") || ExtIs(path, ".json") ||
-           ExtIs(path, ".xls") || ExtIs(path, ".xlsb");
+           ExtIs(path, ".xls") || ExtIs(path, ".xlsb") ||
+           ExtIs(path, ".slk") || ExtIs(path, ".dif") || ExtIs(path, ".dbf") ||
+           ExtIs(path, ".sxc") || ExtIs(path, ".wk1") || ExtIs(path, ".wk3") ||
+           ExtIs(path, ".123");
 }
 
 static void QrefOpenPath(const char *path)
@@ -2770,6 +2802,41 @@ static void QrefOpenPath(const char *path)
         Say(m);
         return;
     }
+    /* 2.2：SYLK / DIF / dBASE / StarOffice Calc / Lotus 1-2-3 */
+    if (ExtIs(path, ".slk") || ExtIs(path, ".dif") || ExtIs(path, ".dbf") ||
+        ExtIs(path, ".sxc") || ExtIs(path, ".wk1") || ExtIs(path, ".wk3") || ExtIs(path, ".123"))
+    {
+        wchar_t wp2[1024];
+        U2W(path, wp2, 1024);
+        int sok = 0, ro = 0;
+        const char *nm = "表格";
+        if (ExtIs(path, ".slk")) { sok = SlkLoad(&tmp, wp2); nm = "SYLK"; }
+        else if (ExtIs(path, ".dif")) { sok = DifLoad(&tmp, wp2); nm = "DIF"; }
+        else if (ExtIs(path, ".dbf")) { sok = DbfLoad(&tmp, wp2); nm = "dBASE"; }
+        else if (ExtIs(path, ".sxc")) { sok = SxcLoad(&tmp, wp2); nm = "StarOffice Calc"; ro = 1; }
+        else if (ExtIs(path, ".wk1")) { sok = LotusLoad(&tmp, wp2); nm = "Lotus 1-2-3"; ro = 1; }
+        else if (ExtIs(path, ".wk3")) { sok = LotusLoad(&tmp, wp2); nm = "Lotus 1-2-3"; ro = 1; }
+        else { sok = LotusLoad(&tmp, wp2); nm = "Lotus 1-2-3"; ro = 1; }
+        if (!sok)
+        {
+            QRefFree(&tmp);
+            char em[260];
+            snprintf(em, sizeof(em), "这个 %s 表格读不出来（空文件、加密或损坏）", nm);
+            Say(em);
+            return;
+        }
+        if (g_sheetInit) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInit = 1;
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_shScroll = g_shScrollX = 0;
+        SheetMode(1);
+        char mm[320];
+        if (ro) snprintf(mm, sizeof(mm), "已导入 %s（只读，Ctrl+S 另存为 QREF / XLSX）：%s", nm, path);
+        else snprintf(mm, sizeof(mm), "已打开 %s（Ctrl+S 直接回写）：%s", nm, path);
+        Say(mm);
+        return;
+    }
     int isXmlSheet = 0;
     if (ExtIs(path, ".xml"))
     {
@@ -2812,6 +2879,24 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".sxc") || ExtIs(path, ".wk1") || ExtIs(path, ".wk3") || ExtIs(path, ".123"))
+    {
+        Say("这个格式是只读导入（StarOffice Calc / Lotus 1-2-3），请另存为 .xlsx / .qref");
+        return;
+    }
+    if (ExtIs(path, ".slk") || ExtIs(path, ".dif") || ExtIs(path, ".dbf"))
+    {
+        wchar_t wp2[1024];
+        U2W(path, wp2, 1024);
+        BakUp(path);
+        int sok = ExtIs(path, ".slk") ? SlkSave(&g_sheet, wp2)
+                : ExtIs(path, ".dif") ? DifSave(&g_sheet, wp2) : DbfSave(&g_sheet, wp2);
+        if (!sok) { Say("这个交换格式写不进去，看看路径"); return; }
+        snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+        g_sheet.dirty = 0;
+        Say(ExtIs(path, ".slk") ? "已存回 SYLK（.slk）" : (ExtIs(path, ".dif") ? "已存回 DIF（.dif）" : "已存回 dBASE（.dbf）"));
+        return;
+    }
     if (ExtIs(path, ".xls"))
     {
         BakUp(path);
@@ -3409,7 +3494,7 @@ static int QslIsPath(const char *path)
            ExtIs(path, ".potx") || ExtIs(path, ".potm") || ExtIs(path, ".ppsx") ||
            ExtIs(path, ".ppsm") || ExtIs(path, ".ppam") || ExtIs(path, ".sldx") ||
            ExtIs(path, ".sldm") || ExtIs(path, ".odp") || ExtIs(path, ".fodp") ||
-           ExtIs(path, ".ppt");
+           ExtIs(path, ".ppt") || ExtIs(path, ".sxi");
 }
 
 static void QslOpenPath(const char *path)
@@ -3444,7 +3529,7 @@ static void QslOpenPath(const char *path)
     {
         /* 上面已经导进来了，这里什么都不做 */
     }
-    else if (isPptx)
+    else if (isPptx || ExtIs(path, ".sxi"))
     {
         wchar_t wp[1024];
         U2W(path, wp, 1024);
@@ -3483,6 +3568,11 @@ static void QslSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    if (ExtIs(path, ".sxi"))
+    {
+        Say("StarOffice Impress 是只读导入，请另存为 .pptx / .qrsl");
+        return;
+    }
     if (ExtIs(path, ".ppt"))
     {
         BakUp(path);

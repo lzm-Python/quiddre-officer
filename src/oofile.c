@@ -7,6 +7,7 @@
  *   覆盖写之前先复制一份 .bak。
  */
 #include "oofile.h"
+#include "ext22.h"
 #include "more.h"
 #include "wpl.h"
 #include "md.h"
@@ -91,6 +92,13 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".epub")) return OO_EPUB;
     if (EndsI(path, L".prc") || EndsI(path, L".pdb")) return OO_PRC;
     if (EndsI(path, L".wri")) return OO_WRI;
+    /* 2.2：同族后缀 */
+    if (EndsI(path, L".ott")) return OO_ODT;      /* ODF 模板，和 odt 同构 */
+    if (EndsI(path, L".ots")) return OO_ODS;
+    if (EndsI(path, L".otp")) return OO_ODP;
+    if (EndsI(path, L".xhtml")) return OO_HTML;
+    if (EndsI(path, L".text")) return OO_TXT;
+    if (EndsI(path, L".mdown") || EndsI(path, L".mkd")) return OO_MD;
     return OO_NONE;
 }
 
@@ -131,6 +139,9 @@ static void Backup(const wchar_t *path)
 int OFDocOpen(QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
+    /* 2.2：邮件存档与 StarOffice 1.x 文档 */
+    if (EndsI(path, L".eml")) return EmlLoad(d, path);
+    if (EndsI(path, L".sxw")) return SxwLoad(d, path);
     if (k == OO_FODT) return FodtLoad(d, path);
     if (k == OO_MHT)  return MhtLoad(d, path);
     if (k == OO_NONE && XmlProbe(path) == 1) return WmlLoad(d, path);
@@ -146,6 +157,12 @@ int OFSheetOpen(QRef *s, const wchar_t *path)
 {
     char u8[1024];
     int k = OFKind(path);
+    /* 2.2：表格交换格式、dBASE、StarOffice Calc、Lotus 1-2-3 */
+    if (EndsI(path, L".slk")) return SlkLoad(s, path);
+    if (EndsI(path, L".dif")) return DifLoad(s, path);
+    if (EndsI(path, L".dbf")) return DbfLoad(s, path);
+    if (EndsI(path, L".sxc")) return SxcLoad(s, path);
+    if (EndsI(path, L".wk1") || EndsI(path, L".wk3") || EndsI(path, L".123")) return LotusLoad(s, path);
     if (k == OO_ODS) return OdsLoad(s, path);
     if (k == OO_FODS) return FodsLoad(s, path);
     if (k == OO_NONE && XmlProbe(path) == 2) return SpmlLoad(s, path);
@@ -158,6 +175,7 @@ int OFDeckOpen(QSl *d, const wchar_t *path)
 {
     char u8[1024];
     int k = OFKind(path);
+    if (EndsI(path, L".sxi")) return SxiLoad(d, path);       /* 2.2：StarOffice Impress */
     if (k == OO_ODP) return OdpLoad(d, path);
     if (k == OO_FODP) return FodpLoad(d, path);
     if (k != OO_PPTX) return 0;
@@ -265,6 +283,8 @@ static int ExportDeck(const QSl *d, const wchar_t *path)
 int OFDocSave(const QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
+    if (EndsI(path, L".eml")) { Backup(path); return EmlSave(d, path); }   /* 2.2：邮件只存正文与头部 */
+    if (EndsI(path, L".sxw")) return 0;                                    /* StarOffice 1.x 只读导入 */
     if (k == OO_FODT) return OdtSaveFlat(d, path);
     if (k == OO_DOCX) return ExportDoc(d, path);
     if (k == OO_MD) return MdSave(d, path);
@@ -291,6 +311,11 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
 int OFSheetSave(const QRef *s, const wchar_t *path)
 {
     int k = OFKind(path);
+    if (EndsI(path, L".slk")) { Backup(path); return SlkSave(s, path); }
+    if (EndsI(path, L".dif")) { Backup(path); return DifSave(s, path); }
+    if (EndsI(path, L".dbf")) { Backup(path); return DbfSave(s, path); }
+    if (EndsI(path, L".sxc") || EndsI(path, L".wk1") || EndsI(path, L".wk3") ||
+        EndsI(path, L".123")) return 0;                                    /* 只读导入 */
     if (k == OO_FODS) return OdsSaveFlat(s, path);
     if (k == OO_XLSX) return ExportSheet(s, path);
     if (k == OO_CSV) return QCsvSave(s, path, QCsvSepFor(path), 1);
