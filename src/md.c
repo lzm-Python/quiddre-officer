@@ -24,7 +24,17 @@ static wchar_t *ReadText(const wchar_t *path, int *outLen)
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     DWORD sz = GetFileSize(h, NULL);
-    if (sz == 0 || sz > 64u * 1024u * 1024u) { CloseHandle(h); return NULL; }
+    if (sz > 64u * 1024u * 1024u) { CloseHandle(h); return NULL; }
+    if (sz == 0)
+    {
+        /* 0 字节：给一个空宽字符串，调用方按空白文档处理 */
+        CloseHandle(h);
+        wchar_t *e = (wchar_t *)malloc(sizeof(wchar_t));
+        if (!e) return NULL;
+        e[0] = 0;
+        *outLen = 0;
+        return e;
+    }
 
     unsigned char *b = (unsigned char *)malloc(sz);
     if (!b) { CloseHandle(h); return NULL; }
@@ -536,7 +546,8 @@ int MdLoad(QDoc *d, const wchar_t *path)
 {
     int n = 0;
     wchar_t *t = ReadText(path, &n);
-    if (!t || n <= 0) { free(t); return 0; }
+    if (!t) return 0;
+    if (n <= 0) { free(t); QDocClear(d); return 1; }   /* 0 字节文件当空白文档打开，不报错 */
 
     /* 拆行 */
     Line *ls = (Line *)malloc(((size_t)n + 1) * sizeof(Line));

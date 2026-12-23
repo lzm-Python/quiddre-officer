@@ -192,7 +192,24 @@ int QCsvLoad(QRef *s, const QREF_PATH *path, wchar_t sep)
 {
     int n = 0;
     unsigned char *b = Slurp(path, &n);
-    if (!b) return 0;
+    if (!b)
+    {
+        /* 分不清"文件不存在"和"0 字节空表"：再开一次看长度 */
+        FILE *f0 = Cfopen(path,
+#ifdef _WIN32
+                          L"rb"
+#else
+                          "rb"
+#endif
+        );
+        if (!f0) return 0;
+        fseek(f0, 0, SEEK_END);
+        long sz0 = ftell(f0);
+        fclose(f0);
+        if (sz0 != 0) return 0;
+        QRefReset(s, 1, 1);     /* 0 字节 csv/tsv 给一个 1x1 空格子，能直接打字 */
+        return 1;
+    }
 
     int wn = 0;
     wchar_t *w = ToWide(b, n, &wn);

@@ -1114,6 +1114,7 @@ int QRefLoad(QRef *s, const QREF_PATH *path)
     int len = 0;
     char *raw = ReadAll(path, &len);
     if (!raw) return 0;
+    if (len <= 0) { free(raw); QRefReset(s, 1, 1); return 1; }   /* 0 字节 .qref 给一个 1x1 空格子 */
 
     int off = 0;
     if (len >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB &&

@@ -1119,7 +1119,24 @@ int HtmlLoad(QDoc *d, const wchar_t *path)
 {
     int n = 0;
     wchar_t *s = ReadAllW(path, &n);
-    if (!s || n <= 0) { free(s); return 0; }
+    if (!s)
+    {
+        /* 0 字节 .html：给一份空白文档，别报不支持 */
+        FILE *f0 = NULL;
+#ifdef _WIN32
+        f0 = _wfopen(path, L"rb");
+#else
+        f0 = fopen((const char *)path, "rb");
+#endif
+        if (!f0) return 0;
+        fseek(f0, 0, SEEK_END);
+        long sz0 = ftell(f0);
+        fclose(f0);
+        if (sz0 != 0) return 0;
+        QDocClear(d);
+        return 1;
+    }
+    if (n <= 0) { free(s); QDocClear(d); return 1; }   /* 空 .html 给一份空白文档 */
 
     static HCtx h;
     memset(&h, 0, sizeof(h));

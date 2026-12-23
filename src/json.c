@@ -104,7 +104,8 @@ static wchar_t *JReadAll(const wchar_t *path, int *outN)
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     DWORD sz = GetFileSize(h, NULL);
-    if (sz == 0 || sz > 64u * 1024u * 1024u) { CloseHandle(h); return NULL; }
+    if (sz > 64u * 1024u * 1024u) { CloseHandle(h); return NULL; }
+    if (sz == 0) { CloseHandle(h); wchar_t *e0 = (wchar_t *)malloc(sizeof(wchar_t)); if (!e0) return NULL; e0[0] = 0; *outN = 0; return e0; }
 
     unsigned char *b = (unsigned char *)malloc(sz);
     if (!b) { CloseHandle(h); return NULL; }
@@ -497,7 +498,8 @@ int JsonLoadSheet(QRef *s, const wchar_t *path)
 {
     int n = 0;
     wchar_t *t = JReadAll(path, &n);
-    if (!t || n <= 0) { free(t); return 0; }
+    if (!t) return 0;
+    if (n <= 0) { free(t); QRefReset(s, 1, 1); return 1; }   /* 0 字节 json 给一个 1x1 空格子 */
 
     JP p;
     p.p = t;

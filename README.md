@@ -6,6 +6,21 @@
 
 ## 当前状态
 
+**2.1.1 — 0 字节文件不再报"不支持这个格式"（Windows / Linux 同一版号）**
+
+用户双击桌面上那个 0 字节的 `.md`，弹"读不出来"。查下来不是关联坏，也不是 md 解析坏，是我们的加载器对 0 字节文件一律判失败——新建一个空文本文件、把后缀改成 `.md / .txt / .csv / .rtf / .html / .json / .qrof / .qref / .qrsl / .wpl`，双击就是一句"不支持"。记事本能打开的东西我们打不开，这是缺陷不是特性。
+
+改成：0 字节一律按"空白文档"打开，直接就能打字。
+
+- `.md`：`ReadText` 原来对 `sz == 0` 直接返回 NULL，调用方走失败分支；现在返回空宽字符串，`MdLoad` 拿到 0 字就 `QDocClear` 交出空白文档。
+- `.txt`、`.rtf`、`.html / .htm`、`.wpl`：同样补零字节分支，`ReadAllW` 探不到内容时二次探文件长度，为 0 就当空白文档。
+- `.csv / .tsv`：`Slurp` 对空文件返回 NULL，分不清"文件不存在"和"空表"，再 fopen 一次看长度，0 就给一个 1×1 的空格子。
+- `.json`、`.qrof`、`.qref`、`.qrsl`：`JReadAll / QrofLoad / QRefLoad / QSlLoad` 各自补零字节分支，分别给 1×1 空格子、空白文档、空白文档、一张空白首页。
+
+实测（Windows 装好版 2.1.1，12 个 0 字节文件逐个走关联双击）：`.md .txt .csv .tsv .rtf .html .htm .json .qrof .qref .qrsl .wpl` 全部落到 `<文件名> - Quiddre Officer`；桌面上那个真实的 `新建文本文档.md`（0 字节）双击直接进编辑。非空样本回归同批：fodt / fods / fodp / pptm / sldm / xlam / docm / doc / xls / ppt / md 11 个全开；Linux 侧 `loadall` 56 个格式重跑 56 OK / 0 FAIL。
+
+本版体积：Windows exe 1,736,087 B、Setup 2,419,590 B、portable 1,279,095 B；Linux 二进制 672,880 B、tar.gz 1,013K、deb 762K。
+
 **2.1 — 全格式自测：56 个扩展名逐个打开，把打不开的和读歪的都修了（Windows / Linux 同一版号）**
 
 这一版没加新格式，专门干一件事：把 2.0 声称支持的每一个后缀都造真样本、逐个打开、逐个存回、再重新读一遍，谁出问题修谁。样本全部由我们自己的写入器或 LibreOffice 7.3.7.2 生成，cd 到 `/tmp/allfmt/corpus` 跑 `loadall` 一次过完 56 个。

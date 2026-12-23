@@ -130,7 +130,8 @@ int TxtLoad(QDoc *d, const wchar_t *path)
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     DWORD sz = GetFileSize(h, NULL);
-    if (sz == 0 || sz > 128u * 1024u * 1024u) { CloseHandle(h); return 0; }
+    if (sz > 128u * 1024u * 1024u) { CloseHandle(h); return 0; }
+    if (sz == 0) { CloseHandle(h); QDocClear(d); return 1; }   /* 空 .txt 给一份空白文档 */
 
     unsigned char *b = (unsigned char *)malloc(sz);
     if (!b) { CloseHandle(h); return 0; }

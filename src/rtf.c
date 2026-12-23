@@ -931,7 +931,17 @@ int RtfLoad(QDoc *d, const wchar_t *path)
 {
     unsigned char *b = NULL;
     int n = 0;
-    if (!ReadAllW(path, &b, &n)) return 0;
+    if (!ReadAllW(path, &b, &n))
+    {
+        /* 0 字节的 .rtf（新建空文件改后缀）当空白文档，别直接报不支持 */
+        HANDLE h0 = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (h0 == INVALID_HANDLE_VALUE) return 0;
+        DWORD sz0 = GetFileSize(h0, NULL);
+        CloseHandle(h0);
+        if (sz0 != 0) return 0;
+        QDocClear(d);
+        return 1;
+    }
 
     Rd r;
     memset(&r, 0, sizeof(r));

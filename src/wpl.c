@@ -137,7 +137,22 @@ int WplLoad(QDoc *d, const wchar_t *path)
 {
     int n = 0;
     wchar_t *w = WReadAllW(path, &n);
-    if (!w) return 0;
+    if (!w)
+    {
+        /* 0 字节 .wpl：当空白文档 */
+#ifdef _WIN32
+        FILE *f0 = _wfopen(path, L"rb");
+#else
+        FILE *f0 = fopen(path, "rb");
+#endif
+        if (!f0) return 0;
+        fseek(f0, 0, SEEK_END);
+        long sz0 = ftell(f0);
+        fclose(f0);
+        if (sz0 != 0) return 0;
+        QDocClear(d);
+        return 1;
+    }
 
     QDocClear(d);
 

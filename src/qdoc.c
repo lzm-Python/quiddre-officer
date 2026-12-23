@@ -1451,7 +1451,8 @@ int QrofLoad(QDoc *d, const wchar_t *path)
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     DWORD size = GetFileSize(h, NULL), got = 0;
-    if (size == 0 || size > 32 * 1024 * 1024) { CloseHandle(h); return 0; }
+    if (size > 32 * 1024 * 1024) { CloseHandle(h); return 0; }
+    if (size == 0) { CloseHandle(h); QDocClear(d); return 1; }   /* 0 字节 .qrof 当空白文档 */
     char *raw = (char *)malloc(size + 1);
     ReadFile(h, raw, size, &got, NULL);
     CloseHandle(h);

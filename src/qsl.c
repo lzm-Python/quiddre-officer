@@ -608,6 +608,10 @@ int QSlLoad(QSl *d, const QSL_PATH *path)
     FILE *f = fopen(path, "rb");
 #endif
     if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz <= 0) { fclose(f); QSlInit(d); return 1; }   /* 0 字节 .qrsl 给一张空白首页 */
 
     QSl nd;
     memset(&nd, 0, sizeof(nd));
