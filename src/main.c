@@ -2614,7 +2614,7 @@ static BOOL EndsWithI(const wchar_t *s, const wchar_t *suffix)
 
 static void SetTitle(void)
 {
-    const wchar_t *f = (g_pageTab == 1) ? g_sheetFile : g_file;
+    const wchar_t *f = (g_pageTab == 1) ? g_sheetFile : (g_pageTab == 2 ? g_deckFile : g_file);
     if (!f[0]) { SetWindowTextW(g_main, APP_NAME L" - 未命名"); return; }
 
     /* 标题只放文件名，完整路径留在状态栏 */
