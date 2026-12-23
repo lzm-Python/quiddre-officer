@@ -6,6 +6,31 @@
 
 ## 当前状态
 
+**2.2 — 一二三档新格式一次接完：模板后缀、表格交换、邮件、StarOffice 1.x、Lotus 1-2-3（Windows / Linux 同一版号）**
+
+这一版按"一二三档全做"的要求，把能自己实现的冷门格式全部落地，新增 `src/ext22.c / ext22.h`（零第三方库，纯 C）。
+
+第一档 · 同族后缀（容器和正体一样，读写都通）：
+- 老模板 `.dot .xlt .pot` —— 走 doc / xls / ppt 的同一套二进制通道，打开和存回原格式都认。
+- ODF 模板 `.ott .ots .otp` —— 走 ODT / ODS / ODP 同一套读写。
+- 别名后缀 `.text`（纯文本）、`.mdown / .mkd`（Markdown）、`.xhtml`（HTML）。
+
+第二档 · 表格交换与邮件：
+- `.slk`（SYLK）、`.dif`（DIF）、`.dbf`（dBASE III）读写双向，进 QREF 表格模型，改完能存回原格式。
+- `.eml` 邮件：读头部 Subject/From/Date（含 RFC2047 编码、base64、quoted-printable、charset 判定），正文进文档；写侧输出 `text/plain; charset=UTF-8` + `8bit`。
+
+第三档 · StarOffice 与 Lotus：
+- `.sxw / .sxc / .sxi`（StarOffice 1.x）：读 zip 里的 `content.xml`，分别喂 Writer / Calc / Impress 的正文解析。
+- `.wk1 / .wk3 / .123`（Lotus 1-2-3）：记录式二进制，opcode 0x0D INTEGER / 0x0E NUMBER / 0x0F LABEL / 0x10 FORMULA 取结果值，v3 走多表字节，`.123` 先按 CFB 容器找记录流。
+
+只读导入的格式（`.sxw .sxc .sxi .wk1 .wk3 .123`）在保存时会被明确拦住并提示"请另存为"，不会把自家格式塞进别人的容器。
+
+实测：新格式自测 35 项全绿（SYLK / DIF / dBASE 各写再读回、单元格逐格比对；EML 写再读回；SXW / SXC / SXI 用 ODF 产物改名读入；`.dot / .xlt` 按模板名读老二进制；`.wk1 / .wk3` 自造记录流读数与取文本），ASan 跑一遍 0 报错；旧 56 格式 `loadall` 回归 56 OK / 0 FAIL，12 个 0 字节文件仍全部当空白文档打开。
+
+Windows 侧本机验收：`.slk .dif .dbf .wk1 .wk3 .eml .sxw .sxc .sxi .ott .ots .otp .text .mdown .mkd` 双击或直传参数都能落到 `<文件名> - Quiddre Officer`；`.dot / .xlt / .pot` 按"图标 + 打开方式"处理，默认仍归 Office/WPS，不抢用户已有习惯；`.xhtml` 的默认程序常被浏览器 UserChoice 占着，本版不抢，走「打开方式」或拖进窗口。
+
+本版体积：Windows exe 1,769,225 B、Setup 2,452,728 B、portable 1,298,986 B；Linux 二进制 698,464 B、tar.gz 1,064,713 B、deb 793,618 B。
+
 **2.1.1 — 0 字节文件不再报"不支持这个格式"（Windows / Linux 同一版号）**
 
 用户双击桌面上那个 0 字节的 `.md`，弹"读不出来"。查下来不是关联坏，也不是 md 解析坏，是我们的加载器对 0 字节文件一律判失败——新建一个空文本文件、把后缀改成 `.md / .txt / .csv / .rtf / .html / .json / .qrof / .qref / .qrsl / .wpl`，双击就是一句"不支持"。记事本能打开的东西我们打不开，这是缺陷不是特性。
