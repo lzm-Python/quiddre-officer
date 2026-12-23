@@ -1,6 +1,9 @@
 /*
  * qrdm.h - QRDM 图表模型（Quiddre Officer 2.4）
  *
+ * 命名跟着办公族走：Q + 三字母，前两位固定 QR，DM = Diagram。
+ * 现有的 QROF（文档）/ QREF（表格）/ QRSL（幻灯）/ QRDM（图表）四件一套前缀。
+ *
  * 一张图 = 若干节点 + 若干连线。流程图（flow）与思维导图（mind）共用这一套模型，
  * 靠 kind 区分默认布局和工具栏；落盘就是纯文本行式，跟 QRSL 同一个路子，方便 diff。
  *
