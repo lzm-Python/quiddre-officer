@@ -43,6 +43,9 @@ call :take ".eml" 2 "Quiddre.Officer.Eml" "Email Message"
 if errorlevel 1 goto fail
 call :take ".xhtml" 2 "Quiddre.XhtmlDoc" "XHTML Document"
 if errorlevel 1 goto fail
+rem 2.3: QRDM 图表（自有格式，思维导图 / 流程图），抢默认
+call :take ".qrdm" 11 "Quiddre.QrdmDiagram" "QRDM Diagram"
+if errorlevel 1 goto fail
 
 rem 2.2: ODF template suffixes
 call :link ".ott" "Quiddre.OttDoc" "ODF Text Template" 2
@@ -78,7 +81,7 @@ if errorlevel 1 goto fail
 call :link ".sxi" "Quiddre.SxiDeck" "StarOffice Impress" 4
 if errorlevel 1 goto fail
 
-echo [ok] Quiddre Officer now owns: .qrof .qref .qrsl .md .markdown .csv .tsv
+echo [ok] Quiddre Officer now owns: .qrof .qref .qrsl .qrdm .md .markdown .csv .tsv
 echo      .dot .xlt .pot .eml .xhtml .ott .ots .otp .text .mdown .mkd
 echo      .slk .dif .dbf .wk1 .wk3 .123 .sxw .sxc .sxi
 echo      .docx .xlsx .pptx
