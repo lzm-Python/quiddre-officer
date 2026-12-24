@@ -647,6 +647,23 @@ static void DiaInsertSlide(void)
     unsigned char *png = DiaRenderPng(&pn);
     if (!png) { Say("渲不出这张图"); return; }
     if (!g_deckInit) { QSlInit(&g_deck); g_deckInit = 1; }
+    /* 当前页已经有字，就在后面新起一页放图，免得图压住正文 */
+    if (g_deck.cur >= 0)
+    {
+        int has = 0;
+        for (int i = 0; i < g_deck.p[g_deck.cur].nb; i++)
+            if (!QSlBoxIsImage(&g_deck, g_deck.cur, i) && QSlBoxLen(&g_deck, g_deck.cur, i) > 0) { has = 1; break; }
+        if (has)
+        {
+            int np2 = QSlAddPage(&g_deck, g_deck.cur);
+            if (np2 >= 0)
+            {
+                g_deck.cur = np2;
+                QSlSetText(&g_deck, np2, 0, L"");
+                if (g_deck.p[np2].nb > 1) QSlSetText(&g_deck, np2, 1, L"");
+            }
+        }
+    }
     /* 空白页上那两个占位框先清空，免得图压着「幻灯片标题」 */
     if (g_deck.np == 1 && wcscmp(QSlBoxText(&g_deck, 0, 0), L"幻灯片标题") == 0)
     {
