@@ -521,3 +521,682 @@ void QdLayoutFlow(Qd *d)
     }
     free(rowOf); free(ord); free(lvl); free(vis);
 }
+
+/* ================= 2.5：正交走线 + 吸附 ================= */
+
+static int RectClear(const Qd *d, int skipA, int skipB, int x0, int x1, int y0, int y1)
+{
+    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+    for (int k = 0; k < d->n; k++)
+    {
+        if (k == skipA || k == skipB) continue;
+        const QdNode *o = &d->nd[k];
+        if (x1 < o->x || x1 > x0) { /* 竖段：x 必须是同一列 */ }
+        if (x0 == x1)
+        {
+            if (x0 <= o->x - 2 || x0 >= o->x + o->w + 2) continue;
+            if (y1 <= o->y - 2 || y0 >= o->y + o->h + 2) continue;
+            return 0;
+        }
+        if (y0 == y1)
+        {
+            if (y0 <= o->y - 2 || y0 >= o->y + o->h + 2) continue;
+            if (x1 <= o->x - 2 || x0 >= o->x + o->w + 2) continue;
+            return 0;
+        }
+        /* 斜段不参与避障判断 */
+    }
+    return 1;
+}
+
+int QdRouteOrtho(const Qd *d, int ei, QdPath *out)
+{
+    if (!d || !out || ei < 0 || ei >= d->en) return 0;
+    const QdEdge *e = &d->ed[ei];
+    int fi = QdIndexById(d, e->from);
+    int ti = QdIndexById(d, e->to);
+    if (fi < 0 || ti < 0) return 0;
+    const QdNode *a = &d->nd[fi], *b = &d->nd[ti];
+
+    int acx = a->x + a->w / 2, acy = a->y + a->h / 2;
+    int bcx = b->x + b->w / 2, bcy = b->y + b->h / 2;
+
+    int gapR = b->x - (a->x + a->w);
+    int gapL = a->x - (b->x + b->w);
+    int gapB = b->y - (a->y + a->h);
+    int gapT = a->y - (b->y + b->h);
+
+    int horiz;
+    if (gapR >= 24 || gapL >= 24) horiz = 1;
+    else if (gapB >= 24 || gapT >= 24) horiz = 0;
+    else horiz = (abs(bcx - acx) >= abs(bcy - acy));
+
+    out->n = 0;
+
+    if (horiz)
+    {
+        int dir = (bcx >= acx) ? 1 : -1;
+        int sx = dir > 0 ? a->x + a->w : a->x;
+        int tx = dir > 0 ? b->x : b->x + b->w;
+        int sy = acy, ty = bcy;
+        if (sy == ty)
+        {
+            if (RectClear(d, fi, ti, sx, tx, sy, sy))
+            {
+                out->x[0] = sx; out->y[0] = sy;
+                out->x[1] = tx; out->y[1] = ty;
+                out->n = 2;
+                return 1;
+            }
+            /* 同一高度但中间有挡路的：抬到上一行或落到下一行绕 */
+            int lift = a->h / 2 + 34;
+            int cands[2] = { sy - lift, sy + lift };
+            int y2 = cands[0];
+            int okc = 0;
+            for (int t = 0; t < 2 && !okc; t++)
+            {
+                y2 = cands[t];
+                if (RectClear(d, fi, ti, sx, tx, y2, y2)
+                    && RectClear(d, fi, ti, sx, sx, sy, y2)
+                    && RectClear(d, fi, ti, tx, tx, y2, ty))
+                    okc = 1;
+            }
+            if (!okc) y2 = cands[0];
+            int mx2 = (sx + tx) / 2;
+            out->x[0] = sx; out->y[0] = sy;
+            out->x[1] = sx; out->y[1] = y2;
+            out->x[2] = mx2; out->y[2] = y2;
+            out->x[3] = tx; out->y[3] = y2;
+            out->x[4] = tx; out->y[4] = ty;
+            out->n = 5;
+            return 1;
+        }
+        int mid = (sx + tx) / 2;
+        int base = mid, best = mid, found = 0;
+        for (int k = 0; k < 24 && !found; k++)
+        {
+            int off = (k % 2) ? ((k + 1) / 2) * 14 : -(k / 2) * 14;
+            mid = base + off;
+            if (dir > 0 ? (mid <= sx + 6 || mid >= tx - 6) : (mid >= sx - 6 || mid <= tx + 6)) continue;
+            if (RectClear(d, fi, ti, mid, mid, sy, ty)) { best = mid; found = 1; }
+        }
+        if (!found) best = base;
+        out->x[0] = sx;  out->y[0] = sy;
+        out->x[1] = best; out->y[1] = sy;
+        out->x[2] = best; out->y[2] = ty;
+        out->x[3] = tx;  out->y[3] = ty;
+        out->n = 4;
+        return 1;
+    }
+
+    int dir = (bcy >= acy) ? 1 : -1;
+    int sy = dir > 0 ? a->y + a->h : a->y;
+    int ty = dir > 0 ? b->y : b->y + b->h;
+    int sx = acx, tx = bcx;
+    if (sx == tx)
+    {
+        if (RectClear(d, fi, ti, sx, sx, sy, ty))
+        {
+            out->x[0] = sx; out->y[0] = sy;
+            out->x[1] = tx; out->y[1] = ty;
+            out->n = 2;
+            return 1;
+        }
+        int lift = a->w / 2 + 34;
+        int cands[2] = { sx - lift, sx + lift };
+        int x2 = cands[0], okc = 0;
+        for (int t = 0; t < 2 && !okc; t++)
+        {
+            x2 = cands[t];
+            if (RectClear(d, fi, ti, x2, x2, sy, ty)
+                && RectClear(d, fi, ti, sx, x2, sy, sy)
+                && RectClear(d, fi, ti, x2, tx, ty, ty))
+                okc = 1;
+        }
+        if (!okc) x2 = cands[0];
+        int my2 = (sy + ty) / 2;
+        out->x[0] = sx; out->y[0] = sy;
+        out->x[1] = x2; out->y[1] = sy;
+        out->x[2] = x2; out->y[2] = my2;
+        out->x[3] = x2; out->y[3] = ty;
+        out->x[4] = tx; out->y[4] = ty;
+        out->n = 5;
+        return 1;
+    }
+    int midy = (sy + ty) / 2, basey = midy, besty = midy, found = 0;
+    for (int k = 0; k < 24 && !found; k++)
+    {
+        int off = (k % 2) ? ((k + 1) / 2) * 14 : -(k / 2) * 14;
+        midy = basey + off;
+        if (dir > 0 ? (midy <= sy + 6 || midy >= ty - 6) : (midy >= sy - 6 || midy <= ty + 6)) continue;
+        if (RectClear(d, fi, ti, sx, tx, midy, midy)) { besty = midy; found = 1; }
+    }
+    if (!found) besty = basey;
+    out->x[0] = sx;   out->y[0] = sy;
+    out->x[1] = sx;   out->y[1] = besty;
+    out->x[2] = tx;   out->y[2] = besty;
+    out->x[3] = tx;   out->y[3] = ty;
+    out->n = 4;
+    return 1;
+}
+
+#define SNAP_TH 8
+
+int QdSnap(Qd *d, int selfIdx, int *x, int *y, int w, int h)
+{
+    if (!d || !x || !y) return 0;
+    int ox = *x, oy = *y;
+
+    int gx = (int)(((double)*x) / 4.0 + 0.5) * 4;
+    int gy = (int)(((double)*y) / 4.0 + 0.5) * 4;
+
+    for (int k = 0; k < d->n; k++)
+    {
+        if (k == selfIdx) continue;
+        const QdNode *o = &d->nd[k];
+        int cx[3] = { o->x, o->x + o->w / 2 - w / 2, o->x + o->w - w };
+        int cy[3] = { o->y, o->y + o->h / 2 - h / 2, o->y + o->h - h };
+        for (int i = 0; i < 3; i++)
+        {
+            if (cx[i] - gx <= SNAP_TH && gx - cx[i] <= SNAP_TH) { gx = cx[i]; break; }
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            if (cy[i] - gy <= SNAP_TH && gy - cy[i] <= SNAP_TH) { gy = cy[i]; break; }
+        }
+    }
+    *x = gx;
+    *y = gy;
+    return (gx != ox || gy != oy);
+}
+
+/* ================= 2.5：位图 → 单页 PDF ================= */
+
+static int PdfPut(char **p, int *n, int *cap, const void *b, int len)
+{
+    if (*n + len + 1 > *cap)
+    {
+        int nc = *cap ? *cap : 4096;
+        while (nc < *n + len + 1) nc *= 2;
+        char *q = (char *)realloc(*p, (size_t)nc);
+        if (!q) return 0;
+        *p = q;
+        *cap = nc;
+    }
+    memcpy(*p + *n, b, (size_t)len);
+    *n += len;
+    return 1;
+}
+
+static int PdfPutS(char **p, int *n, int *cap, const char *s)
+{
+    return PdfPut(p, n, cap, s, (int)strlen(s));
+}
+
+int QdWritePdfImage(const unsigned char *rgb, int w, int h, const QD_PATH *path)
+{
+    if (!rgb || w <= 0 || h <= 0 || !path) return 0;
+
+    char *out = NULL;
+    int n = 0, cap = 0;
+    int off[8] = { 0 };
+    char tmp[256];
+
+    if (!PdfPutS(&out, &n, &cap, "%PDF-1.4\n%\342\343\317\323\n")) { free(out); return 0; }
+
+    off[1] = n;
+    if (!PdfPutS(&out, &n, &cap, "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")) goto bad;
+    off[2] = n;
+    if (!PdfPutS(&out, &n, &cap, "2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")) goto bad;
+
+    off[3] = n;
+    snprintf(tmp, sizeof(tmp),
+             "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 %.2f %.2f]"
+             "/Resources<</XObject<</Im0 4 0 R>>>>/Contents 5 0 R>>\nendobj\n",
+             w * 0.75, h * 0.75);
+    if (!PdfPutS(&out, &n, &cap, tmp)) goto bad;
+
+    off[4] = n;
+    snprintf(tmp, sizeof(tmp),
+             "4 0 obj\n<</Type/XObject/Subtype/Image/Width %d/Height %d"
+             "/ColorSpace/DeviceRGB/BitsPerComponent 8/Length %d>>\nstream\n",
+             w, h, w * h * 3);
+    if (!PdfPutS(&out, &n, &cap, tmp)) goto bad;
+    if (!PdfPut(&out, &n, &cap, rgb, w * h * 3)) goto bad;
+    if (!PdfPutS(&out, &n, &cap, "\nendstream\nendobj\n")) goto bad;
+
+    off[5] = n;
+    {
+        char cs[128];
+        snprintf(cs, sizeof(cs), "q\n%.2f 0 0 %.2f 0 0 cm\n/Im0 Do\nQ\n", w * 0.75, h * 0.75);
+        snprintf(tmp, sizeof(tmp), "5 0 obj\n<</Length %d>>\nstream\n%s endstream\nendobj\n",
+                 (int)strlen(cs), cs);
+        if (!PdfPutS(&out, &n, &cap, tmp)) goto bad;
+    }
+
+    int xref = n;
+    snprintf(tmp, sizeof(tmp), "xref\n0 6\n0000000000 65535 f \n");
+    if (!PdfPutS(&out, &n, &cap, tmp)) goto bad;
+    for (int i = 1; i <= 5; i++)
+    {
+        snprintf(tmp, sizeof(tmp), "%010d 00000 n \n", off[i]);
+        if (!PdfPutS(&out, &n, &cap, tmp)) goto bad;
+    }
+    snprintf(tmp, sizeof(tmp),
+             "trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n", xref);
+    if (!PdfPutS(&out, &n, &cap, tmp)) goto bad;
+
+    {
+        int ok = WrAll(path, (const unsigned char *)out, n);
+        free(out);
+        return ok;
+    }
+
+bad:
+    free(out);
+    return 0;
+}
+
+/* ================= 2.5：XML 小工具 ================= */
+
+static int WBXml(WB *b, const wchar_t *s)
+{
+    for (const wchar_t *p = s; *p; p++)
+    {
+        const wchar_t *rep = NULL;
+        if (*p == L'&') rep = L"&amp;";
+        else if (*p == L'<') rep = L"&lt;";
+        else if (*p == L'>') rep = L"&gt;";
+        else if (*p == L'"') rep = L"&quot;";
+        if (rep) { if (!WBStr(b, rep)) return 0; }
+        else if (!WBCh(b, *p)) return 0;
+    }
+    return 1;
+}
+
+static void XDecode(const wchar_t *in, wchar_t *out, int cap)
+{
+    int n = 0;
+    for (const wchar_t *p = in; *p && n < cap - 1; p++)
+    {
+        if (*p == L'&')
+        {
+            if (!wcsncmp(p, L"&amp;", 5)) { out[n++] = L'&'; p += 4; continue; }
+            if (!wcsncmp(p, L"&lt;", 4)) { out[n++] = L'<'; p += 3; continue; }
+            if (!wcsncmp(p, L"&gt;", 4)) { out[n++] = L'>'; p += 3; continue; }
+            if (!wcsncmp(p, L"&quot;", 6)) { out[n++] = L'"'; p += 5; continue; }
+            if (!wcsncmp(p, L"&apos;", 6)) { out[n++] = L'\''; p += 5; continue; }
+            if (!wcsncmp(p, L"&#", 2))
+            {
+                int v = 0;
+                const wchar_t *q = p + 2;
+                while (*q >= L'0' && *q <= L'9') { v = v * 10 + (*q - L'0'); q++; }
+                if (*q == L';' && v > 0) { out[n++] = (wchar_t)v; p = q; continue; }
+            }
+        }
+        out[n++] = *p;
+    }
+    out[n] = 0;
+}
+
+/* 在标签文本里取 name="..." 的值 */
+static int AttrGet(const wchar_t *tag, int tagLen, const wchar_t *name, wchar_t *out, int cap)
+{
+    int nl = (int)wcslen(name);
+    for (int i = 0; i + nl < tagLen; i++)
+    {
+        if (wcsncmp(tag + i, name, nl) != 0) continue;
+        if (i > 0 && (tag[i - 1] == L'-' || tag[i - 1] == L'_')) continue;
+        int j = i + nl;
+        while (j < tagLen && (tag[j] == L' ' || tag[j] == L'\t')) j++;
+        if (j >= tagLen || tag[j] != L'=') continue;
+        j++;
+        while (j < tagLen && (tag[j] == L' ' || tag[j] == L'\t')) j++;
+        if (j >= tagLen || tag[j] != L'"') continue;
+        j++;
+        int n = 0;
+        while (j < tagLen && tag[j] != L'"')
+        {
+            if (n < cap - 1) out[n++] = tag[j];
+            j++;
+        }
+        out[n] = 0;
+        return 1;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+/* ================= 2.5：导出 .mm / .md ================= */
+
+typedef struct { int *vis; WB *b; int ok; } EmitCtx;
+
+static void MmEmit(const Qd *d, int idx, int depth, int *vis, WB *b, int *ok)
+{
+    if (!*ok || depth > 64) return;
+    const QdNode *x = &d->nd[idx];
+
+    for (int i = 0; i < depth; i++) if (!WBStr(b, L"  ")) { *ok = 0; return; }
+    if (!WBStr(b, L"<node TEXT=\"") || !WBXml(b, x->text) || !WBStr(b, L"\"")) { *ok = 0; return; }
+
+    int kids = 0;
+    for (int i = 0; i < d->n; i++)
+        if (i != idx && !vis[i] && d->nd[i].parent == x->id) kids++;
+    if (!kids) { if (!WBStr(b, L"/>\n")) *ok = 0; return; }
+    if (!WBStr(b, L">\n")) { *ok = 0; return; }
+    for (int i = 0; i < d->n; i++)
+    {
+        if (i == idx || vis[i]) continue;
+        if (d->nd[i].parent != x->id) continue;
+        vis[i] = 1;
+        MmEmit(d, i, depth + 1, vis, b, ok);
+    }
+    for (int i = 0; i < depth; i++) if (!WBStr(b, L"  ")) { *ok = 0; return; }
+    if (!WBStr(b, L"</node>\n")) *ok = 0;
+}
+
+int QdExportMm(const Qd *d, const QD_PATH *path)
+{
+    if (!d) return 0;
+    WB b;
+    memset(&b, 0, sizeof(b));
+    int ok = 1;
+    if (!WBStr(&b, L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<map version=\"1.0.1\">\n")) ok = 0;
+
+    int *vis = (int *)calloc((size_t)(d->n > 0 ? d->n : 1), sizeof(int));
+    if (!vis) { free(b.p); return 0; }
+
+    int root = -1;
+    for (int i = 0; i < d->n; i++) if (d->nd[i].parent == 0) { root = i; break; }
+    if (root >= 0) { vis[root] = 1; MmEmit(d, root, 0, vis, &b, &ok); }
+    /* 剩下断开的节点也各自成一棵树，别丢内容 */
+    for (int i = 0; i < d->n; i++)
+        if (!vis[i]) { vis[i] = 1; MmEmit(d, i, 0, vis, &b, &ok); }
+
+    if (!WBStr(&b, L"</map>\n")) ok = 0;
+    free(vis);
+
+    int un = 0;
+    char *u = W2U(b.p, b.n, &un);
+    free(b.p);
+    if (!u) return 0;
+    int wr = WrAll(path, (const unsigned char *)u, un);
+    free(u);
+    return ok && wr;
+}
+
+static void MdEmit(const Qd *d, int idx, int depth, int *vis, WB *b, int *ok)
+{
+    if (!*ok || depth > 64) return;
+    const QdNode *x = &d->nd[idx];
+
+    if (depth == 0) { if (!WBStr(b, L"# ")) { *ok = 0; return; } }
+    else
+    {
+        for (int i = 0; i < depth - 1; i++) if (!WBStr(b, L"  ")) { *ok = 0; return; }
+        if (!WBStr(b, L"- ")) { *ok = 0; return; }
+    }
+    if (!WBStr(b, x->text[0] ? x->text : L"未命名")) { *ok = 0; return; }
+    if (!WBCh(b, L'\n')) { *ok = 0; return; }
+
+    for (int i = 0; i < d->n; i++)
+    {
+        if (i == idx || vis[i]) continue;
+        if (d->nd[i].parent != x->id) continue;
+        vis[i] = 1;
+        MdEmit(d, i, depth + 1, vis, b, ok);
+    }
+}
+
+int QdExportMd(const Qd *d, const QD_PATH *path)
+{
+    if (!d) return 0;
+    WB b;
+    memset(&b, 0, sizeof(b));
+    int ok = 1;
+
+    int *vis = (int *)calloc((size_t)(d->n > 0 ? d->n : 1), sizeof(int));
+    if (!vis) return 0;
+
+    int root = -1;
+    for (int i = 0; i < d->n; i++) if (d->nd[i].parent == 0) { root = i; break; }
+    if (root >= 0) { vis[root] = 1; MdEmit(d, root, 0, vis, &b, &ok); }
+    for (int i = 0; i < d->n; i++)
+        if (!vis[i]) { vis[i] = 1; MdEmit(d, i, 0, vis, &b, &ok); }
+
+    /* 流程图额外把连线列成清单，导图就不列了 */
+    if (!d->kind)
+    {
+        if (!WBStr(&b, L"\n## 连线\n\n")) ok = 0;
+        for (int i = 0; i < d->en; i++)
+        {
+            int fi = QdIndexById(d, d->ed[i].from), ti = QdIndexById(d, d->ed[i].to);
+            if (fi < 0 || ti < 0) continue;
+            if (!WBStr(&b, L"- ")) { ok = 0; break; }
+            if (!WBStr(&b, d->nd[fi].text[0] ? d->nd[fi].text : L"未命名")) { ok = 0; break; }
+            if (!WBStr(&b, d->ed[i].label[0] ? L" --" : L" → ")) { ok = 0; break; }
+            if (d->ed[i].label[0]
+                && (!WBStr(&b, d->ed[i].label) || !WBStr(&b, L"→ "))) { ok = 0; break; }
+            if (!WBStr(&b, d->nd[ti].text[0] ? d->nd[ti].text : L"未命名")) { ok = 0; break; }
+            if (!WBCh(&b, L'\n')) { ok = 0; break; }
+        }
+    }
+    free(vis);
+
+    int un = 0;
+    char *u = W2U(b.p, b.n, &un);
+    free(b.p);
+    if (!u) return 0;
+    int wr = WrAll(path, (const unsigned char *)u, un);
+    free(u);
+    return ok && wr;
+}
+
+/* ================= 2.5：导入 .mm / OPML / .drawio ================= */
+
+
+static wchar_t *ReadTextUtf8(const wchar_t *path)
+{
+    unsigned char *b = NULL;
+    int n = 0;
+    if (!RdAll(path, &b, &n)) return NULL;
+    wchar_t *w = U2W(b, n);
+    free(b);
+    return w;
+}
+
+/* 通用的嵌套树标签解析：<tag ... text="..."> ... </tag> */
+static int ImportTree(Qd *d, const wchar_t *xml, const wchar_t *tag)
+{
+    int tl = (int)wcslen(tag);
+    int stack[64], sp = 0;
+    stack[0] = 0;   /* 虚拟根，parent id = 0 */
+
+    const wchar_t *p = xml;
+    while (*p)
+    {
+        if (*p != L'<') { p++; continue; }
+
+        if (p[1] == L'/' && !wcsncmp(p + 2, tag, (size_t)tl))
+        {
+            if (sp > 0) sp--;
+            while (*p && *p != L'>') p++;
+            if (*p) p++;
+            continue;
+        }
+        if (!wcsncmp(p + 1, tag, (size_t)tl))
+        {
+            const wchar_t *q = p + 1 + tl;
+            if (*q != L' ' && *q != L'\t' && *q != L'>' && *q != L'/' && *q != L'\r' && *q != L'\n')
+            { p++; continue; }
+            const wchar_t *end = q;
+            while (*end && *end != L'>') end++;
+            int selfClose = (end > q && (end[-1] == L'/'));
+
+            wchar_t raw[QD_MAXTEXT * 2], txt[QD_MAXTEXT];
+            AttrGet(q, (int)(end - q), L"TEXT", raw, (int)(sizeof(raw) / sizeof(raw[0])));
+            if (!raw[0]) AttrGet(q, (int)(end - q), L"text", raw, (int)(sizeof(raw) / sizeof(raw[0])));
+            XDecode(raw, txt, QD_MAXTEXT);
+            if (!txt[0]) wcscpy(txt, L"节点");
+
+            int parent = stack[sp];
+            int idx = QdAddNode(d, parent, txt, 1, 0, 0, 0, 0);
+            if (idx < 0) return 0;
+            if (!selfClose && sp < 63) stack[++sp] = idx;   /* idx 就是新节点的 id */
+
+            p = *end ? end + 1 : end;
+            continue;
+        }
+        p++;
+    }
+    return d->n > 0;
+}
+
+int QdImportMm(Qd *d, const QD_PATH *path)
+{
+    wchar_t *w = ReadTextUtf8(path);
+    if (!w) return 0;
+
+    Qd fresh;
+    QdInit(&fresh, d->kind);
+    int ok = ImportTree(&fresh, w, L"node");
+    free(w);
+    if (!ok) { QdFree(&fresh); return 0; }
+
+    QdFree(d);
+    *d = fresh;
+    if (d->kind) QdLayoutFlow(d); else QdLayoutMind(d);
+    return 1;
+}
+
+int QdImportOpml(Qd *d, const QD_PATH *path)
+{
+    wchar_t *w = ReadTextUtf8(path);
+    if (!w) return 0;
+
+    Qd fresh;
+    QdInit(&fresh, d->kind);
+    int ok = ImportTree(&fresh, w, L"outline");
+    free(w);
+    if (!ok) { QdFree(&fresh); return 0; }
+
+    QdFree(d);
+    *d = fresh;
+    if (d->kind) QdLayoutFlow(d); else QdLayoutMind(d);
+    return 1;
+}
+
+int QdImportDrawio(Qd *d, const QD_PATH *path)
+{
+    wchar_t *w = ReadTextUtf8(path);
+    if (!w) return 0;
+
+    Qd fresh;
+    QdInit(&fresh, d->kind);
+
+    #define DR_MAX 512
+    static wchar_t ids[DR_MAX][48];
+    static int mapv[DR_MAX];
+    int nids = 0;
+
+    /* 边先暂存，等点建完再连 */
+    struct { wchar_t s[48], t[48]; } *ed = NULL;
+    int ned = 0;
+
+    const wchar_t *p = w;
+    int lastNew = -1;
+    while (*p)
+    {
+        if (*p == L'<' && !wcsncmp(p, L"<mxCell", 7))
+        {
+            const wchar_t *end = p;
+            while (*end && *end != L'>') end++;
+            wchar_t raw[QD_MAXTEXT * 2], txt[QD_MAXTEXT];
+            AttrGet(p + 7, (int)(end - p - 7), L"value", raw, (int)(sizeof(raw) / sizeof(raw[0])));
+            XDecode(raw, txt, QD_MAXTEXT);
+
+            wchar_t idbuf[48] = L"", src[48] = L"", tgt[48] = L"";
+            int isV = 0, isE = 0;
+            AttrGet(p + 7, (int)(end - p - 7), L"vertex", raw, 16);
+            if (raw[0] == L'1') isV = 1;
+            AttrGet(p + 7, (int)(end - p - 7), L"edge", raw, 16);
+            if (raw[0] == L'1') isE = 1;
+            AttrGet(p + 7, (int)(end - p - 7), L"id", idbuf, 48);
+            AttrGet(p + 7, (int)(end - p - 7), L"source", src, 48);
+            AttrGet(p + 7, (int)(end - p - 7), L"target", tgt, 48);
+
+            lastNew = -1;
+            if (isV)
+            {
+                if (!txt[0]) wcscpy(txt, L"节点");
+                int nid = QdAddNode(&fresh, 0, txt, 1, 40, 40, 120, 56);
+                lastNew = (nid > 0) ? QdIndexById(&fresh, nid) : -1;   /* 后面按“下标”用 */
+                if (nid > 0 && nids < DR_MAX)
+                {
+                    wcscpy(ids[nids], idbuf);
+                    mapv[nids] = lastNew;
+                    nids++;
+                }
+            }
+            else if (isE && src[0] && tgt[0])
+            {
+                ed = (void *)realloc(ed, sizeof(*ed) * (size_t)(ned + 1));
+                wcscpy(ed[ned].s, src);
+                wcscpy(ed[ned].t, tgt);
+                ned++;
+            }
+            p = *end ? end + 1 : end;
+            continue;
+        }
+        if (*p == L'<' && !wcsncmp(p, L"<mxGeometry", 11) && lastNew >= 0)
+        {
+            const wchar_t *end = p;
+            while (*end && *end != L'>') end++;
+            wchar_t raw[QD_MAXTEXT * 2];
+            int x = 40, y = 40, ww = 120, hh = 56;
+            if (AttrGet(p + 11, (int)(end - p - 11), L"x", raw, 64)) x = (int)wcstol(raw, NULL, 10);
+            if (AttrGet(p + 11, (int)(end - p - 11), L"y", raw, 64)) y = (int)wcstol(raw, NULL, 10);
+            if (AttrGet(p + 11, (int)(end - p - 11), L"width", raw, 64)) ww = (int)wcstol(raw, NULL, 10);
+            if (AttrGet(p + 11, (int)(end - p - 11), L"height", raw, 64)) hh = (int)wcstol(raw, NULL, 10);
+            QdNode *nd = (lastNew >= 0 && lastNew < fresh.n) ? &fresh.nd[lastNew] : NULL;
+            if (!nd) { p = *end ? end + 1 : end; continue; }
+            nd->x = x; nd->y = y;
+            nd->w = ww < 40 ? 40 : ww;
+            nd->h = hh < 24 ? 24 : hh;
+            p = *end ? end + 1 : end;
+            continue;
+        }
+        p++;
+    }
+
+    for (int i = 0; i < ned; i++)
+    {
+        int fi = -1, ti = -1;
+        for (int k = 0; k < nids; k++)
+        {
+            if (!wcscmp(ids[k], ed[i].s)) fi = mapv[k];
+            if (!wcscmp(ids[k], ed[i].t)) ti = mapv[k];
+        }
+        if (fi >= 0 && ti >= 0)
+            QdAddEdge(&fresh, fresh.nd[fi].id, fresh.nd[ti].id, 0, L"");
+    }
+    free(ed);
+    free(w);
+
+    if (!fresh.n) { QdFree(&fresh); return 0; }
+
+    /* .drawio 自带坐标，原样保留，只把跑到画布外面的收回来 */
+    for (int i = 0; i < fresh.n; i++)
+    {
+        QdNode *x = &fresh.nd[i];
+        if (x->x < 8) x->x = 8;
+        if (x->y < 8) x->y = 8;
+        if (x->x > 760) x->x = 760;
+        if (x->y > 460) x->y = 460;
+    }
+
+    QdFree(d);
+    *d = fresh;
+    return 1;
+}

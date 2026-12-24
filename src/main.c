@@ -51,7 +51,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.4"
+#define APP_VER L"2.5"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3582,6 +3582,10 @@ static BOOL LoadAny(const wchar_t *path)
 
     /* 2.4：QRDM 图表（思维导图 / 流程图）交给图表窗口 */
     if (EndsWithI(path, L".qrdm"))
+        return DiaOpenPath(path);
+
+    /* 2.5：FreeMind .mm / OPML / draw.io 只读导进图表窗口 */
+    if (EndsWithI(path, L".mm") || EndsWithI(path, L".opml") || EndsWithI(path, L".drawio"))
         return DiaOpenPath(path);
 
     /* 1.4：Excel 二进制工作簿（.xlsb / BIFF12）只读导入 */

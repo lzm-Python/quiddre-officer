@@ -180,6 +180,26 @@ static void DiaEdge(HDC dc, const QdEdge *e, COLORREF c)
     if (fi < 0 || ti < 0) return;
     QdNode *a = &g_dia.nd[fi], *b = &g_dia.nd[ti];
 
+    HPEN pen = CreatePen(PS_SOLID, 2, c);
+    HGDIOBJ op = SelectObject(dc, pen);
+
+    /* 2.5：正交线交给模型走，绕开中间节点；箭头顺着最后一段 */
+    if (e->kind == 0)
+    {
+        QdPath pt;
+        int ei = (int)(e - g_dia.ed);
+        if (QdRouteOrtho(&g_dia, ei, &pt) && pt.n >= 2)
+        {
+            MoveToEx(dc, DiaSX(pt.x[0]), DiaSY(pt.y[0]), NULL);
+            for (int k = 1; k < pt.n; k++) LineTo(dc, DiaSX(pt.x[k]), DiaSY(pt.y[k]));
+            SelectObject(dc, op);
+            DeleteObject(pen);
+            DiaArrow(dc, DiaSX(pt.x[pt.n - 2]), DiaSY(pt.y[pt.n - 2]),
+                     DiaSX(pt.x[pt.n - 1]), DiaSY(pt.y[pt.n - 1]), c);
+            return;
+        }
+    }
+
     int ax, ay, bx, by;
     if (b->x + b->w / 2 >= a->x + a->w / 2) { ax = a->x + a->w; bx = b->x; }
     else { ax = a->x; bx = b->x + b->w; }
@@ -187,8 +207,6 @@ static void DiaEdge(HDC dc, const QdEdge *e, COLORREF c)
     by = b->y + b->h / 2;
 
     int sx1 = DiaSX(ax), sy1 = DiaSY(ay), sx2 = DiaSX(bx), sy2 = DiaSY(by);
-    HPEN pen = CreatePen(PS_SOLID, 2, c);
-    HGDIOBJ op = SelectObject(dc, pen);
     if (e->kind == 1)
     {
         int k = abs(sx2 - sx1) / 2 + 12;
@@ -196,20 +214,12 @@ static void DiaEdge(HDC dc, const QdEdge *e, COLORREF c)
                        { sx2 + (sx2 >= sx1 ? -k : k), sy2 }, { sx2, sy2 } };
         PolyBezier(dc, p, 4);
     }
-    else if (e->kind == 2)
-        MoveToEx(dc, sx1, sy1, NULL), LineTo(dc, sx2, sy2);
     else
-    {   /* 正交折线：先横后竖 */
-        int mx = (sx1 + sx2) / 2;
-        MoveToEx(dc, sx1, sy1, NULL);
-        LineTo(dc, mx, sy1);
-        LineTo(dc, mx, sy2);
-        LineTo(dc, sx2, sy2);
-    }
+        MoveToEx(dc, sx1, sy1, NULL), LineTo(dc, sx2, sy2);
+
     SelectObject(dc, op);
-    DiaArrow(dc, e->kind == 1 ? sx2 - (sx2 >= sx1 ? 8 : -8) : sx2,
-             sy2, sx2, sy2, c);
     DeleteObject(pen);
+    DiaArrow(dc, sx2 - (sx2 >= sx1 ? 8 : -8), sy2, sx2, sy2, c);
 }
 
 static void DiaNode(HDC dc, const QdNode *n)
@@ -261,7 +271,8 @@ static void DiaPaint(HDC dc, int w, int h)
         { 1, L"新建" }, { 2, L"打开" }, { 3, L"保存" },
         { 4, L"思维导图" }, { 5, L"流程图" },
         { 6, L"加子节点" }, { 7, L"加兄弟" }, { 8, L"改文字" }, { 9, L"删除节点" },
-        { 10, L"导出 PNG" }, { 0, 0 }
+        { 10, L"PNG" }, { 11, L".mm" }, { 12, L"MD" }, { 13, L"PDF" }, { 14, L"导入" },
+        { 0, 0 }
     };
     int bx = 10;
     HFONT f = DiaFont(14);
@@ -546,7 +557,7 @@ static void DiaSave(void)
 static void DiaOpenDlg(void)
 {
     wchar_t path[MAX_PATH] = L"";
-    if (!PickPath(FALSE, L"QRDM 图表 (*.qrdm)\0*.qrdm\0所有文件 (*.*)\0*.*\0", L"qrdm", path)) return;
+    if (!PickPath(FALSE, L"QRDM 图表 (*.qrdm)\0*.qrdm\0导图 (*.mm;*.opml;*.drawio)\0*.mm;*.opml;*.drawio\0所有文件 (*.*)\0*.*\0", L"qrdm", path)) return;
     DiaOpenPath(path);
 }
 
@@ -619,6 +630,84 @@ static void DiaExportPng(void)
 
 /* ---------- 窗口 ---------- */
 
+/* 2.5：导出 .mm / Markdown / PDF（PDF 用一页位图包进去，跟 PNG 同一套画法） */
+static HBITMAP DiaRenderToDib(void **bitsOut, int W, int H)
+{
+    HDC mem = CreateCompatibleDC(NULL);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) { if (bmp) DeleteObject(bmp); DeleteDC(mem); return NULL; }
+    HGDIOBJ ob = SelectObject(mem, bmp);
+
+    double keepS = g_diaScale;
+    int kox = g_diaOx, koy = g_diaOy;
+    g_diaScale = 1.0; g_diaOx = 0; g_diaOy = 0;
+    FillBox(mem, 0, 0, W, H, RGB(255, 255, 255));
+    for (int i = 0; i < g_dia.en; i++) DiaEdge(mem, &g_dia.ed[i], RGB(150, 158, 168));
+    for (int i = 0; i < g_dia.n; i++) DiaNode(mem, &g_dia.nd[i]);
+    g_diaScale = keepS; g_diaOx = kox; g_diaOy = koy;
+
+    SelectObject(mem, ob);
+    DeleteDC(mem);
+    *bitsOut = bits;
+    return bmp;   /* 位图由调用方用完再删（像素内存归它） */
+}
+
+static void DiaExportMm(void)
+{
+    DiaEnsure();
+    wchar_t path[MAX_PATH] = L"图表.mm";
+    if (!PickPath(TRUE, L"FreeMind 导图 (*.mm)\0*.mm\0所有文件 (*.*)\0*.*\0", L"mm", path)) return;
+    if (QdExportMm(&g_dia, path)) MessageBoxW(g_diaWnd, L"已导出 .mm，FreeMind / XMind 都能直接开。", APP_NAME, MB_ICONINFORMATION);
+    else MessageBoxW(g_diaWnd, L"导出 .mm 失败，看看目录能不能写。", APP_NAME, MB_ICONWARNING);
+}
+
+static void DiaExportMd(void)
+{
+    DiaEnsure();
+    wchar_t path[MAX_PATH] = L"图表.md";
+    if (!PickPath(TRUE, L"Markdown (*.md)\0*.md\0所有文件 (*.*)\0*.*\0", L"md", path)) return;
+    if (QdExportMd(&g_dia, path)) MessageBoxW(g_diaWnd, L"已导出 Markdown。", APP_NAME, MB_ICONINFORMATION);
+    else MessageBoxW(g_diaWnd, L"导出 Markdown 失败，看看目录能不能写。", APP_NAME, MB_ICONWARNING);
+}
+
+static void DiaExportPdf(void)
+{
+    DiaEnsure();
+    wchar_t path[MAX_PATH] = L"图表.pdf";
+    if (!PickPath(TRUE, L"PDF 文件 (*.pdf)\0*.pdf\0所有文件 (*.*)\0*.*\0", L"pdf", path)) return;
+
+    void *bits = NULL;
+    HBITMAP bmp = DiaRenderToDib(&bits, DIA_CANVAS_W, DIA_CANVAS_H);
+    if (!bmp || !bits) { MessageBoxW(g_diaWnd, L"导出 PDF 失败：建不了位图。", APP_NAME, MB_ICONWARNING); return; }
+
+    unsigned char *rgb = (unsigned char *)malloc((size_t)DIA_CANVAS_W * DIA_CANVAS_H * 3);
+    int ok = 0;
+    if (rgb)
+    {
+        unsigned char *s = (unsigned char *)bits;
+        for (int i = 0; i < DIA_CANVAS_W * DIA_CANVAS_H; i++)
+        {
+            rgb[i * 3 + 0] = s[i * 4 + 2];
+            rgb[i * 3 + 1] = s[i * 4 + 1];
+            rgb[i * 3 + 2] = s[i * 4 + 0];
+        }
+        ok = QdWritePdfImage(rgb, DIA_CANVAS_W, DIA_CANVAS_H, path);
+        free(rgb);
+    }
+    DeleteObject(bmp);
+    if (ok) MessageBoxW(g_diaWnd, L"已导出 PDF（一页，按画布 960×540 出图）。", APP_NAME, MB_ICONINFORMATION);
+    else MessageBoxW(g_diaWnd, L"PDF 写盘失败，看看目录能不能写。", APP_NAME, MB_ICONWARNING);
+}
+
 static void DiaDoBtn(int id)
 {
     switch (id)
@@ -643,6 +732,10 @@ static void DiaDoBtn(int id)
     case 8: DiaRename(); break;
     case 9: DiaDelNode(); break;
     case 10: DiaExportPng(); break;
+    case 11: DiaExportMm(); break;
+    case 12: DiaExportMd(); break;
+    case 13: DiaExportPdf(); break;
+    case 14: DiaOpenDlg(); break;
     }
 }
 
@@ -704,11 +797,11 @@ static LRESULT CALLBACK DiaProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int mx = (int)(short)LOWORD(lp), my = (int)(short)HIWORD(lp);
             g_dia.nd[g_diaSel].x = g_diaGrabX + DiaUX(mx) - DiaUX(g_diaGrab.x);
             g_dia.nd[g_diaSel].y = g_diaGrabY + DiaUY(my) - DiaUY(g_diaGrab.y);
-            if (g_dia.kind == 0)
-            {
-                /* 流程图吸附到半格 */
-                g_dia.nd[g_diaSel].x = (g_dia.nd[g_diaSel].x / (DIA_GRID / 2)) * (DIA_GRID / 2);
-                g_dia.nd[g_diaSel].y = (g_dia.nd[g_diaSel].y / (DIA_GRID / 2)) * (DIA_GRID / 2);
+            {   /* 2.5：落点吸附——4 px 网格 + 别的节点左中右/上中下对齐 */
+                QdNode *sn = &g_dia.nd[g_diaSel];
+                int nx = sn->x, ny = sn->y;
+                QdSnap(&g_dia, g_diaSel, &nx, &ny, sn->w, sn->h);
+                sn->x = nx; sn->y = ny;
             }
             g_diaDirty = 1;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -752,8 +845,20 @@ static LRESULT CALLBACK DiaProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         switch (vk)
         {
-        case VK_TAB:    DiaAddChild(); break;
-        case VK_RETURN: DiaAddSibling(); break;
+        case VK_TAB:    /* 2.5：Tab 在节点间走，Shift+Tab 往回 */
+            if (g_dia.n > 0)
+            {
+                int sh = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (g_diaSel < 0) g_diaSel = 0;
+                else if (sh) g_diaSel = (g_diaSel <= 0) ? g_dia.n - 1 : g_diaSel - 1;
+                else g_diaSel = (g_diaSel + 1 >= g_dia.n) ? 0 : g_diaSel + 1;
+            }
+            break;
+        case VK_RETURN:
+            if (ctrl) DiaAddChild();          /* Ctrl+回车 快速加子节点 */
+            else if (g_diaSel >= 0) DiaRename();   /* 回车 改这个节点的字 */
+            else DiaAddChild();
+            break;
         case VK_DELETE: DiaDelNode(); break;
         case VK_F2:     DiaRename(); break;
         case VK_F5:     DiaLayout(); break;
@@ -820,6 +925,36 @@ static BOOL DiaOpenPath(const wchar_t *path)
     if (path && path[0])
     {
         Qd tmp;
+        int L = (int)lstrlenW(path);
+        int imp = 0;
+        if (L > 3 && (path[L - 3] == L'.') && (path[L - 2] == L'm' || path[L - 2] == L'M') && (path[L - 1] == L'm' || path[L - 1] == L'M'))
+            imp = QdImportMm(&tmp, path) ? 1 : -1;
+        else if (L > 5 && (path[L - 5] == L'.') && (path[L - 4] == L'o' || path[L - 4] == L'O'))
+            imp = QdImportOpml(&tmp, path) ? 1 : -1;
+        else if (L > 7 && (path[L - 7] == L'.') && (path[L - 6] == L'd' || path[L - 6] == L'D'))
+            imp = QdImportDrawio(&tmp, path) ? 1 : -1;
+
+        if (imp > 0)
+        {
+            QdFree(&g_dia);
+            g_dia = tmp;
+            g_diaInit = 1;
+            g_diaPath[0] = 0;          /* 导入是只读的，存盘另存 .qrdm */
+            g_diaDirty = 1;
+            g_diaSel = -1;
+            g_diaEdit = 0;
+            DiaTitle();
+            if (g_diaWnd) { ShowWindow(g_diaWnd, SW_SHOW); SetForegroundWindow(g_diaWnd); InvalidateRect(g_diaWnd, NULL, FALSE); }
+            MessageBoxW(g_diaWnd, L"已把外部图导进来（只读），改完请另存 .qrdm。", APP_NAME, MB_ICONINFORMATION);
+            return TRUE;
+        }
+        if (imp < 0)
+        {
+            QdFree(&tmp);
+            MessageBoxW(g_diaWnd, L"这个文件读不出来：只认 FreeMind .mm、OPML、draw.io .drawio。", APP_NAME, MB_ICONWARNING);
+            return FALSE;
+        }
+
         if (!QdLoad(&tmp, path))
         {
             QdFree(&tmp);

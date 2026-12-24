@@ -69,4 +69,28 @@ int  QdSave(const Qd *d, const QD_PATH *path);
 void QdLayoutMind(Qd *d);            /* 思维导图：左右发散树形紧凑布局 */
 void QdLayoutFlow(Qd *d);            /* 流程图：全在 (0,0) 的节点按网格摊开 */
 
+
+/* ---------- 2.5 新增 ---------- */
+
+/* 正交折线的点列（画布坐标），最多 10 段点 */
+typedef struct { int x[10], y[10]; int n; } QdPath;
+
+/* 算一条连线的正交折线：会绕开中间的节点；返回 1 表示用的是折线（kind 0） */
+int QdRouteOrtho(const Qd *d, int edgeIndex, QdPath *out);
+
+/* 拖动落点时吸附：4 px 网格 + 跟别的节点左/中/右、上/中/下对齐；返回 1 表示有改动 */
+int QdSnap(Qd *d, int selfIdx, int *x, int *y, int w, int h);
+
+/* 导出：FreeMind .mm / Markdown */
+int QdExportMm(const Qd *d, const QD_PATH *path);
+int QdExportMd(const Qd *d, const QD_PATH *path);
+
+/* 导入（只读进模型，进来之后按当前类型重新排版）：.mm / OPML / .drawio */
+int QdImportMm(Qd *d, const QD_PATH *path);
+int QdImportOpml(Qd *d, const QD_PATH *path);
+int QdImportDrawio(Qd *d, const QD_PATH *path);
+
+/* 把一张 8 位 RGB 位图写成一页 PDF（图表导出用，双端同一套） */
+int QdWritePdfImage(const unsigned char *rgb, int w, int h, const QD_PATH *path);
+
 #endif

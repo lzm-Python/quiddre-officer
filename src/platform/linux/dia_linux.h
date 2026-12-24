@@ -37,7 +37,7 @@ static Atom    g_diaDelAtom = 0;
 static int     g_diaLastClickT = 0;
 
 /* 按钮栏：每个按钮的 x 区间与 id 在绘制时记下来 */
-static struct { int x, w, id; } g_diaBtn[12];
+static struct { int x, w, id; } g_diaBtn[16];
 static int g_diaBtnN = 0;
 
 static void DiaPaint(void);
@@ -201,14 +201,33 @@ static void DiaEdge(cairo_t *cr, const QdEdge *e)
     int fi = QdIndexById(&g_dia, e->from), ti = QdIndexById(&g_dia, e->to);
     if (fi < 0 || ti < 0) return;
     QdNode *a = &g_dia.nd[fi], *b = &g_dia.nd[ti];
+
+    cairo_set_source_rgb(cr, 0.588, 0.62, 0.659);
+    cairo_set_line_width(cr, 2);
+
+    /* 2.5：正交线交给模型绕开中间节点 */
+    if (e->kind == 0)
+    {
+        QdPath pt;
+        int ei = (int)(e - g_dia.ed);
+        if (QdRouteOrtho(&g_dia, ei, &pt) && pt.n >= 2)
+        {
+            cairo_move_to(cr, DiaX(pt.x[0]), DiaY(pt.y[0]));
+            for (int k = 1; k < pt.n; k++)
+                cairo_line_to(cr, DiaX(pt.x[k]), DiaY(pt.y[k]));
+            cairo_stroke(cr);
+            DiaArrow(cr, DiaX(pt.x[pt.n - 2]), DiaY(pt.y[pt.n - 2]),
+                     DiaX(pt.x[pt.n - 1]), DiaY(pt.y[pt.n - 1]), 0.588, 0.62, 0.659);
+            return;
+        }
+    }
+
     double ax, bx;
     if (b->x + b->w / 2 >= a->x + a->w / 2) { ax = a->x + a->w; bx = b->x; }
     else { ax = a->x; bx = b->x + b->w; }
     double x1 = DiaX(ax), y1 = DiaY(a->y + a->h / 2.0);
     double x2 = DiaX(bx), y2 = DiaY(b->y + b->h / 2.0);
 
-    cairo_set_source_rgb(cr, 0.588, 0.62, 0.659);
-    cairo_set_line_width(cr, 2);
     if (e->kind == 1)
     {
         double k = fabs(x2 - x1) / 2 + 12;
@@ -216,17 +235,9 @@ static void DiaEdge(cairo_t *cr, const QdEdge *e)
         cairo_move_to(cr, x1, y1);
         cairo_curve_to(cr, c1, y1, c2, y2, x2, y2);
     }
-    else if (e->kind == 2)
-    {
-        cairo_move_to(cr, x1, y1);
-        cairo_line_to(cr, x2, y2);
-    }
     else
     {
-        double mx = (x1 + x2) / 2;
         cairo_move_to(cr, x1, y1);
-        cairo_line_to(cr, mx, y1);
-        cairo_line_to(cr, mx, y2);
         cairo_line_to(cr, x2, y2);
     }
     cairo_stroke(cr);
@@ -259,13 +270,14 @@ static void DiaPaint(void)
     static const struct { int id; const char *t; } B[] = {
         { 1, "新建" }, { 2, "打开" }, { 3, "保存" }, { 4, "思维导图" },
         { 5, "流程图" }, { 6, "加子节点" }, { 7, "加兄弟" }, { 8, "改文字" },
-        { 9, "删除节点" }, { 10, "导出 PNG" }, { 0, NULL }
+        { 9, "删除节点" }, { 10, "PNG" }, { 11, ".mm" },
+        { 12, "MD" }, { 13, "PDF" }, { 14, "导入" }, { 0, NULL }
     };
     g_diaBtnN = 0;
     double bx = 10;
     for (int i = 0; B[i].t; i++)
     {
-        double bw = UiTextW(cr, 14, 0, B[i].t) + 22;
+        double bw = UiTextW(cr, 14, 0, B[i].t) + 16;
         int on = (B[i].id == 4 && g_dia.kind == 1) || (B[i].id == 5 && g_dia.kind == 0);
         if (on) RoundR(cr, bx, 8, bw, DBAR - 17, 5, 0.29, 0.565, 0.851, 1);
         else
@@ -305,6 +317,7 @@ static void DiaPaint(void)
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
+    if (getenv("QO_DBG_EDGE")) { fprintf(stderr, "paint en=%d n=%d\n", g_dia.en, g_dia.n); for (int i = 0; i < g_dia.en; i++) { QdPath q; int r = QdRouteOrtho(&g_dia, i, &q); fprintf(stderr, " edge %d from=%d to=%d kind=%d route=%d n=%d\n", i, g_dia.ed[i].from, g_dia.ed[i].to, g_dia.ed[i].kind, r, q.n); } fflush(stderr); }
     for (int i = 0; i < g_dia.en; i++) DiaEdge(cr, &g_dia.ed[i]);
 
     for (int i = 0; i < g_dia.n; i++)
@@ -522,7 +535,10 @@ static void DiaExportPng(void)
     cairo_set_source_rgb(cr, 1, 1, 1);
     cairo_rectangle(cr, 0, 0, DCAN_W, DCAN_H);
     cairo_fill(cr);
-    /* 导出按 1:1、原点归零画，避免把当前缩放带进图片 */
+    /* 导出按 1:1、原点归零画，避免把当前缩放带进图片；
+       pango 的 layout 是绑在屏幕 surface 上的，换 surface 前先摘开，免得字体缓存串味 */
+    PangoLayout *saveLay = g_uiLay;
+    g_uiLay = NULL;
     double ks = g_diaS, kx = g_diaOx, ky = g_diaOy;
     g_diaS = 1.0; g_diaOx = 0; g_diaOy = 0;
     for (int i = 0; i < g_dia.en; i++) DiaEdge(cr, &g_dia.ed[i]);
@@ -536,6 +552,8 @@ static void DiaExportPng(void)
         DiaNodeText(cr, n);
     }
     g_diaS = ks; g_diaOx = kx; g_diaOy = ky;
+    if (g_uiLay) { g_object_unref(g_uiLay); g_uiLay = NULL; }
+    g_uiLay = saveLay;
     cairo_destroy(cr);
     cairo_surface_write_to_png(s, p);
     cairo_surface_destroy(s);
@@ -543,6 +561,106 @@ static void DiaExportPng(void)
     snprintf(msg, sizeof(msg), "已导出 %s", p);
     Say(msg);
 }
+
+/* 2.5：导出 .mm / Markdown / PDF —— 都落到 ~/文档 下 */
+static void DiaOutPath(char *out, int cap, const char *name)
+{
+    const char *h = getenv("HOME");
+    if (!h) h = ".";
+    snprintf(out, cap, "%s/文档/%s", h, name);
+}
+
+static void DiaExportMmFile(void)
+{
+    char p[1024];
+    DiaOutPath(p, sizeof(p), "图表.mm");
+    wchar_t wp[1024];
+    U2W(p, wp, 1024);
+    char msg[1200];
+    if (QdExportMm(&g_dia, wp)) snprintf(msg, sizeof(msg), "已导出 %s（FreeMind 直接能开）", p);
+    else snprintf(msg, sizeof(msg), "导出 .mm 失败，看看 ~/文档 在不在");
+    Say(msg);
+}
+
+static void DiaExportMdFile(void)
+{
+    char p[1024];
+    DiaOutPath(p, sizeof(p), "图表.md");
+    wchar_t wp[1024];
+    U2W(p, wp, 1024);
+    char msg[1200];
+    if (QdExportMd(&g_dia, wp)) snprintf(msg, sizeof(msg), "已导出 %s", p);
+    else snprintf(msg, sizeof(msg), "导出 Markdown 失败，看看 ~/文档 在不在");
+    Say(msg);
+}
+
+static void DiaExportPdf(void)
+{
+    char p[1024];
+    DiaOutPath(p, sizeof(p), "图表.pdf");
+    wchar_t wp[1024];
+    U2W(p, wp, 1024);
+
+    /* 先按 1:1 画成位图，再包成一页 PDF——跟 PNG 导出同一套画法，字形也稳 */
+    cairo_surface_t *simg = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, DCAN_W, DCAN_H);
+    if (cairo_surface_status(simg) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_surface_destroy(simg);
+        Say("导出 PDF 失败：建不了位图");
+        return;
+    }
+    cairo_t *cr = cairo_create(simg);
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_rectangle(cr, 0, 0, DCAN_W, DCAN_H);
+    cairo_fill(cr);
+
+    PangoLayout *saveLay = g_uiLay;
+    g_uiLay = NULL;
+    double ks = g_diaS, kx = g_diaOx, ky = g_diaOy;
+    g_diaS = 1.0; g_diaOx = 0; g_diaOy = 0;
+
+    for (int i = 0; i < g_dia.en; i++) DiaEdge(cr, &g_dia.ed[i]);
+    for (int i = 0; i < g_dia.n; i++)
+    {
+        QdNode *n = &g_dia.nd[i];
+        double fr, fg, fb, lr, lg, lb;
+        if (n->fill) DiaRef(n->fill, &fr, &fg, &fb); else { fr = 1; fg = 1; fb = 1; }
+        if (n->ln) DiaRef(n->ln, &lr, &lg, &lb); else DiaCol(n->col, &lr, &lg, &lb);
+        DiaShape(cr, n->x, n->y, n->w, n->h, n->shape, fr, fg, fb, lr, lg, lb);
+        DiaNodeText(cr, n);
+    }
+
+    g_diaS = ks; g_diaOx = kx; g_diaOy = ky;
+    if (g_uiLay) { g_object_unref(g_uiLay); g_uiLay = NULL; }
+    g_uiLay = saveLay;
+    cairo_destroy(cr);
+
+    unsigned char *rgb = (unsigned char *)malloc((size_t)DCAN_W * DCAN_H * 3);
+    int ok = 0;
+    if (rgb)
+    {
+        const unsigned char *src = cairo_image_surface_get_data(simg);
+        int stride = cairo_image_surface_get_stride(simg);
+        for (int y = 0; y < DCAN_H; y++)
+            for (int x = 0; x < DCAN_W; x++)
+            {
+                const unsigned char *px = src + y * stride + x * 4;
+                unsigned char *o = rgb + ((size_t)y * DCAN_W + x) * 3;
+                o[0] = (unsigned char)px[2];
+                o[1] = (unsigned char)px[1];
+                o[2] = (unsigned char)px[0];
+            }
+        ok = QdWritePdfImage(rgb, DCAN_W, DCAN_H, wp);
+        free(rgb);
+    }
+    cairo_surface_destroy(simg);
+
+    char msg[1200];
+    if (ok) snprintf(msg, sizeof(msg), "已导出 %s", p);
+    else snprintf(msg, sizeof(msg), "PDF 写盘失败：%s", p);
+    Say(msg);
+}
+
 
 static void DiaAct(int id)
 {
@@ -580,6 +698,10 @@ static void DiaAct(int id)
         break;
     case 9: DiaDelNode(); break;
     case 10: DiaExportPng(); break;
+    case 11: DiaExportMmFile(); break;
+    case 12: DiaExportMdFile(); break;
+    case 13: DiaExportPdf(); break;
+    case 14: Say("把 .mm / .opml / .drawio 双击打开就会导进这里（只读导入，改完另存 .qrdm）"); break;
     }
     if (g_diaWin) DiaPaint();
 }
@@ -589,7 +711,12 @@ static void DiaAct(int id)
 static int DiaIsPath(const char *path)
 {
     int L = (int)strlen(path);
-    return L > 5 && strcmp(path + L - 5, ".qrdm") == 0;
+    if (L > 5 && strcmp(path + L - 5, ".qrdm") == 0) return 1;
+    /* 2.5：导入格式也归图表窗口 */
+    if (L > 3 && strcmp(path + L - 3, ".mm") == 0) return 1;
+    if (L > 5 && strcmp(path + L - 5, ".opml") == 0) return 1;
+    if (L > 7 && strcmp(path + L - 7, ".drawio") == 0) return 1;
+    return 0;
 }
 
 static void DiaEnsureWin(void)
@@ -620,6 +747,40 @@ static void DiaOpenPath(const char *path)
     QdInit(&tmp, 1);
     wchar_t wp[1024];
     U2W(path, wp, 1024);
+
+    /* 2.5：.mm / .opml / .drawio 只读导进模型，不绑原路径，改完另存 .qrdm */
+    int L = path ? (int)strlen(path) : 0;
+    int imp = 0;
+    if (L > 3 && strcmp(path + L - 3, ".mm") == 0)
+        imp = QdImportMm(&tmp, wp) ? 1 : -1;
+    else if (L > 5 && strcmp(path + L - 5, ".opml") == 0)
+        imp = QdImportOpml(&tmp, wp) ? 1 : -1;
+    else if (L > 7 && strcmp(path + L - 7, ".drawio") == 0)
+        imp = QdImportDrawio(&tmp, wp) ? 1 : -1;
+
+    if (imp > 0)
+    {
+        QdFree(&g_dia);
+        g_dia = tmp;
+        g_diaInit = 1;
+        g_diaPath[0] = 0;
+        g_diaDirty = 1;
+        g_diaSel = -1;
+        if (g_dia.n == 0) DiaAddChild();
+        else DiaFit();
+        char imsg[1200];
+        snprintf(imsg, sizeof(imsg), "已导入 %s（只读导进，改完请另存 .qrdm）", path);
+        Say(imsg);
+        DiaPaint();
+        return;
+    }
+    if (imp < 0)
+    {
+        QdFree(&tmp);
+        Say("这个文件读不出来：只认 FreeMind .mm、OPML、draw.io .drawio");
+        return;
+    }
+
     if (path && path[0] && QdLoad(&tmp, wp))
     {
         QdFree(&g_dia);
@@ -722,10 +883,11 @@ static int DiaWinEvent(XEvent *ev)
         {
             g_dia.nd[g_diaSel].x = (int)DiaUX(ev->xmotion.x) - g_diaGX;
             g_dia.nd[g_diaSel].y = (int)DiaUY(ev->xmotion.y) - g_diaGY;
-            if (g_dia.kind == 0)
-            {
-                g_dia.nd[g_diaSel].x = (g_dia.nd[g_diaSel].x / (DGRID / 2)) * (DGRID / 2);
-                g_dia.nd[g_diaSel].y = (g_dia.nd[g_diaSel].y / (DGRID / 2)) * (DGRID / 2);
+            {   /* 2.5：落点吸附——4 px 网格 + 跟别的节点左中右/上中下对齐 */
+                QdNode *sn = &g_dia.nd[g_diaSel];
+                int nx = sn->x, ny = sn->y;
+                QdSnap(&g_dia, g_diaSel, &nx, &ny, sn->w, sn->h);
+                sn->x = nx; sn->y = ny;
             }
             g_diaDirty = 1;
             DiaPaint();
@@ -791,9 +953,22 @@ static int DiaWinEvent(XEvent *ev)
 
         switch (ks)
         {
-        case XK_Tab:    DiaAct(6); break;
+        case XK_Tab:    /* 2.5：Tab 在节点间走，Shift+Tab 往回 */
+            if (g_dia.n > 0)
+            {
+                int sh = (ev->xkey.state & ShiftMask) ? 1 : 0;
+                if (g_diaSel < 0) g_diaSel = 0;
+                else if (sh) g_diaSel = (g_diaSel <= 0) ? g_dia.n - 1 : g_diaSel - 1;
+                else g_diaSel = (g_diaSel + 1 >= g_dia.n) ? 0 : g_diaSel + 1;
+            }
+            DiaPaint();
+            break;
         case XK_Return:
-        case XK_KP_Enter: DiaAct(7); break;
+        case XK_KP_Enter:
+            if (ev->xkey.state & ControlMask) DiaAct(6);   /* Ctrl+回车 快速加子节点 */
+            else if (g_diaSel >= 0) DiaAct(8);             /* 回车 改这个节点的字 */
+            else DiaAct(6);
+            break;
         case XK_Delete:
         case XK_BackSpace: DiaAct(9); break;
         case XK_F2:     DiaAct(8); break;
