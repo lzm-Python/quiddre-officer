@@ -33,8 +33,8 @@ static POINT   g_diaGrab;
 static int     g_diaGrabX = 0, g_diaGrabY = 0;
 static int     g_diaHover = -1;
 
-static RECT    g_diaBtnR[10];
-static int     g_diaBtnId[10];
+static RECT    g_diaBtnR[16];   /* 2.5 工具栏涨到 15 个按钮，10 会越界写坏视图参数 */
+static int     g_diaBtnId[16];
 static int     g_diaBtnN = 0;
 
 static HFONT   g_diaFont = NULL;
@@ -926,12 +926,16 @@ static BOOL DiaOpenPath(const wchar_t *path)
     {
         Qd tmp;
         int L = (int)lstrlenW(path);
-        int imp = 0;
+        int imp = 0, isDrawio = 0;
+        if (L > 7 && (path[L - 7] == L'.') && (path[L - 6] == L'd' || path[L - 6] == L'D'))
+            isDrawio = 1;
+        /* 先按目标类型初始化：导入函数按 d->kind 决定 .mm/.opml 的重排方式 */
+        QdInit(&tmp, isDrawio ? 0 : 1);   /* 0=流程图，1=思维导图 */
         if (L > 3 && (path[L - 3] == L'.') && (path[L - 2] == L'm' || path[L - 2] == L'M') && (path[L - 1] == L'm' || path[L - 1] == L'M'))
             imp = QdImportMm(&tmp, path) ? 1 : -1;
         else if (L > 5 && (path[L - 5] == L'.') && (path[L - 4] == L'o' || path[L - 4] == L'O'))
             imp = QdImportOpml(&tmp, path) ? 1 : -1;
-        else if (L > 7 && (path[L - 7] == L'.') && (path[L - 6] == L'd' || path[L - 6] == L'D'))
+        else if (isDrawio)
             imp = QdImportDrawio(&tmp, path) ? 1 : -1;
 
         if (imp > 0)
@@ -939,6 +943,10 @@ static BOOL DiaOpenPath(const wchar_t *path)
             QdFree(&g_dia);
             g_dia = tmp;
             g_diaInit = 1;
+            /* .drawio 当流程图看，.mm / .opml 当思维导图看 */
+            if (g_dia.kind)   /* 导图的父子线要靠连线画出来，补一遍 */
+                for (int q = 0; q < g_dia.n; q++)
+                    if (g_dia.nd[q].parent) DiaEnsureEdge(g_dia.nd[q].parent, g_dia.nd[q].id);
             g_diaPath[0] = 0;          /* 导入是只读的，存盘另存 .qrdm */
             g_diaDirty = 1;
             g_diaSel = -1;
