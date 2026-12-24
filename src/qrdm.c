@@ -1200,3 +1200,67 @@ int QdImportDrawio(Qd *d, const QD_PATH *path)
     *d = fresh;
     return 1;
 }
+
+/* ---------- 2.6 导图 → 幻灯大纲 ---------- */
+
+static int QdParentOfId(const Qd *d, int id)
+{
+    for (int i = 0; i < d->n; i++) if (d->nd[i].id == id) return d->nd[i].parent;
+    return 0;
+}
+
+int QdOutlineSlides(const Qd *d, QSl *s)
+{
+    if (!d || !s || d->kind != 1 || d->n <= 0) return 0;
+
+    int root = -1;
+    for (int i = 0; i < d->n; i++) if (!d->nd[i].parent) { root = i; break; }
+    if (root < 0) root = 0;
+    int rootId = d->nd[root].id;
+
+    QSlInit(s);
+    QSlSetText(s, 0, 0, d->nd[root].text);
+
+    int branches = 0;
+    for (int i = 0; i < d->n; i++) if (d->nd[i].parent == rootId) branches++;
+    wchar_t sub[80];
+    swprintf(sub, 80, L"一级分支 %d 条 · 节点 %d 个", branches, d->n);
+    QSlSetText(s, 0, 1, sub);
+
+    for (int i = 0; i < d->n && s->np < QSL_MAXPAGE; i++)
+    {
+        if (d->nd[i].parent != rootId) continue;
+        int bid = d->nd[i].id;
+        int pg = QSlAddPage(s, s->np - 1);
+        if (pg < 0) break;
+        QSlSetText(s, pg, 0, d->nd[i].text);
+
+        wchar_t body[4096];
+        int bn = 0;
+        body[0] = 0;
+        for (int j = 0; j < d->n; j++)
+        {
+            if (d->nd[j].id == bid) continue;
+            int p = d->nd[j].parent, depth = 0, guard = 0;
+            if (!p) continue;
+            while (p && p != bid && guard++ <= d->n) { depth++; p = QdParentOfId(d, p); }
+            if (p != bid) continue;      /* 不是这一支的 */
+
+            wchar_t line[QD_MAXTEXT + 24];
+            int k = 0;
+            line[k++] = L'\u00b7'; line[k++] = L' ';
+            for (int sp = 0; sp < depth * 2; sp++) { if (k < QD_MAXTEXT + 20) line[k++] = L' '; }
+            const wchar_t *tx = d->nd[j].text;
+            for (int q = 0; tx[q] && k < QD_MAXTEXT + 20; q++) line[k++] = tx[q];
+            line[k] = 0;
+            if (bn + k + 1 >= 4090) break;
+            if (bn) body[bn++] = L'\n';
+            for (int q = 0; q <= k && bn < 4090; q++) body[bn++] = line[q];
+            bn--;                        /* 别把行尾的 0 吞进内容 */
+        }
+        QSlSetText(s, pg, 1, body);
+    }
+
+    s->dirty = 1;
+    return s->np;
+}

@@ -20,6 +20,7 @@
 #define QRDM_H
 
 #include <wchar.h>
+#include "qsl.h"   /* 2.6 起：导图能转成幻灯大纲 */
 
 #define QD_MAXTEXT 128
 #define QD_MAXLABEL 64
@@ -89,6 +90,10 @@ int QdExportMd(const Qd *d, const QD_PATH *path);
 int QdImportMm(Qd *d, const QD_PATH *path);
 int QdImportOpml(Qd *d, const QD_PATH *path);
 int QdImportDrawio(Qd *d, const QD_PATH *path);
+
+/* 2.6：思维导图 → 幻灯大纲（根当封面、一级分支各一页、后代按层级缩进当要点）
+ * 只看 kind==1 的思维导图；流程图返回 0。成功返回生成的页数。 */
+int QdOutlineSlides(const Qd *d, QSl *s);
 
 /* 把一张 8 位 RGB 位图写成一页 PDF（图表导出用，双端同一套） */
 int QdWritePdfImage(const unsigned char *rgb, int w, int h, const QD_PATH *path);

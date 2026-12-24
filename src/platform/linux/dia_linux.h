@@ -13,7 +13,7 @@
 #define DCAN_W   960
 #define DCAN_H   540
 #define DGRID    20
-#define DBAR     46
+#define DBAR     82   /* 2.6：按钮多了，排两行 */
 #define DSTAT    24
 
 static Qd      g_dia;
@@ -37,7 +37,7 @@ static Atom    g_diaDelAtom = 0;
 static int     g_diaLastClickT = 0;
 
 /* 按钮栏：每个按钮的 x 区间与 id 在绘制时记下来 */
-static struct { int x, w, id; } g_diaBtn[16];
+static struct { int x, y, w, id; } g_diaBtn[20];
 static int g_diaBtnN = 0;
 
 static void DiaPaint(void);
@@ -271,29 +271,32 @@ static void DiaPaint(void)
         { 1, "新建" }, { 2, "打开" }, { 3, "保存" }, { 4, "思维导图" },
         { 5, "流程图" }, { 6, "加子节点" }, { 7, "加兄弟" }, { 8, "改文字" },
         { 9, "删除节点" }, { 10, "PNG" }, { 11, ".mm" },
-        { 12, "MD" }, { 13, "PDF" }, { 14, "导入" }, { 0, NULL }
+        { 12, "MD" }, { 13, "PDF" }, { 14, "导入" },
+        { 15, "转幻灯" }, { 16, "插文档" }, { 17, "插幻灯" }, { 0, NULL }
     };
     g_diaBtnN = 0;
-    double bx = 10;
+    double bx = 10, by = 7;
     for (int i = 0; B[i].t; i++)
     {
         double bw = UiTextW(cr, 14, 0, B[i].t) + 16;
+        if (bx + bw > g_diaW - 10) { bx = 10; by += 37; }   /* 一行放不下就换行 */
         int on = (B[i].id == 4 && g_dia.kind == 1) || (B[i].id == 5 && g_dia.kind == 0);
-        if (on) RoundR(cr, bx, 8, bw, DBAR - 17, 5, 0.29, 0.565, 0.851, 1);
+        if (on) RoundR(cr, bx, by, bw, 32, 5, 0.29, 0.565, 0.851, 1);
         else
         {
-            RoundR(cr, bx, 8, bw, DBAR - 17, 5, 0.941, 0.925, 0.89, 1);
-            RoundR(cr, bx, 8, bw, DBAR - 17, 5, 0.859, 0.831, 0.78, 0);
+            RoundR(cr, bx, by, bw, 32, 5, 0.941, 0.925, 0.89, 1);
+            RoundR(cr, bx, by, bw, 32, 5, 0.859, 0.831, 0.78, 0);
         }
         if (on) cairo_set_source_rgb(cr, 1, 1, 1);
         else cairo_set_source_rgb(cr, 0.227, 0.243, 0.267);
-        UiText(cr, bx + 11, 16, 14, 0, B[i].t);
+        UiText(cr, bx + 9, by + 9, 14, 0, B[i].t);
         g_diaBtn[g_diaBtnN].x = (int)bx;
+        g_diaBtn[g_diaBtnN].y = (int)by;
         g_diaBtn[g_diaBtnN].w = (int)bw;
         g_diaBtn[g_diaBtnN].id = B[i].id;
         g_diaBtnN++;
         bx += bw + 6;
-        if (B[i].id == 3 || B[i].id == 5) bx += 10;
+        if ((B[i].id == 3 || B[i].id == 5) && bx < g_diaW - 60) bx += 10;
     }
 
     /* 画布 */
@@ -522,6 +525,147 @@ static void DiaDelNode(void)
     g_diaDirty = 1;
 }
 
+/* ---------- 2.6 图表往外用：导图转大纲 / 插进文档 / 插进幻灯片 ---------- */
+
+typedef struct { unsigned char *p; int n, cap; } DiaPngBuf;
+
+static cairo_status_t DiaPngChunk(void *cl, const unsigned char *data, unsigned int len)
+{
+    DiaPngBuf *b = (DiaPngBuf *)cl;
+    if (b->n + (int)len > b->cap)
+    {
+        int cap = b->cap ? b->cap : 65536;
+        while (cap < b->n + (int)len) cap *= 2;
+        unsigned char *np = (unsigned char *)realloc(b->p, (size_t)cap);
+        if (!np) return CAIRO_STATUS_WRITE_ERROR;
+        b->p = np;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, data, len);
+    b->n += (int)len;
+    return CAIRO_STATUS_SUCCESS;
+}
+
+/* 画布按 1:1 渲成 PNG 字节，调用方 free */
+static unsigned char *DiaRenderPng(int *outN)
+{
+    *outN = 0;
+    if (!g_diaSurf) return NULL;
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, DCAN_W, DCAN_H);
+    cairo_t *cr = cairo_create(s);
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_rectangle(cr, 0, 0, DCAN_W, DCAN_H);
+    cairo_fill(cr);
+    PangoLayout *saveLay = g_uiLay;
+    g_uiLay = NULL;
+    double ks = g_diaS, kx = g_diaOx, ky = g_diaOy;
+    g_diaS = 1.0; g_diaOx = 0; g_diaOy = 0;
+    for (int i = 0; i < g_dia.en; i++) DiaEdge(cr, &g_dia.ed[i]);
+    for (int i = 0; i < g_dia.n; i++)
+    {
+        QdNode *n = &g_dia.nd[i];
+        double fr, fg, fb, lr, lg, lb;
+        if (n->fill) DiaRef(n->fill, &fr, &fg, &fb); else { fr = 1; fg = 1; fb = 1; }
+        if (n->ln) DiaRef(n->ln, &lr, &lg, &lb); else DiaCol(n->col, &lr, &lg, &lb);
+        DiaShape(cr, n->x, n->y, n->w, n->h, n->shape, fr, fg, fb, lr, lg, lb);
+        DiaNodeText(cr, n);
+    }
+    g_diaS = ks; g_diaOx = kx; g_diaOy = ky;
+    if (g_uiLay) { g_object_unref(g_uiLay); g_uiLay = NULL; }
+    g_uiLay = saveLay;
+    cairo_destroy(cr);
+
+    DiaPngBuf b = { NULL, 0, 0 };
+    cairo_surface_write_to_png_stream(s, DiaPngChunk, &b);
+    cairo_surface_destroy(s);
+    if (!b.n) { free(b.p); return NULL; }
+    *outN = b.n;
+    return b.p;
+}
+
+/* 把临时大纲里的页追加到当前幻灯片末尾；页里只有标题框与正文框 */
+static int DiaDeckAppend(const QSl *src, int p)
+{
+    if (!g_deckInit) { QSlInit(&g_deck); g_deckInit = 1; }
+    int into = QSlAddPage(&g_deck, g_deck.np - 1);
+    if (into < 0) return -1;
+    QSlPage *dst = &g_deck.p[into];
+    const QSlPage *sp = &src->p[p];
+    for (int b = 0; b < sp->nb && b < dst->nb; b++)
+        QSlSetText(&g_deck, into, b, sp->b[b].t ? sp->b[b].t : L"");
+    return into;
+}
+
+static void DiaToSlides(void)
+{
+    QSl tmp;
+    int np = QdOutlineSlides(&g_dia, &tmp);
+    if (np <= 0) { Say("流程图还不能转大纲，先点「思维导图」再转"); return; }
+    if (!g_deckInit) { QSlInit(&g_deck); g_deckInit = 1; }
+    /* 幻灯片还是初始那一页（标题框写着「幻灯片标题」）就先当空白处理，转完顶掉 */
+    int fresh = (g_deck.np == 1 && wcscmp(QSlBoxText(&g_deck, 0, 0), L"幻灯片标题") == 0);
+    int base = g_deck.np;
+    int ok = 0;
+    for (int p = 0; p < tmp.np; p++)
+    {
+        int into = DiaDeckAppend(&tmp, p);
+        if (into < 0) break;
+        ok++;
+    }
+    QSlFree(&tmp);
+    if (!ok) { Say("这一页加不下了，先删几页再转"); return; }
+    if (fresh && g_deck.np > ok) QSlDelPage(&g_deck, 0);   /* 空白的初始页不要 */
+    base = fresh ? 0 : base;
+    g_deck.cur = base;
+    g_deck.dirty = 1;
+    SlEnsure();
+    SlideMode(1);
+    char msg[200];
+    snprintf(msg, sizeof(msg), "已转成 %d 页大纲，追加到幻灯片末尾", ok);
+    Say(msg);
+}
+
+static void DiaInsertDoc(void)
+{
+    int pn = 0;
+    unsigned char *png = DiaRenderPng(&pn);
+    if (!png) { Say("渲不出这张图"); return; }
+    int nw = 700, nh = 700 * DCAN_H / DCAN_W;
+    if (nh > 420) { nh = 420; nw = 420 * DCAN_W / DCAN_H; }
+    UndoPush();
+    int ok = QDocInsertImageBytes(&g_doc, png, pn, nw, nh);
+    free(png);
+    if (!ok) { Say("这张图插不进文档"); return; }
+    if (g_pageTab != 0) SlideMode(0);
+    Relayout();
+    Say("图已经插到文档里（光标处）");
+}
+
+static void DiaInsertSlide(void)
+{
+    int pn = 0;
+    unsigned char *png = DiaRenderPng(&pn);
+    if (!png) { Say("渲不出这张图"); return; }
+    if (!g_deckInit) { QSlInit(&g_deck); g_deckInit = 1; }
+    /* 空白页上那两个占位框先清空，免得图压着「幻灯片标题」 */
+    if (g_deck.np == 1 && wcscmp(QSlBoxText(&g_deck, 0, 0), L"幻灯片标题") == 0)
+    {
+        QSlSetText(&g_deck, 0, 0, L"");
+        if (g_deck.p[0].nb > 1) QSlSetText(&g_deck, 0, 1, L"");
+    }
+    int bw = 0, bh = 0;
+    SlFitSize(DCAN_W, DCAN_H, &bw, &bh);
+    int bx = (g_deck.w - bw) / 2, by = (g_deck.h - bh) / 2;
+    int k = QSlAddImageBox(&g_deck, g_deck.cur, png, pn, bx, by, bw, bh);
+    free(png);
+    if (k < 0) { Say("这一页放不下更多框了"); return; }
+    g_deck.cb = k;
+    g_deck.dirty = 1;
+    SlEnsure();
+    SlideMode(1);
+    Say("图已经放进当前幻灯片");
+}
+
 static void DiaExportPng(void)
 {
     if (!g_diaSurf) return;
@@ -701,6 +845,9 @@ static void DiaAct(int id)
     case 12: DiaExportMdFile(); break;
     case 13: DiaExportPdf(); break;
     case 14: Say("把 .mm / .opml / .drawio 双击打开就会导进这里（只读导入，改完另存 .qrdm）"); break;
+    case 15: DiaToSlides(); break;
+    case 16: DiaInsertDoc(); break;
+    case 17: DiaInsertSlide(); break;
     }
     if (g_diaWin) DiaPaint();
 }
@@ -858,7 +1005,9 @@ static int DiaWinEvent(XEvent *ev)
         {
             for (int i = 0; i < g_diaBtnN; i++)
                 if (ev->xbutton.x >= g_diaBtn[i].x &&
-                    ev->xbutton.x < g_diaBtn[i].x + g_diaBtn[i].w)
+                    ev->xbutton.x < g_diaBtn[i].x + g_diaBtn[i].w &&
+                    ev->xbutton.y >= g_diaBtn[i].y &&
+                    ev->xbutton.y < g_diaBtn[i].y + 32)
                 { DiaAct(g_diaBtn[i].id); return 1; }
             return 1;
         }
