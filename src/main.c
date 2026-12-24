@@ -333,6 +333,7 @@ static void SlideSave(void);
 static void BakUpW(const wchar_t *path);
 static BOOL ExportPdfFile(const wchar_t *path);
 static BOOL QslPath(const wchar_t *path);
+static void AfterEdit(void);       /* 图表窗口插文档后要走这条路 */
 static int  SlHit(int mx, int my);
 static int  SlWheel(int delta);
 static void SlChar(wchar_t ch);

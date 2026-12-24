@@ -26,6 +26,7 @@ static int     g_diaCaret = 0;
 static wchar_t g_diaPath[MAX_PATH] = L"";
 static HWND    g_diaWnd = NULL;
 
+static wchar_t g_diaNote[160] = L"";   /* 2.6：状态栏提示，替掉弹框 */
 static double  g_diaScale = 1.0;
 static int     g_diaOx = 0, g_diaOy = 0;
 static int     g_diaDrag = 0;
@@ -351,11 +352,11 @@ static void DiaPaint(HDC dc, int w, int h)
     FillBox(dc, 0, h - DIA_STATUS, w, DIA_STATUS, RGB(251, 248, 241));
     FillBox(dc, 0, h - DIA_STATUS, w, 1, RGB(226, 220, 208));
     wchar_t st[256];
-    swprintf(st, 255, L"节点 %d · 连线 %d · %s · %d%%%s",
+    swprintf(st, 255, L"节点 %d · 连线 %d · %s · %d%%%s%s%s",
              g_dia.n, g_dia.en,
              g_dia.kind ? L"思维导图" : L"流程图",
              (int)(g_diaScale * 100),
-             g_diaDirty ? L" · 未保存" : L"");
+             g_diaDirty ? L" · 未保存" : L"", g_diaNote[0] ? L" · " : L"", g_diaNote);
     st[255] = 0;
     DrawLabel(dc, g_fontUI, C_INK3, st, 12, h - DIA_STATUS, w - 24, DIA_STATUS,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -373,6 +374,13 @@ static int DiaHit(int mx, int my)
         if (mx >= x && mx <= x + w && my >= y && my <= y + h) return i;
     }
     return -1;
+}
+
+static void DiaSay(const wchar_t *s)
+{
+    lstrcpynW(g_diaNote, s, 160);
+    g_diaNote[159] = 0;
+    if (g_diaWnd) InvalidateRect(g_diaWnd, NULL, FALSE);
 }
 
 static void DiaTitle(void)
@@ -736,7 +744,7 @@ static void DiaToSlides(void)
     SlideMode(1);
     wchar_t msg[200];
     wsprintfW(msg, L"已转成 %d 页大纲，追加到幻灯片末尾。", ok);
-    MessageBoxW(g_main, msg, APP_NAME, MB_ICONINFORMATION);
+    DiaSay(msg);
 }
 
 static void DiaInsertDoc(void)
@@ -761,7 +769,7 @@ static void DiaInsertDoc(void)
     ImgCacheClear();
     if (g_pageTab != 0) SheetMode(0);
     AfterEdit();
-    MessageBoxW(g_main, L"图已经插到文档光标处。", APP_NAME, MB_ICONINFORMATION);
+    DiaSay(L"图已经插到文档光标处。");
 }
 
 static void DiaInsertSlide(void)
@@ -774,6 +782,23 @@ static void DiaInsertSlide(void)
         return;
     }
     if (!g_deckInit) { QSlInit(&g_deck); g_deckInit = 1; }
+    /* 当前页已经有字，就在后面新起一页放图，免得图压住正文 */
+    if (g_deck.cur >= 0)
+    {
+        int has = 0;
+        for (int i = 0; i < g_deck.p[g_deck.cur].nb; i++)
+            if (!QSlBoxIsImage(&g_deck, g_deck.cur, i) && QSlBoxLen(&g_deck, g_deck.cur, i) > 0) { has = 1; break; }
+        if (has)
+        {
+            int np2 = QSlAddPage(&g_deck, g_deck.cur);
+            if (np2 >= 0)
+            {
+                g_deck.cur = np2;
+                QSlSetText(&g_deck, np2, 0, L"");
+                if (g_deck.p[np2].nb > 1) QSlSetText(&g_deck, np2, 1, L"");
+            }
+        }
+    }
     /* 空白页上那两个占位框先清空，免得图压着「幻灯片标题」 */
     if (g_deck.np == 1 && lstrcmpW(QSlBoxText(&g_deck, 0, 0), L"幻灯片标题") == 0)
     {
@@ -793,7 +818,7 @@ static void DiaInsertSlide(void)
     g_deck.cb = k;
     g_deck.dirty = 1;
     SlideMode(1);
-    MessageBoxW(g_main, L"图已经放进当前幻灯片。", APP_NAME, MB_ICONINFORMATION);
+    DiaSay(L"图已经放进当前幻灯片。");
 }
 
 static void DiaExportMm(void)
@@ -909,7 +934,8 @@ static LRESULT CALLBACK DiaProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (my < DIA_BAR)
         {
             for (int i = 0; i < g_diaBtnN; i++)
-                if (mx >= g_diaBtnR[i].left && mx <= g_diaBtnR[i].right)
+                if (mx >= g_diaBtnR[i].left && mx <= g_diaBtnR[i].right &&
+                    my >= g_diaBtnR[i].top && my <= g_diaBtnR[i].bottom)   /* 2.6：两行按钮要连 y 一起判 */
                 { DiaDoBtn(g_diaBtnId[i]); return 0; }
             return 0;
         }
@@ -1091,7 +1117,7 @@ static BOOL DiaOpenPath(const wchar_t *path)
             g_diaEdit = 0;
             DiaTitle();
             if (g_diaWnd) { ShowWindow(g_diaWnd, SW_SHOW); SetForegroundWindow(g_diaWnd); InvalidateRect(g_diaWnd, NULL, FALSE); }
-            MessageBoxW(g_diaWnd, L"已把外部图导进来（只读），改完请另存 .qrdm。", APP_NAME, MB_ICONINFORMATION);
+            DiaSay(L"已把外部图导进来（只读），改完请另存 .qrdm。");
             return TRUE;
         }
         if (imp < 0)
