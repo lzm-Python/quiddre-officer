@@ -317,7 +317,6 @@ static void DiaPaint(void)
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
-    if (getenv("QO_DBG_EDGE")) { fprintf(stderr, "paint en=%d n=%d\n", g_dia.en, g_dia.n); for (int i = 0; i < g_dia.en; i++) { QdPath q; int r = QdRouteOrtho(&g_dia, i, &q); fprintf(stderr, " edge %d from=%d to=%d kind=%d route=%d n=%d\n", i, g_dia.ed[i].from, g_dia.ed[i].to, g_dia.ed[i].kind, r, q.n); } fflush(stderr); }
     for (int i = 0; i < g_dia.en; i++) DiaEdge(cr, &g_dia.ed[i]);
 
     for (int i = 0; i < g_dia.n; i++)
@@ -744,18 +743,20 @@ static void DiaOpenPath(const char *path)
     DiaEnsureWin();
 
     Qd tmp;
-    QdInit(&tmp, 1);
+    int L = path ? (int)strlen(path) : 0;
+    int isDrawio = (L > 7 && strcmp(path + L - 7, ".drawio") == 0);
+    /* 先按目标类型初始化：导入函数按 kind 决定重排方式（0=流程图，1=思维导图） */
+    QdInit(&tmp, isDrawio ? 0 : 1);
     wchar_t wp[1024];
     U2W(path, wp, 1024);
 
     /* 2.5：.mm / .opml / .drawio 只读导进模型，不绑原路径，改完另存 .qrdm */
-    int L = path ? (int)strlen(path) : 0;
     int imp = 0;
     if (L > 3 && strcmp(path + L - 3, ".mm") == 0)
         imp = QdImportMm(&tmp, wp) ? 1 : -1;
     else if (L > 5 && strcmp(path + L - 5, ".opml") == 0)
         imp = QdImportOpml(&tmp, wp) ? 1 : -1;
-    else if (L > 7 && strcmp(path + L - 7, ".drawio") == 0)
+    else if (isDrawio)
         imp = QdImportDrawio(&tmp, wp) ? 1 : -1;
 
     if (imp > 0)
@@ -766,6 +767,9 @@ static void DiaOpenPath(const char *path)
         g_diaPath[0] = 0;
         g_diaDirty = 1;
         g_diaSel = -1;
+        if (g_dia.kind)   /* 导图的父子线要靠连线画出来，补一遍 */
+            for (int q = 0; q < g_dia.n; q++)
+                if (g_dia.nd[q].parent) DiaEnsureEdge(g_dia.nd[q].parent, g_dia.nd[q].id);
         if (g_dia.n == 0) DiaAddChild();
         else DiaFit();
         char imsg[1200];
