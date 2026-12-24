@@ -32,6 +32,9 @@
 #include "pdf.h"
 #include "html.h"
 #include "json.h"
+#include "ext22.h"
+static BOOL IsImportOnly(const wchar_t *p);
+static BOOL IsSheet22(const wchar_t *p);
 #include "txt.h"
 #include "pnm.h"
 #include "pngenc.h"
@@ -48,7 +51,7 @@
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.1.1"
+#define APP_VER L"2.3"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -189,6 +192,8 @@ enum {
 #define ID_SHEETADD  1102
 #define ID_SHEETNEXT 1103
 #define ID_NUMFMT    1104
+#define ID_DIA_NEW   1110
+#define ID_DIA_OPEN  1111
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -1285,6 +1290,12 @@ static void LayoutRibbon(void)
         RibBig(TAB_FILE, &x, yb, IC_PDF,   L"导出 PDF", ID_PDF);
         RibBig(TAB_FILE, &x, yb, IC_PRINT, L"打印",     ID_PRINT);
         RibGroup(TAB_FILE, s, x - 6, L"输出");
+
+        /* 2.4：图表（QRDM）单独一个窗口，不占文档页签 */
+        x += 8; s = x;
+        RibBig(TAB_FILE, &x, yb, IC_QREF, L"新建图表", ID_DIA_NEW);
+        RibBig(TAB_FILE, &x, yb, IC_OPEN, L"打开图表", ID_DIA_OPEN);
+        RibGroup(TAB_FILE, s, x - 6, L"图表");
     }
     else if (sh)
     {
@@ -2719,10 +2730,16 @@ static void SheetSave(void)
     else if (!PickPath(TRUE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx)\0*.xlsx\0", defExt, path))
         return;
 
-    if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlsb"))
+    if (IsImportOnly(path))
+    {
+        MessageBoxW(g_main, L"这个格式是只读导入（StarOffice 1.x / Lotus 1-2-3）。改完请用「另存为」存成 .xlsx / .qref。",
+                    APP_NAME, MB_ICONWARNING);
+        return;
+    }
+    if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlt") || EndsWithI(path, L".xlsb"))
     {
         BakUpW(path);
-        BOOL sok = EndsWithI(path, L".xls") ? (XlsWrite(&g_sheet, path) ? TRUE : FALSE)
+        BOOL sok = (EndsWithI(path, L".xls") || EndsWithI(path, L".xlt")) ? (XlsWrite(&g_sheet, path) ? TRUE : FALSE)
                                              : (XlsbWrite(&g_sheet, path) ? TRUE : FALSE);
         if (!sok) { MessageBoxW(g_main, L"写回原格式失败，看看文件是不是被 Excel 占着。", APP_NAME, MB_ICONERROR); return; }
         lstrcpynW(g_sheetFile, path, MAX_PATH);
@@ -2761,6 +2778,9 @@ static void SheetExportTxt(void)
 /* QRSL 幻灯片视图与文件层（QSl 模型之外的全部窗口逻辑） */
 #include "slwin.h"
 
+/* QRDM 图表视图（2.4：思维导图 / 流程图，独立窗口） */
+#include "diawin.h"
+
 /* 把当前幻灯片刻录成 .pptx */
 static void DoExportPptx(void)
 {
@@ -2786,6 +2806,21 @@ static void DoNew(void)
     InvalidateRect(g_main, NULL, FALSE);
 }
 
+/* 2.2：表格侧新后缀（SYLK / DIF / dBASE / StarOffice Calc / Lotus） */
+static BOOL IsSheet22(const wchar_t *p)
+{
+    return EndsWithI(p, L".slk") || EndsWithI(p, L".dif") || EndsWithI(p, L".dbf") ||
+           EndsWithI(p, L".sxc") || EndsWithI(p, L".wk1") || EndsWithI(p, L".wk3") ||
+           EndsWithI(p, L".123");
+}
+
+/* 2.2：只读导入的格式，存回去要拦住，不然会把自家格式写进别人的容器 */
+static BOOL IsImportOnly(const wchar_t *p)
+{
+    return EndsWithI(p, L".sxw") || EndsWithI(p, L".sxc") || EndsWithI(p, L".sxi") ||
+           EndsWithI(p, L".wk1") || EndsWithI(p, L".wk3") || EndsWithI(p, L".123");
+}
+
 static BOOL LoadAny(const wchar_t *path);
 
 static void DoOpen(void)
@@ -2796,6 +2831,7 @@ static void DoOpen(void)
     wchar_t path[MAX_PATH] = L"";
     const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Qref 表格 (*.qref)\0*.qref\0"
                             L"QRSL 幻灯片 (*.qrsl)\0*.qrsl\0"
+                            L"QRDM 图表 (*.qrdm)\0*.qrdm\0"
                             L"Word 文档 (*.docx;*.doc)\0*.docx;*.doc\0"
                             L"Excel 工作簿 (*.xlsx;*.xls;*.xlsb)\0*.xlsx;*.xls;*.xlsb\0"
                             L"PowerPoint (*.pptx;*.ppt)\0*.pptx;*.ppt\0"
@@ -2843,6 +2879,12 @@ static void DoSave(void)
 {
     if (g_pageTab == 1) { SheetSave(); return; }
     if (g_pageTab == 2) { SlideSave(); return; }
+    if (g_file[0] && IsImportOnly(g_file))
+    {
+        MessageBoxW(g_main, L"这个格式是只读导入（StarOffice 1.x / Lotus 1-2-3）。改完请用「另存为」存成 .docx / .qrof。",
+                    APP_NAME, MB_ICONWARNING);
+        return;
+    }
 
     wchar_t path[MAX_PATH];
     lstrcpynW(path, g_file, MAX_PATH);
@@ -2858,7 +2900,7 @@ static void DoSave(void)
     }
     if (g_file[0]) BakUpW(path);
     BOOL wok;
-    if (EndsWithI(path, L".doc")) wok = DocWrite(&g_doc, path) ? TRUE : FALSE;
+    if (EndsWithI(path, L".doc") || EndsWithI(path, L".dot")) wok = DocWrite(&g_doc, path) ? TRUE : FALSE;   /* 2.2：模板容器同 .doc */
     else if (EndsWithI(path, L".wri")) wok = WriSave(&g_doc, path) ? TRUE : FALSE;
     else if (EndsWithI(path, L".prc") || EndsWithI(path, L".pdb")) wok = PrcSave(&g_doc, path) ? TRUE : FALSE;
     else if (EndsWithI(path, L".pdf")) wok = ExportPdfFile(path) ? TRUE : FALSE;
@@ -3111,6 +3153,10 @@ static BOOL LoadAny(const wchar_t *path)
     wchar_t sp[MAX_PATH];
     lstrcpynW(sp, path, MAX_PATH);
 
+    /* 2.4：QRDM 图表（思维导图 / 流程图）交给图表窗口 */
+    if (EndsWithI(path, L".qrdm"))
+        return DiaOpenPath(path);
+
     /* 1.4：Excel 二进制工作簿（.xlsb / BIFF12）只读导入 */
     if (EndsWithI(path, L".xlsb"))
     {
@@ -3129,7 +3175,7 @@ static BOOL LoadAny(const wchar_t *path)
     }
 
     /* 1.3：Excel 97-2003（.xls）只读导入 */
-    if (EndsWithI(path, L".xls"))
+    if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlt"))   /* 2.2：Excel 97-2003 模板 */
     {
         QRef tmp;
         QRefInit(&tmp);
@@ -3146,7 +3192,7 @@ static BOOL LoadAny(const wchar_t *path)
     }
 
     /* 1.3：PowerPoint 97-2003（.ppt）只读导入 */
-    if (EndsWithI(path, L".ppt"))
+    if (EndsWithI(path, L".ppt") || EndsWithI(path, L".pot"))   /* 2.2：PowerPoint 97-2003 模板 */
     {
         QSl tmp;
         QSlInit(&tmp);
@@ -3226,7 +3272,7 @@ static BOOL LoadAny(const wchar_t *path)
     }
 
     if (ExtIn6(path, L".xlsx", L".xlsm", L".xltx", L".xltm", L".ods", L".fods") ||
-        EndsWithI(path, L".xlam") ||
+        EndsWithI(path, L".xlam") || IsSheet22(path) ||
         (EndsWithI(path, L".xml") && XmlProbe(path) == 2))
     {
         QRef tmp;
@@ -3244,7 +3290,8 @@ static BOOL LoadAny(const wchar_t *path)
 
     if (ExtIn6(path, L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".ppsm") ||
         ExtIn6(path, L".ppam", L".sldx", L".sldm", NULL, NULL, NULL) ||
-        EndsWithI(path, L".odp") || EndsWithI(path, L".fodp"))
+        EndsWithI(path, L".odp") || EndsWithI(path, L".fodp") ||
+        EndsWithI(path, L".sxi"))   /* 2.2：StarOffice Impress */
     {
         QSl tmp;
         QSlInit(&tmp);
@@ -3268,19 +3315,21 @@ static BOOL LoadAny(const wchar_t *path)
         ok = RtfLoad(&g_doc, path) ? TRUE : FALSE;
         if (!ok) ok = ImportRtf(path);          /* 新解析器失败时退回旧的 RichEdit 通道 */
     }
-    else if (EndsWithI(path, L".doc"))
+    else if (EndsWithI(path, L".doc") || EndsWithI(path, L".dot"))
     {
         QDocClear(&g_doc);
-        ok = OldBinLoadDoc(&g_doc, path) ? TRUE : FALSE;
+        ok = OldBinLoadDoc(&g_doc, path) ? TRUE : FALSE;   /* 2.2：.dot 模板同 .doc */
     }
     else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
-    else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
-    else if (EndsWithI(path, L".txt")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm") || EndsWithI(path, L".xhtml")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".eml")) { QDocClear(&g_doc); ok = EmlLoad(&g_doc, path) ? TRUE : FALSE; }   /* 2.2：邮件 */
+    else if (EndsWithI(path, L".sxw")) { QDocClear(&g_doc); ok = SxwLoad(&g_doc, path) ? TRUE : FALSE; }   /* 2.2：StarOffice 1.x */
+    else if (EndsWithI(path, L".txt") || EndsWithI(path, L".text")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".ofd")) { QDocClear(&g_doc); ok = OfdLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (ExtIn6(path, L".docx", L".docm", L".dotx", L".dotm", NULL, NULL) ||
              ExtIn6(path, L".odt", L".epub", NULL, NULL, NULL, NULL) ||
-             ExtIn6(path, L".fodt", L".mht", L".mhtml", NULL, NULL, NULL))
+             ExtIn6(path, L".fodt", L".mht", L".mhtml", L".ott", NULL, NULL))
     { QDocClear(&g_doc); ok = OFDocOpen(&g_doc, path) ? TRUE : FALSE; }
     /* 2.0：.xml 看内容才知道是 Word 2003 还是 Excel 2003 */
     else if (EndsWithI(path, L".xml") && XmlProbe(path) == 1)
@@ -3289,7 +3338,8 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".wri")) { QDocClear(&g_doc); ok = WriLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".prc") || EndsWithI(path, L".pdb"))
     { QDocClear(&g_doc); ok = PrcLoad(&g_doc, path) ? TRUE : FALSE; }
-    else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown"))
+    else if (EndsWithI(path, L".md") || EndsWithI(path, L".markdown") ||
+             EndsWithI(path, L".mdown") || EndsWithI(path, L".mkd"))
     {
         QDocClear(&g_doc);
         ok = MdLoad(&g_doc, path) ? TRUE : FALSE;
@@ -4341,6 +4391,8 @@ static void DoItem(int id)
         switch (id)
         {
         case ID_NEW:    DoNew(); break;
+        case ID_DIA_NEW:  DiaOpenPath(NULL); break;
+        case ID_DIA_OPEN: DiaOpenDlg(); break;
         case ID_OPEN:   DoOpen(); break;
         case ID_SAVE:   DoSave(); break;
         case ID_TXT:    DoExportTxt(); break;
