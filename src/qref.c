@@ -126,12 +126,15 @@ void QRefFree(QRef *s)
     s->c = NULL;
     free(s->rh);
     s->rh = NULL;
+    free(s->hid);
+    s->hid = NULL;
     if (s->slots)
     {
         for (int i = 0; i < s->nslots; i++)
         {
             FreeGrid(s->slots[i].c, s->slots[i].rows * s->slots[i].cols);
             free(s->slots[i].rh);
+            free(s->slots[i].hid);
         }
         free(s->slots);
     }
@@ -148,6 +151,10 @@ void QRefReset(QRef *s, int rows, int cols)
     if (cols < 1) cols = 1;
     if (cols > QREF_MAXCOL) cols = QREF_MAXCOL;
     memset(s->cw, 0, sizeof(s->cw));
+    free(s->hid);
+    s->hid = (unsigned char *)calloc((size_t)rows, 1);
+    s->frzR = 0;
+    s->frzC = 0;
     AllocGrid(s, rows, cols);
     for (int i = 0; i < cols; i++) s->cw[i] = keepw[i] ? keepw[i] : QREF_DEFCOLW;
     s->cr = s->cc = s->ce = 0;
@@ -721,6 +728,9 @@ static void SheetPack(QRefSheet *sh, QRef *s)
     memcpy(sh->cw, s->cw, sizeof(sh->cw));
     memcpy(sh->mg, s->mg, sizeof(sh->mg));
     sh->nmg = s->nmg;
+    sh->frzR = s->frzR; sh->frzC = s->frzC;
+    sh->hid = s->hid;
+    s->hid = NULL; s->frzR = s->frzC = 0;
     s->c = NULL; s->rh = NULL; s->rows = s->cols = 0; s->nmg = 0;
 }
 
@@ -731,6 +741,9 @@ static void SheetUnpack(QRef *s, QRefSheet *sh)
     memcpy(s->cw, sh->cw, sizeof(s->cw));
     memcpy(s->mg, sh->mg, sizeof(s->mg));
     s->nmg = sh->nmg;
+    s->frzR = sh->frzR; s->frzC = sh->frzC;
+    s->hid = sh->hid;
+    sh->hid = NULL;
     sh->c = NULL; sh->rh = NULL;
 }
 
@@ -772,6 +785,9 @@ int QRefSheetAdd(QRef *s, const wchar_t *name)
     s->cur = s->nslots;
     s->nslots++;
     AllocGrid(s, 24, 8);
+    free(s->hid);
+    s->hid = (unsigned char *)calloc(24, 1);
+    s->frzR = s->frzC = 0;
     s->nmg = 0;
     s->cr = s->cc = s->ce = 0;
     s->dirty = 1;
@@ -796,6 +812,7 @@ int QRefSheetDel(QRef *s, int i)
         free(sh->c);
     }
     free(sh->rh);
+    free(sh->hid);
     for (int k = i; k + 1 < s->nslots; k++) s->slots[k] = s->slots[k + 1];
     s->nslots--;
     if (s->cur > i) s->cur--;
@@ -856,7 +873,8 @@ int QRefCellFmt(const QRef *s, int r, int c)
 /* ---------- 存储 ---------- */
 
 static void SaveOne(QBuf *b, const wchar_t *name, int rows, int cols, QRefCellT *c,
-                    const int *cw, const int *rh, const QRefMerge *mg, int nmg)
+                    const int *cw, const int *rh, const QRefMerge *mg, int nmg,
+                    int frzR, int frzC, const unsigned char *hid)
 {
     char line[512];
     BufStr(b, "SHEET ");
@@ -885,6 +903,29 @@ static void SaveOne(QBuf *b, const wchar_t *name, int rows, int cols, QRefCellT 
     {
         sprintf(line, "MERGE %d,%d,%d,%d\r\n", mg[i].r1, mg[i].c1, mg[i].r2, mg[i].c2);
         BufStr(b, line);
+    }
+    if (frzR || frzC)
+    {
+        sprintf(line, "freeze %d %d\r\n", frzR, frzC);
+        BufStr(b, line);
+    }
+    if (hid)
+    {
+        int any = 0;
+        for (int i = 0; i < rows; i++) if (hid[i]) { any = 1; break; }
+        if (any)
+        {
+            BufStr(b, "hide ");
+            int first = 1;
+            for (int i = 0; i < rows; i++)
+            {
+                if (!hid[i]) continue;
+                sprintf(line, first ? "%d" : ",%d", i);
+                BufStr(b, line);
+                first = 0;
+            }
+            BufStr(b, "\r\n");
+        }
     }
     BufStr(b, "\r\n");
 
@@ -925,15 +966,17 @@ int QRefSave(const QRef *s, const QREF_PATH *path)
 {
     QBuf b;
     memset(&b, 0, sizeof(b));
-    BufStr(&b, "QREF 4\r\n");
+    BufStr(&b, "QREF 5\r\n");
 
     for (int i = 0; i < s->nslots; i++)
     {
         if (i == s->cur)
-            SaveOne(&b, s->slots[i].name, s->rows, s->cols, s->c, s->cw, s->rh, s->mg, s->nmg);
+            SaveOne(&b, s->slots[i].name, s->rows, s->cols, s->c, s->cw, s->rh, s->mg, s->nmg,
+                    s->frzR, s->frzC, s->hid);
         else
             SaveOne(&b, s->slots[i].name, s->slots[i].rows, s->slots[i].cols, s->slots[i].c,
-                    s->slots[i].cw, s->slots[i].rh, s->slots[i].mg, s->slots[i].nmg);
+                    s->slots[i].cw, s->slots[i].rh, s->slots[i].mg, s->slots[i].nmg,
+                    s->slots[i].frzR, s->slots[i].frzC, s->slots[i].hid);
     }
 
 #ifdef _WIN32
@@ -969,6 +1012,9 @@ static int LoadBlock(QRef *s, const char *raw, int len)
     for (int i = 0; i < QREF_MAXCOL; i++) widths[i] = 0;
     QRefMerge mgT[QREF_MAXMERGE];
     int nmgT = 0;
+    int frzR = 0, frzC = 0;
+    int hidT[20000];
+    int nhide = 0;
 
     int i = 0;
     while (i < len)
@@ -1006,6 +1052,21 @@ static int LoadBlock(QRef *s, const char *raw, int len)
                 if (p < endp) p++;
             }
         }
+        else if (strncmp(raw + i, "freeze ", 7) == 0 && n > 7)
+        {
+            int a = 0, b2 = 0;
+            if (sscanf(raw + i + 7, "%d %d", &a, &b2) >= 1) { frzR = a; frzC = b2; }
+        }
+        else if (strncmp(raw + i, "hide ", 5) == 0 && n > 5)
+        {
+            const char *p = raw + i + 5, *endp = raw + i + n;
+            while (p < endp && nhide < 20000)
+            {
+                hidT[nhide++] = atoi(p);
+                while (p < endp && *p != ',') p++;
+                if (p < endp) p++;
+            }
+        }
         else if (strncmp(raw + i, "MERGE ", 6) == 0 && n > 6)
         {
             int a = 0, b2 = 0, c2 = 0, d2 = 0;
@@ -1033,6 +1094,9 @@ static int LoadBlock(QRef *s, const char *raw, int len)
             if (heights[r] > QREF_ROWH) QRefSetRowH(s, r, heights[r]);
         free(heights);
     }
+    if (frzR || frzC) QRefSetFreeze(s, frzR, frzC);
+    for (int k = 0; k < nhide; k++)
+        if (hidT[k] >= 0 && hidT[k] < s->rows && s->hid) s->hid[hidT[k]] = 1;
 
     int r = 0;
     while (i < len && r < rows)
@@ -1205,4 +1269,190 @@ int QRefTxtSave(const QRef *s, const QREF_PATH *path)
     }
     free(b.p);
     return ok;
+}
+
+
+/* 文本转数字：整串都得是数字才算数 */
+static int NumFromW(const wchar_t *t, double *out)
+{
+    if (!t || !t[0]) return 0;
+    wchar_t *end = NULL;
+    double v = wcstod(t, &end);
+    if (end == t) return 0;
+    while (end && (*end == L' ' || *end == L'\t')) end++;
+    if (end && *end) return 0;
+    if (out) *out = v;
+    return 1;
+}
+
+/* 不区分大小写的包含判断 */
+static int ContainsW(const wchar_t *hay, const wchar_t *needle)
+{
+    if (!hay || !needle || !needle[0]) return 1;
+    int hn = (int)wcslen(hay), nn = (int)wcslen(needle);
+    for (int i = 0; i + nn <= hn; i++)
+    {
+        int k = 0;
+        for (; k < nn; k++)
+        {
+            wchar_t a = hay[i + k], b = needle[k];
+            if (a >= L'A' && a <= L'Z') a += 32;
+            if (b >= L'A' && b <= L'Z') b += 32;
+            if (a != b) break;
+        }
+        if (k == nn) return 1;
+    }
+    return 0;
+}
+
+/* ======================= 2.4：冻结 / 排序 / 筛选 ======================= */
+
+
+void QRefSetFreeze(QRef *s, int rows, int cols)
+{
+    if (rows < 0) rows = 0;
+    if (cols < 0) cols = 0;
+    if (rows > s->rows) rows = s->rows;
+    if (cols > s->cols) cols = s->cols;
+    if (rows > 8) rows = 8;
+    if (cols > 8) cols = 8;
+    s->frzR = rows;
+    s->frzC = cols;
+    s->dirty = 1;
+}
+
+int QRefFrzR(const QRef *s) { return s ? s->frzR : 0; }
+int QRefFrzC(const QRef *s) { return s ? s->frzC : 0; }
+
+int QRefRowHidden(const QRef *s, int r)
+{
+    if (!s || !s->hid || r < 0 || r >= s->rows) return 0;
+    return s->hid[r] ? 1 : 0;
+}
+
+int QRefHiddenCount(const QRef *s)
+{
+    int n = 0;
+    if (!s || !s->hid) return 0;
+    for (int i = 0; i < s->rows; i++) if (s->hid[i]) n++;
+    return n;
+}
+
+/* 键值：能读成数字就按数字比，否则按文字比 */
+static double SortKey(const QRef *s, int r, int c, int *isNum)
+{
+    wchar_t dbuf[256];
+    const wchar_t *t = QRefDisp(s, r, c, dbuf, 256);
+    double v = 0;
+    if (NumFromW(t, &v)) { *isNum = 1; return v; }
+    *isNum = 0;
+    return 0;
+}
+
+int QRefSortRows(QRef *s, int byCol, int asc)
+{
+    if (!s || byCol < 0 || byCol >= s->cols || s->rows < 2) return 0;
+
+    int nrow = s->rows;
+    int ncol = s->cols;
+    int *order = (int *)malloc((size_t)nrow * sizeof(int));
+    double *key = (double *)malloc((size_t)nrow * sizeof(double));
+    unsigned char *kn = (unsigned char *)calloc((size_t)nrow, 1);
+    unsigned char *emp = (unsigned char *)calloc((size_t)nrow, 1);
+    wchar_t **txt = (wchar_t **)calloc((size_t)nrow, sizeof(wchar_t *));
+    if (!order || !kn || !txt || !emp) { free(order); free(key); free(kn); free(txt); free(emp); return 0; }
+
+    int head = s->frzR > 0 ? 1 : 0;      /* 首行当表头，不参与排序 */
+    for (int i = 0; i < nrow; i++)
+    {
+        order[i] = i;
+        {
+            wchar_t db[128];
+            const wchar_t *tt = QRefDisp(s, i, byCol, db, 128);
+            emp[i] = (unsigned char)(tt && tt[0] ? 0 : 1);   /* 空格子排最后 */
+        }
+        int isnum = 0;
+        key[i] = SortKey(s, i, byCol, &isnum);
+        kn[i] = (unsigned char)isnum;
+        txt[i] = NULL;
+        if (!isnum)
+        {
+            const wchar_t *t = QRefCell(s, i, byCol);
+            int n = QRefCellLen(s, i, byCol);
+            wchar_t *d = (wchar_t *)malloc((size_t)(n + 1) * sizeof(wchar_t));
+            if (d) { memcpy(d, t, (size_t)n * sizeof(wchar_t)); d[n] = 0; }
+            txt[i] = d;
+        }
+    }
+
+    /* 冒泡（行数不大，稳、好懂）；表头不动 */
+    for (int a = head; a < nrow; a++)
+        for (int b = head; b + 1 < nrow; b++)
+        {
+            int p = order[b], q = order[b + 1];
+            int cmp = 0;
+            if (emp[p] && emp[q]) cmp = 0;                 /* 两个空行保持原序 */
+            else if (emp[p]) cmp = 1;                       /* 空行永远沉底 */
+            else if (emp[q]) cmp = -1;
+            else if (kn[p] && kn[q]) cmp = (key[p] > key[q]) - (key[p] < key[q]);
+            else if (kn[p]) cmp = 1;                 /* 数字排在文字后面 */
+            else if (kn[q]) cmp = -1;
+            else if (txt[p] && txt[q]) cmp = wcscmp(txt[p], txt[q]);
+            else if (txt[p]) cmp = 1;
+            else if (txt[q]) cmp = -1;
+            if (!asc && !emp[p] && !emp[q]) cmp = -cmp;
+            if (cmp > 0) { int t = order[b]; order[b] = order[b + 1]; order[b + 1] = t; }
+        }
+
+    /* 按顺序重建格子与行高、隐藏标记 */
+    QRefCellT *nc = (QRefCellT *)calloc((size_t)nrow * ncol, sizeof(QRefCellT));
+    if (!nc) { for (int i = 0; i < nrow; i++) free(txt[i]); free(txt); free(order); free(key); free(kn); free(emp); return 0; }
+    for (int d = 0; d < nrow; d++)
+    {
+        int src = order[d];
+        memcpy(&nc[(size_t)d * ncol], &s->c[(size_t)src * ncol], sizeof(QRefCellT) * (size_t)ncol);
+        /* 指针搬走了，源格必须先掐断，否则 FreeGrid 会把还活着的内容释放掉 */
+        for (int k = 0; k < ncol; k++)
+        {
+            s->c[(size_t)src * ncol + k].t = NULL;
+            s->c[(size_t)src * ncol + k].f = NULL;
+            s->c[(size_t)src * ncol + k].v = NULL;
+            s->c[(size_t)src * ncol + k].img = NULL;
+        }
+        if (s->rh) { int h = s->rh[d]; s->rh[d] = s->rh[src]; s->rh[src] = h; }
+        if (s->hid) { unsigned char h = s->hid[d]; s->hid[d] = s->hid[src]; s->hid[src] = h; }
+    }
+    FreeGrid(s->c, s->rows * s->cols);
+    s->c = nc;
+    /* 合并区会跟着错位，直接拆掉 */
+    s->nmg = 0;
+    s->cr = s->cc = s->ce = 0;
+    s->dirty = 1;
+    QRefRecalc(s);
+
+    for (int i = 0; i < nrow; i++) free(txt[i]);
+    free(txt); free(order); free(key); free(kn); free(emp);
+    if (getenv("QD_SORT_DEBUG")) fprintf(stderr, "end len5=%d\n", s->c[5 * ncol].len);
+    return 1;
+}
+
+int QRefFilter(QRef *s, int byCol, const wchar_t *needle)
+{
+    if (!s || s->rows < 1) return 0;
+    if (!s->hid) s->hid = (unsigned char *)calloc((size_t)s->rows, 1);
+    if (!s->hid) return 0;
+
+    int n = 0;
+    if (needle) n = (int)wcslen(needle);
+    if (byCol < 0 || byCol >= s->cols) n = 0;    /* 列不合适就当取消筛选 */
+
+    for (int r = 0; r < s->rows; r++)
+    {
+        if (n == 0) { s->hid[r] = 0; continue; }
+        if (r == 0) { s->hid[r] = 0; continue; }   /* 首行当表头，永远显示 */
+        const wchar_t *t = QRefCell(s, r, byCol);
+        s->hid[r] = ContainsW(t, needle) ? 0 : 1;
+    }
+    s->dirty = 1;
+    return 1;
 }

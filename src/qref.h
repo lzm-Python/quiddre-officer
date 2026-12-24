@@ -50,6 +50,8 @@ typedef struct {
     int *rh;
     QRefMerge mg[QREF_MAXMERGE];
     int nmg;
+    int frzR, frzC;              /* 2.4：冻结行数 / 冻结列数 */
+    unsigned char *hid;          /* 2.4：被筛选隐藏的行（rows 长，1 = 隐藏） */
 } QRefSheet;
 
 typedef struct {
@@ -59,6 +61,8 @@ typedef struct {
     int *rh;                     /* 每行行高 px，NULL = 全部 QREF_ROWH */
     QRefMerge mg[QREF_MAXMERGE]; /* 合并单元格区 */
     int nmg;
+    int frzR, frzC;              /* 2.4：冻结行数 / 冻结列数（0 = 不冻） */
+    unsigned char *hid;          /* 2.4：筛选隐藏标记，rows 长，1 = 这一行不显示 */
     int cr, cc, ce;              /* 当前格行列 + 格内光标 */
     int dirty;
     QRefSheet *slots;            /* 1.2：各表元信息；cur 位置为空壳（内容在本体） */
@@ -122,6 +126,15 @@ void QRefFormatNum(const QRef *s, int r, int c, double v, wchar_t *out, int cap)
 void QRefSetFmt(QRef *s, int r, int c, int fmt);
 int  QRefCellFmt(const QRef *s, int r, int c);
 double QCalcEvalExpr(QRef *s, const wchar_t *expr, int *ok);
+
+/* ---- 2.4：冻结 / 排序 / 筛选 ---- */
+void QRefSetFreeze(QRef *s, int rows, int cols);
+int  QRefFrzR(const QRef *s);
+int  QRefFrzC(const QRef *s);
+int  QRefSortRows(QRef *s, int byCol, int asc);        /* 整行重排，合并区会清掉；返回 1 成功 */
+int  QRefFilter(QRef *s, int byCol, const wchar_t *needle);  /* 包含匹配，needle 空 = 取消筛选 */
+int  QRefRowHidden(const QRef *s, int r);
+int  QRefHiddenCount(const QRef *s);
 void QCalcNumStr(double v, wchar_t *out, int cap);
 
 /* ---- 存储 ---- */
