@@ -368,9 +368,10 @@ int QdSave(const Qd *d, const QD_PATH *path)
     {
         const QdNode *x = &d->nd[i];
         wchar_t hdr[160];
-        swprintf(hdr, 159, L"node %d %d %d %d %d %d %d %08X %08X %d ",
+        /* 颜色按十进制写：读的时候走 wcstol(base 10)，写成 %08X 会读回 0 */
+        swprintf(hdr, 159, L"node %d %d %d %d %d %d %d %u %u %d ",
                    x->id, x->parent, x->x, x->y, x->w, x->h, x->shape,
-                   x->fill, x->ln, x->col);
+                   (unsigned int)x->fill, (unsigned int)x->ln, x->col);
         hdr[159] = 0;
         if (!WBStr(&b, hdr) || !WBQuoted(&b, x->text) || !WBCh(&b, L'\n')) return 0;
     }
@@ -478,17 +479,45 @@ void QdLayoutMind(Qd *d)
     }
 }
 
+/* 流程图：按父子层级从左往右一列列摊开（BFS），同层从上往下排 */
 void QdLayoutFlow(Qd *d)
 {
     if (!d || d->n <= 0) return;
-    int col = 0, row = 0, x = 60, y = 60;
+    int root = -1;
     for (int i = 0; i < d->n; i++)
+        if (d->nd[i].parent == 0) { root = i; break; }
+    if (root < 0) root = 0;
+
+    int *ord = (int *)malloc((size_t)d->n * sizeof(int));
+    int *lvl = (int *)malloc((size_t)d->n * sizeof(int));
+    int *vis = (int *)calloc((size_t)d->n, sizeof(int));
+    if (!ord || !lvl || !vis) { free(ord); free(lvl); free(vis); return; }
+
+    int head = 0, tail = 0;
+    ord[tail] = root; lvl[tail] = 0; vis[root] = 1; tail++;
+    while (head < tail)
     {
-        QdNode *n = &d->nd[i];
-        if (n->x != 0 || n->y != 0) continue;
-        if (col == 3) { col = 0; row++; }
-        n->x = x + col * 260;
-        n->y = y + row * 140;
-        col++;
+        int cur = ord[head];
+        int l = lvl[head];
+        head++;
+        for (int i = 0; i < d->n; i++)
+            if (!vis[i] && d->nd[i].parent == d->nd[cur].id)
+            { ord[tail] = i; lvl[tail] = l + 1; vis[i] = 1; tail++; }
     }
+    /* 断开的节点接在最后一层，别丢 */
+    int maxl = 0;
+    for (int i = 0; i < tail; i++) if (lvl[i] > maxl) maxl = lvl[i];
+    for (int i = 0; i < d->n; i++)
+        if (!vis[i]) { ord[tail] = i; lvl[tail] = maxl + 1; vis[i] = 1; tail++; }
+
+    int *rowOf = (int *)calloc((size_t)(maxl + 2), sizeof(int));
+    for (int k = 0; k < tail; k++)
+    {
+        int i = ord[k], l = lvl[k];
+        QdNode *n = &d->nd[i];
+        n->x = 60 + l * 280;
+        n->y = 60 + rowOf[l] * 120;
+        rowOf[l]++;
+    }
+    free(rowOf); free(ord); free(lvl); free(vis);
 }

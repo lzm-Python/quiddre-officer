@@ -50,7 +50,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.2"
+#define APP_VER  "2.3"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -65,7 +65,8 @@ enum {
     B_MERGE, B_MERGV, B_BORDER, B_THEAD,  /* 合并右、合并下、边框、表头 */
     B_IMGSL, B_IMGSH,                     /* 插图：幻灯片 / 表格格内 */
     B_ITAL, B_SUP, B_SUB, B_COLOR, B_FACE, /* 1.2 字符格式 */
-    B_SHEETADD, B_SHEETNEXT, B_NUMFMT      /* 1.2 表格：新表/切表/数字格式 */
+    B_SHEETADD, B_SHEETNEXT, B_NUMFMT,     /* 1.2 表格：新表/切表/数字格式 */
+    B_DIANEW, B_DIAOPEN                    /* 2.3 图表：新建 / 打开 */
 };
 
 #define TITLE_H   34
@@ -683,6 +684,10 @@ static void RunButton(int id);
 static void QrefOpenPath(const char *path);
 static void SheetMode(int on);
 static void ShColName(int c, char *out);
+/* 2.3：图表窗口（QRDM），实现在文件末尾的 dia_linux.h 里 */
+static int  DiaIsPath(const char *path);
+static void DiaOpenPath(const char *path);
+static int  DiaWinEvent(XEvent *ev);
 
 static void DoNew(void)
 {
@@ -699,6 +704,9 @@ static void DoNew(void)
 
 static void DoOpenPath(const char *path)
 {
+    /* 2.3：QRDM 图表（思维导图 / 流程图）走独立图表窗口，不进文档流 */
+    if (DiaIsPath(path)) { DiaOpenPath(path); return; }
+
     /* .xml 两种都可能：先探内容，Excel 2003 走表格，Word 2003 交给下面的文档分支 */
     if (ExtIs(path, ".xml"))
     {
@@ -1494,6 +1502,9 @@ static void LayoutRibbon(void)
         x += 100;
         RibBig(TAB_FILE, &x, yb, B_PDF,   I_PDF,   "导出 PDF");
         RibBig(TAB_FILE, &x, yb, B_PRINT, I_PRINT, "打印");
+        x += 10;
+        RibBig(TAB_FILE, &x, yb, B_DIANEW,  I_NEW,  "新建图表");
+        RibBig(TAB_FILE, &x, yb, B_DIAOPEN, I_OPEN, "打开图表");
 
         /* 开始 */
         x = 14;
@@ -4671,6 +4682,16 @@ static void RunButton(int id)
         Say("Quiddre Officer " APP_VER "  ·  © 2026 Quiddre (LZM). All Rights Reserved.");
         break;
     case B_NEW: DoNew(); break;
+    case B_DIANEW:  DiaOpenPath(""); break;
+    case B_DIAOPEN:
+        g_promptId = B_OPEN;
+        g_promptTitle = "打开图表";
+        g_promptHint = "输入 .qrdm 路径（思维导图 / 流程图）";
+        if (g_pageTab == 2) SlideMode(0);
+        else if (g_pageTab == 1) SheetMode(0);
+        g_promptBuf[0] = 0;
+        g_promptLen = 0;
+        break;
     case B_OPEN:
         if (g_pageTab == 2)
         {
@@ -5292,6 +5313,9 @@ static void SetupCairo(void)
     g_cr = cairo_create(g_surf);
 }
 
+/* 2.3：图表窗口（QRDM）全部实现放在这个头里，借外壳的绘图与编码工具 */
+#include "dia_linux.h"
+
 int main(int argc, char **argv)
 {
     EnsureHome();
@@ -5397,6 +5421,7 @@ int main(int argc, char **argv)
         {
             XEvent ev;
             XNextEvent(g_dpy, &ev);
+            if (DiaWinEvent(&ev)) continue;
             if (XFilterEvent(&ev, None)) continue;
 
             switch (ev.type)
