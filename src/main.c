@@ -51,7 +51,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.3"
+#define APP_VER L"2.4"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -84,7 +84,8 @@ enum {
     IC_TABLE, IC_IMAGE, IC_HEADER, IC_FOOTER, IC_MERGE_R, IC_MERGE_D, IC_BORDER,
     IC_HDR, IC_PAGE, IC_ZIN, IC_ZOUT, IC_HELP, IC_PAPER, IC_MARGIN, IC_DOC, IC_QREF,
     IC_SIZE_UP, IC_SIZE_DN, IC_PARA, IC_CHAR, IC_ITAL, IC_SUP, IC_SUB, IC_COLOR,
-    IC_FACE, IC_SHEETADD, IC_SHEETNEXT, IC_NUMFMT
+    IC_FACE, IC_SHEETADD, IC_SHEETNEXT, IC_NUMFMT,
+    IC_SORTA, IC_SORTD, IC_FILTER, IC_FREEZE, IC_CHART
 };
 
 #define ID_NEW      1013
@@ -156,6 +157,14 @@ enum {
 #define ID_SH_BACK  1070
 #define ID_SH_TXT   1071
 #define ID_SH_NEW   1072
+#define ID_SH_SORTA  1210
+#define ID_SH_SORTD  1211
+#define ID_SH_FILTER 1212
+#define ID_SH_FREEZE 1213
+#define ID_SH_CHART  1214
+#define ID_SH_MRGR   1215
+#define ID_SH_MRGD   1216
+#define ID_SH_UNMGR  1217
 #define ID_SL_NEW   1073
 #define ID_SL_ADD   1074
 #define ID_SL_DEL   1075
@@ -1130,8 +1139,27 @@ static void DrawIco(HDC dc, int id, int x, int y, int s, COLORREF c)
         Rectangle(dc, SX(3), SY(5), SX(21), SY(19));
         LINE(12,5,12,19); LINE(3,12,21,12);
         break;
-    case IC_HDR:
-        Rectangle(dc, SX(3), SY(5), SX(21), SY(19));
+    case IC_SORTA:
+        LINE(4,6,13,6); LINE(4,11,10,11); LINE(4,16,7,16);
+        LINE(17,16,17,7); LINE(14,10,17,7); LINE(20,10,17,7);
+        break;
+    case IC_SORTD:
+        LINE(4,6,13,6); LINE(4,11,10,11); LINE(4,16,7,16);
+        LINE(17,7,17,16); LINE(14,13,17,16); LINE(20,13,17,16);
+        break;
+    case IC_FILTER:
+        LINE(4,6,20,6); LINE(4,7,11,13); LINE(20,7,13,13); LINE(12,13,12,19);
+        break;
+    case IC_FREEZE:
+        Rectangle(dc, SX(3), SY(4), SX(21), SY(20));
+        LINE(3,10,21,10); LINE(10,4,10,20);
+        break;
+    case IC_CHART:
+        Rectangle(dc, SX(4), SY(13), SX(8), SY(20));
+        Rectangle(dc, SX(10), SY(8), SX(14), SY(20));
+        Rectangle(dc, SX(16), SY(11), SX(20), SY(20));
+        break;
+    case IC_HDR:        Rectangle(dc, SX(3), SY(5), SX(21), SY(19));
         {
         int i; HPEN bp = CreatePen(PS_SOLID, (SY(9) - SY(5)) > 0 ? (SY(9) - SY(5)) : 1, RGB(232,237,246));
         HGDIOBJ obp = SelectObject(dc, bp);
@@ -1434,7 +1462,21 @@ static void LayoutRibbon(void)
         RibBig(TAB_TBL, &x, yb, IC_SHEETADD,  L"新工作表",   ID_SHEETADD);
         RibBig(TAB_TBL, &x, yb, IC_SHEETNEXT, L"切换工作表", ID_SHEETNEXT);
         RibBig(TAB_TBL, &x, yb, IC_NUMFMT,    L"数字格式",   ID_NUMFMT);
-        RibGroup(TAB_TBL, s, x - 6, L"工作簿与格式");    }
+        RibGroup(TAB_TBL, s, x - 6, L"工作簿与格式");
+        x += 8; s = x;
+        RibBig(TAB_TBL, &x, yb, IC_SORTA, L"升序", ID_SH_SORTA);
+        RibBig(TAB_TBL, &x, yb, IC_SORTD, L"降序", ID_SH_SORTD);
+        RibStack(TAB_TBL, x, yb, 104, 2, (const MDef[]){
+            { IC_FILTER, L"筛选",     ID_SH_FILTER },
+            { IC_FREEZE, L"冻结窗格", ID_SH_FREEZE } });
+        x += 110;
+        RibGroup(TAB_TBL, s, x - 6, L"数据整理");
+        x += 8; s = x;
+        RibBig(TAB_TBL, &x, yb, IC_CHART,   L"图表",     ID_SH_CHART);
+        RibBig(TAB_TBL, &x, yb, IC_MERGE_R, L"合并右",   ID_SH_MRGR);
+        RibBig(TAB_TBL, &x, yb, IC_MERGE_D, L"合并下",   ID_SH_MRGD);
+        RibBig(TAB_TBL, &x, yb, IC_BORDER,  L"拆开合并", ID_SH_UNMGR);
+        RibGroup(TAB_TBL, s, x - 6, L"图表与合并");    }
     else
     {
         RibBig(TAB_TBL, &x, yb, IC_PAGE,   L"加一页",   ID_SL_ADD);
@@ -2056,10 +2098,33 @@ static int ShColW(int c)
     return base + ShExtraW();
 }
 
+/* 2.4：冻结带尺寸 */
+static int ShFrzW(void)
+{
+    int n = QRefFrzC(&g_sheet), w = 0;
+    for (int i = 0; i < n && i < QREF_MAXCOL; i++) w += ShColW(i);
+    return w;
+}
+
+static int ShFrzH(void)
+{
+    int n = QRefFrzR(&g_sheet), h = 0;
+    for (int i = 0; i < n && i < g_sheet.rows; i++) h += QRefRowH(&g_sheet, i);
+    return h;
+}
+
 static int ShColX(int c)
 {
-    int x = ShBodyL() - g_sheetScrollX;
-    for (int i = 0; i < c && i < QREF_MAXCOL; i++) x += ShColW(i);
+    int fz = QRefFrzC(&g_sheet);
+    int x;
+    if (c <= fz)
+    {
+        x = ShBodyL();
+        for (int i = 0; i < c && i < QREF_MAXCOL; i++) x += ShColW(i);
+        return x;
+    }
+    x = ShBodyL() + ShFrzW() - g_sheetScrollX;
+    for (int i = fz; i < c && i < QREF_MAXCOL; i++) x += ShColW(i);
     return x;
 }
 
@@ -2074,7 +2139,18 @@ static int ShRowTop(int r)          /* 内容坐标，不含滚动 */
     return y;
 }
 
-static int ShRowY(int r) { return ShBodyT() - g_sheetScroll + ShRowTop(r); }
+static int ShRowY(int r)
+{
+    int fz = QRefFrzR(&g_sheet);
+    if (r <= fz) return ShBodyT() + ShRowTop(r);
+    int y = ShFrzH() - g_sheetScroll;
+    for (int i = fz; i < r; i++)
+    {
+        if (QRefRowHidden(&g_sheet, i)) continue;
+        y += QRefRowH(&g_sheet, i);
+    }
+    return ShBodyT() + y;
+}
 
 /* 表格视图里的格内图片缓存：格子指针 + 字节指针做键 */
 typedef struct { const unsigned char *p; int n; IWICBitmapSource *src; int w, h; } ShImgSlot;
@@ -2156,6 +2232,72 @@ static void ShEnsureVisible(void)
     if (g_sheetScrollX < 0) g_sheetScrollX = 0;
 }
 
+/* 2.4：单格：底、字、格内图片 */
+static void ShCellDraw(HDC dc, int r, int c, int x, int y, int w, int rh)
+{
+    int cur = (r == g_sheet.cr && c == g_sheet.cc);
+    FillBox(dc, x, y, w, rh, cur ? C_WASH : C_WHITE);
+    wchar_t dbuf[256];
+    const wchar_t *t = QRefDisp(&g_sheet, r, c, dbuf, 256);
+    if (t[0])
+    {
+        int s2 = SaveDC(dc);
+        IntersectClipRect(dc, x + 1, y, x + w - 1, y + rh);
+        DrawLabel(dc, g_fontDoc, C_INK, t, x + 5, y, w - 8, rh,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RestoreDC(dc, s2);
+    }
+    int il = 0;
+    const unsigned char *ib = QRefCellImagePtr(&g_sheet, r, c, &il);
+    if (ib && il > 0)
+    {
+        int iw = 0, ih = 0;
+        IWICBitmapSource *src = ShImgGet(ib, il, &iw, &ih);
+        int pad = 3;
+        int aw = w - pad * 2, ah = rh - pad * 2;
+        if (src && aw > 2 && ah > 2 && iw > 0 && ih > 0)
+        {
+            double sc = (double)aw / iw, sy = (double)ah / ih;
+            if (sy < sc) sc = sy;
+            int dw = (int)(iw * sc), dh = (int)(ih * sc);
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+            int s3 = SaveDC(dc);
+            IntersectClipRect(dc, x + 1, y + 1, x + w - 1, y + rh - 1);
+            ImgBlit(dc, x + (w - dw) / 2, y + (rh - dh) / 2, dw, dh, src, iw, ih);
+            RestoreDC(dc, s3);
+        }
+    }
+}
+
+/* 2.4：合并区盖掉里面的线，把左上格的字按整块画 */
+static void ShMergePaintWin(HDC dc)
+{
+    int n = QRefMergeCount(&g_sheet);
+    for (int k = 0; k < n; k++)
+    {
+        QRefMerge *m = &g_sheet.mg[k];
+        if (m->r2 <= m->r1 && m->c2 <= m->c1) continue;
+        if (m->r1 >= g_sheet.rows || m->c2 >= g_sheet.cols) continue;
+        int hid = 0;
+        for (int r = m->r1; r <= m->r2 && r < g_sheet.rows; r++)
+            if (QRefRowHidden(&g_sheet, r)) { hid = 1; break; }
+        if (hid) continue;
+        int x0 = ShColX(m->c1), x1 = ShColX(m->c2) + ShColW(m->c2);
+        int y0 = ShRowY(m->r1);
+        int y1 = ShRowY(m->r2) + QRefRowH(&g_sheet, m->r2);
+        if (x1 < x0 + 4 || y1 < y0 + 4) continue;
+        FillBox(dc, x0, y0, x1 - x0, y1 - y0, C_WHITE);
+        wchar_t dbuf[256];
+        const wchar_t *t = QRefDisp(&g_sheet, m->r1, m->c1, dbuf, 256);
+        if (t[0])
+            DrawLabel(dc, g_fontDoc, C_INK, t, x0 + 5, y0, x1 - x0 - 8, y1 - y0,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT box = { x0, y0, x1, y1 };
+        Frame(dc, box, RGB(228, 223, 211));
+    }
+}
+
 static void DrawSheet(HDC dc, int width, int bottom)
 {
     int bl = ShBodyL(), bt = ShBodyT(), br = ShBodyR(width), bb = ShBodyB(bottom);
@@ -2163,91 +2305,85 @@ static void DrawSheet(HDC dc, int width, int bottom)
     FillBox(dc, 0, TOP_H, width, bottom - STATUS_H - TOP_H, RGB(240, 237, 229));
     if (br - bl < 20 || bb - bt < 20) return;
 
-    /* 表体 */
-    int saved = SaveDC(dc);
-    IntersectClipRect(dc, bl, bt, br, bb);
+    int fzr = QRefFrzR(&g_sheet);
+    int fzc = QRefFrzC(&g_sheet);
+    if (fzr > g_sheet.rows) fzr = g_sheet.rows;
+    if (fzc > g_sheet.cols) fzc = g_sheet.cols;
+    int fx = bl + ShFrzW(), fy = bt + ShFrzH();
+    if (fx > br) fx = br;
+    if (fy > bb) fy = bb;
+
+    /* 冻结区与滚动区分成四个象限，各自裁好再画，免得滚动内容盖到冻结带上 */
+    for (int rb = 0; rb < 2; rb++)
     {
-        int y = ShBodyT() - g_sheetScroll;
-        for (int r = 0; r < g_sheet.rows; r++)
+        for (int cb = 0; cb < 2; cb++)
         {
-            int rh = QRefRowH(&g_sheet, r);
-            if (y > bb) break;
-            if (y + rh < bt) { y += rh; continue; }
-            for (int c = 0; c < g_sheet.cols; c++)
+            int r0 = rb ? fzr : 0, r1 = rb ? g_sheet.rows : fzr;
+            int c0 = cb ? fzc : 0, c1 = cb ? g_sheet.cols : fzc;
+            if (r0 >= r1 || c0 >= c1) continue;
+            int l = cb ? fx : bl, t = rb ? fy : bt;
+            int rr = cb ? br : fx, b2 = rb ? bb : fy;
+            if (rr <= l || b2 <= t) continue;
+            int sv = SaveDC(dc);
+            IntersectClipRect(dc, l, t, rr, b2);
+
+            for (int r = r0; r < r1; r++)
             {
-                int x = ShColX(c), w = ShColW(c);
-                if (x > br) break;
-                if (x + w < bl) continue;
-                int cur = (r == g_sheet.cr && c == g_sheet.cc);
-                FillBox(dc, x, y, w, rh, cur ? C_WASH : C_WHITE);
-                wchar_t dbuf[256];
-                const wchar_t *t = QRefDisp(&g_sheet, r, c, dbuf, 256);
-                if (t[0])
+                if (QRefRowHidden(&g_sheet, r)) continue;
+                int y = ShRowY(r), rh = QRefRowH(&g_sheet, r);
+                if (y > b2) break;
+                if (y + rh < t) continue;
+                for (int c = c0; c < c1; c++)
                 {
-                    int s2 = SaveDC(dc);
-                    IntersectClipRect(dc, x + 1, y, x + w - 1, y + rh);
-                    DrawLabel(dc, g_fontDoc, C_INK, t, x + 5, y, w - 8, rh,
-                              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                    RestoreDC(dc, s2);
-                }
-                /* 格内图片：等比塞进格子，水平居中、垂直居中 */
-                int il = 0;
-                const unsigned char *ib = QRefCellImagePtr(&g_sheet, r, c, &il);
-                if (ib && il > 0)
-                {
-                    int iw = 0, ih = 0;
-                    IWICBitmapSource *src = ShImgGet(ib, il, &iw, &ih);
-                    int pad = 3;
-                    int aw = w - pad * 2, ah = rh - pad * 2;
-                    if (src && aw > 2 && ah > 2 && iw > 0 && ih > 0)
-                    {
-                        double sc = (double)aw / iw, sy = (double)ah / ih;
-                        if (sy < sc) sc = sy;
-                        int dw = (int)(iw * sc), dh = (int)(ih * sc);
-                        if (dw < 1) dw = 1;
-                        if (dh < 1) dh = 1;
-                        int s3 = SaveDC(dc);
-                        IntersectClipRect(dc, x + 1, y + 1, x + w - 1, y + rh - 1);
-                        ImgBlit(dc, x + (w - dw) / 2, y + (rh - dh) / 2, dw, dh, src, iw, ih);
-                        RestoreDC(dc, s3);
-                    }
+                    int x = ShColX(c), w = ShColW(c);
+                    if (x > rr) break;
+                    if (x + w < l) continue;
+                    ShCellDraw(dc, r, c, x, y, w, rh);
                 }
             }
-            y += rh;
+            for (int r = r0; r < r1; r++)
+            {
+                if (QRefRowHidden(&g_sheet, r)) continue;
+                int y = ShRowY(r) + QRefRowH(&g_sheet, r);
+                if (y >= t && y <= b2) FillBox(dc, l, y, rr - l, 1, RGB(228, 223, 211));
+            }
+            for (int c = c0; c <= c1; c++)
+            {
+                int x = ShColX(c);
+                if (x >= l && x <= rr) FillBox(dc, x, t, 1, b2 - t, RGB(228, 223, 211));
+            }
+            RestoreDC(dc, sv);
         }
     }
-    /* 横线按行高累加 */
+
     {
-        int y = ShBodyT() - g_sheetScroll;
-        for (int r = 0; r <= g_sheet.rows; r++)
-        {
-            if (y >= bt && y <= bb) FillBox(dc, bl, y, br - bl, 1, RGB(228, 223, 211));
-            if (r < g_sheet.rows) y += QRefRowH(&g_sheet, r);
-        }
+        int sv = SaveDC(dc);
+        IntersectClipRect(dc, bl, bt, br, bb);
+        ShMergePaintWin(dc);
+        RestoreDC(dc, sv);
     }
-    for (int c = 0; c <= g_sheet.cols; c++)
-    {
-        int x = ShColX(c);
-        if (x < bl || x > br) continue;
-        FillBox(dc, x, bt, 1, bb - bt, RGB(228, 223, 211));
-    }
-    RestoreDC(dc, saved);
+
+    if (fzr > 0 && fy < bb) FillBox(dc, bl, fy - 1, br - bl, 2, RGB(120, 130, 150));
+    if (fzc > 0 && fx < br) FillBox(dc, fx - 1, bt, 2, bb - bt, RGB(120, 130, 150));
 
     /* 当前格 + 光标 */
-    int cx = ShColX(g_sheet.cc), cy = ShRowY(g_sheet.cr), cH = QRefRowH(&g_sheet, g_sheet.cr);
-    if (cx >= bl - 2 && cx < br && cy >= bt - 2 && cy < bb)
+    if (!QRefRowHidden(&g_sheet, g_sheet.cr))
     {
-        RECT r = { cx, cy, cx + ShColW(g_sheet.cc), cy + cH };
-        Frame(dc, r, C_BLUE);
-        if (GetFocus() == g_main && g_caretOn)
+        int cx = ShColX(g_sheet.cc), cy = ShRowY(g_sheet.cr), cH = QRefRowH(&g_sheet, g_sheet.cr);
+        if (cx >= bl - 2 && cx < br && cy >= bt - 2 && cy < bb)
         {
-            wchar_t db2[256];
-            int px = ShTextW(dc, QRefDisp(&g_sheet, g_sheet.cr, g_sheet.cc, db2, 256), g_sheet.ce);
-            FillBox(dc, cx + 5 + px, cy + 4, 1, cH - 8, C_BLUE);
+            RECT r = { cx, cy, cx + ShColW(g_sheet.cc), cy + cH };
+            Frame(dc, r, C_BLUE);
+            if (GetFocus() == g_main && g_caretOn)
+            {
+                wchar_t db2[256];
+                int px = ShTextW(dc, QRefDisp(&g_sheet, g_sheet.cr, g_sheet.cc, db2, 256), g_sheet.ce);
+                FillBox(dc, cx + 5 + px, cy + 4, 1, cH - 8, C_BLUE);
+            }
         }
     }
 
-    /* 列标 / 行号（不随内容裁切，始终贴在左上） */
+    /* 列标 / 行号 */
     int hv = SaveDC(dc);
     IntersectClipRect(dc, SH_PAD, TOP_H + SH_PAD, width - SH_PAD, bottom - STATUS_H - SH_PAD);
     FillBox(dc, SH_PAD, TOP_H + SH_PAD, width - 2 * SH_PAD, SH_HDRH, RGB(247, 244, 236));
@@ -2268,6 +2404,7 @@ static void DrawSheet(HDC dc, int width, int bottom)
     }
     for (int r = 0; r < g_sheet.rows; r++)
     {
+        if (QRefRowHidden(&g_sheet, r)) continue;
         int y = ShRowY(r), rh = QRefRowH(&g_sheet, r);
         if (y + rh < bt || y > bb) continue;
         int cur = (r == g_sheet.cr);
@@ -2289,39 +2426,47 @@ static void DrawSheet(HDC dc, int width, int bottom)
     /* 外框 */
     RECT box = { SH_PAD, TOP_H + SH_PAD, width - SH_PAD, bottom - STATUS_H - SH_PAD };
     Frame(dc, box, C_LINE);
-}
-
-/* 鼠标落在哪个格子；返回 1 = 命中，并把格内光标算到最近的字符位 */
+}/* 鼠标落在哪个格子；返回 1 = 命中，并把格内光标算到最近的字符位 */
 static BOOL ShHit(int mx, int my, int *rr, int *cc)
 {
     RECT rc;
     GetClientRect(g_main, &rc);
-    if (mx < ShBodyL() || my < ShBodyT()) return 0;
-    if (mx >= ShBodyR(rc.right) || my >= ShBodyB(rc.bottom)) return 0;
+    int bl = ShBodyL(), bt = ShBodyT(), br = ShBodyR(rc.right), bb = ShBodyB(rc.bottom);
+    if (mx < bl || my < bt || mx >= br || my >= bb) return 0;
 
-    /* 行高不固定：从内容顶往下累加找行 */
+    int fzr = QRefFrzR(&g_sheet);
     int r = -1;
+    if (my < bt + ShFrzH())
     {
-        int cy = my - ShBodyT() + g_sheetScroll;
-        int acc = 0;
-        for (int i = 0; i < g_sheet.rows; i++)
+        int yacc = bt;
+        for (int i = 0; i < fzr && i < g_sheet.rows; i++)
         {
             int rh = QRefRowH(&g_sheet, i);
-            if (cy >= acc && cy < acc + rh) { r = i; break; }
-            acc += rh;
+            if (my >= yacc && my < yacc + rh) { r = i; break; }
+            yacc += rh;
         }
     }
-    int acc = ShBodyL() - g_sheetScrollX;
-    int c = -1;
+    if (r < 0)
+    {
+        int yacc = bt + ShFrzH() - g_sheetScroll;
+        for (int i = fzr; i < g_sheet.rows; i++)
+        {
+            if (QRefRowHidden(&g_sheet, i)) continue;
+            int rh = QRefRowH(&g_sheet, i);
+            if (my >= yacc && my < yacc + rh) { r = i; break; }
+            yacc += rh;
+        }
+    }
+    if (r < 0 || r >= g_sheet.rows) return 0;
+
+    int acc = 0, c = -1;
     for (int i = 0; i < g_sheet.cols; i++)
     {
-        int w = ShColW(i);
-        if (mx >= acc && mx < acc + w) { c = i; break; }
-        acc += w;
+        int x = ShColX(i), w = ShColW(i);
+        if (mx >= x && mx < x + w) { c = i; acc = x; break; }
     }
-    if (r < 0 || r >= g_sheet.rows || c < 0) return 0;
+    if (c < 0) return 0;
 
-    /* 格内光标：按字宽找最近的字符缝 */
     HDC dc = GetDC(g_main);
     const wchar_t *t = QRefCell(&g_sheet, r, c);
     int len = QRefCellLen(&g_sheet, r, c);
@@ -2340,6 +2485,284 @@ static BOOL ShHit(int mx, int my, int *rr, int *cc)
     return 1;
 }
 
+/* 点列标字母：只选这一列（排序 / 筛选都作用在当前列） */
+static BOOL ShHitCol(int mx, int my, int *cc)
+{
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    int bt = ShBodyT();
+    if (my < bt - SH_HDRH || my >= bt) return 0;
+    if (mx < ShBodyL() || mx >= ShBodyR(rc.right)) return 0;
+    for (int i = 0; i < g_sheet.cols; i++)
+    {
+        int x = ShColX(i), w = ShColW(i);
+        if (mx >= x && mx < x + w) { *cc = i; return 1; }
+    }
+    return 0;
+}
+/* ---------- 2.4：表格图表（柱状 / 折线） ---------- */
+
+static int g_chartOn = 0, g_chartKind = 0;
+
+static int ChartNumW(const wchar_t *t, double *out)
+{
+    if (!t || !t[0]) return 0;
+    wchar_t *e = NULL;
+    double d = wcstod(t, &e);
+    if (e == t) return 0;
+    while (*e == L' ' || *e == L'\t') e++;
+    if (*e) return 0;
+    *out = d;
+    return 1;
+}
+
+static int ChartCollect(double *vs, const wchar_t **ls)
+{
+    int n = 0;
+    for (int r = 1; r < g_sheet.rows && n < 200; r++)
+    {
+        if (QRefRowHidden(&g_sheet, r)) continue;
+        double d = 0;
+        if (!ChartNumW(QRefCell(&g_sheet, r, 1), &d)) continue;
+        const wchar_t *t = QRefCell(&g_sheet, r, 0);
+        vs[n] = d;
+        ls[n] = t ? t : L"";
+        n++;
+    }
+    return n;
+}
+
+static void ChartBoxWin(int width, int bottom, int *x, int *y, int *w, int *h)
+{
+    *w = 780; *h = 470;
+    int areaH = bottom - STATUS_H - TOP_H;
+    *x = (width - *w) / 2;
+    *y = TOP_H + (areaH - *h) / 2;
+    if (*x < 10) *x = 10;
+    if (*y < TOP_H + 6) *y = TOP_H + 6;
+}
+
+static void ChartPaintWin(HDC dc, int x, int y, int w, int h, int kind)
+{
+    double vs[200];
+    const wchar_t *ls[200];
+    int n = ChartCollect(vs, ls);
+
+    int px = x + 70, py = y + 54, pw = w - 104, ph = h - 142;
+    if (pw < 120 || ph < 90) return;
+
+    if (n == 0)
+    {
+        DrawLabel(dc, g_fontDoc, C_INK2, L"A 列放标签、B 列放数字，才有图可画",
+                  x + 24, y + h / 2 - 12, w - 48, 24, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+
+    double mx = 0, mn = 0;
+    for (int i = 0; i < n; i++)
+    {
+        if (vs[i] > mx) mx = vs[i];
+        if (vs[i] < mn) mn = vs[i];
+    }
+    if (mx == mn) mx = mn + 1;
+    double span = mx - mn;
+    double zeroY = py + ph - (0.0 - mn) / span * ph;
+
+    wchar_t tk[32];
+    for (int g = 0; g <= 4; g++)
+    {
+        double v = mn + span * g / 4.0;
+        int gy = (int)(py + ph - (v - mn) / span * ph);
+        FillBox(dc, px, gy, pw, 1, RGB(219, 223, 230));
+        if (span < 10) wsprintfW(tk, L"%.1f", v);
+        else wsprintfW(tk, L"%d", (int)v);
+        DrawLabel(dc, g_fontTiny, C_INK2, tk, x + 8, gy - 8, 56, 16,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    double bw = (double)pw / n;
+    if (kind == 0)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            int bx = (int)(px + bw * i + bw * 0.22);
+            int bwd = (int)(bw * 0.56);
+            if (bwd < 2) bwd = 2;
+            double top = py + ph - (vs[i] - mn) / span * ph;
+            double bot = zeroY;
+            int yy = (int)(top < bot ? top : bot);
+            int hh = (int)(top < bot ? bot - top : top - bot);
+            if (hh < 1) hh = 1;
+            FillBox(dc, bx, yy, bwd, hh, RGB(41, 98, 184));
+        }
+    }
+    else
+    {
+        POINT pt[200];
+        for (int i = 0; i < n; i++)
+        {
+            pt[i].x = (int)(px + bw * i + bw * 0.5);
+            pt[i].y = (int)(py + ph - (vs[i] - mn) / span * ph);
+        }
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(41, 98, 184));
+        HGDIOBJ op = SelectObject(dc, pen);
+        Polyline(dc, pt, n);
+        SelectObject(dc, op);
+        DeleteObject(pen);
+        for (int i = 0; i < n; i++)
+            FillBox(dc, pt[i].x - 3, pt[i].y - 3, 6, 6, RGB(41, 98, 184));
+    }
+
+    FillBox(dc, px, (int)zeroY, pw, 1, RGB(120, 128, 142));
+
+    int stepL = n > 14 ? (n + 9) / 10 : 1;
+    for (int i = 0; i < n; i++)
+    {
+        if (i % stepL) continue;
+        wchar_t buf[12];
+        int ln = 0;
+        const wchar_t *t = ls[i];
+        while (t[ln] && ln < 8) { buf[ln] = t[ln]; ln++; }
+        if (t[ln]) { buf[ln] = L'.'; buf[ln + 1] = L'.'; buf[ln + 2] = 0; }
+        else buf[ln] = 0;
+        int cxp = (int)(px + bw * i + bw * 0.5);
+        DrawLabel(dc, g_fontTiny, C_INK2, buf, cxp - 46, (int)(py + ph + 6), 92, 18,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+static void ChartButtons(int width, int bottom, int *bx, int *by)
+{
+    int x, y, w, h;
+    ChartBoxWin(width, bottom, &x, &y, &w, &h);
+    *bx = x + 20;
+    *by = y + h - 40;
+}
+
+static void ChartPanelWin(HDC dc, int width, int bottom)
+{
+    int x, y, w, h;
+    ChartBoxWin(width, bottom, &x, &y, &w, &h);
+
+    FillBox(dc, 0, TOP_H, width, bottom - STATUS_H - TOP_H, RGB(212, 215, 221));
+    FillBox(dc, x, y, w, h, C_WHITE);
+    RECT box = { x, y, x + w, y + h };
+    Frame(dc, box, RGB(140, 146, 158));
+
+    DrawLabel(dc, g_fontUI, C_INK, g_chartKind ? L"折线图" : L"柱状图",
+              x + 20, y + 12, 300, 22, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawLabel(dc, g_fontTiny, C_INK2, L"A 列当标签、B 列当数字，表头那行跳过；筛选掉的行不画进去",
+              x + 20, y + 34, w - 40, 18, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    ChartPaintWin(dc, x + 6, y + 56, w - 12, h - 116, g_chartKind);
+
+    static const wchar_t *bn[4] = { L"柱状图", L"折线图", L"存 PNG", L"关闭" };
+    int bx, by;
+    ChartButtons(width, bottom, &bx, &by);
+    for (int i = 0; i < 4; i++)
+    {
+        int on = (i == 0 && g_chartKind == 0) || (i == 1 && g_chartKind == 1);
+        COLORREF fg = ((on && i < 2) || i == 2) ? C_WHITE : C_INK;
+        COLORREF bg = on ? C_BLUE : (i == 2 ? RGB(41, 98, 184) : (i == 3 ? RGB(236, 238, 242) : RGB(226, 230, 237)));
+        FillBox(dc, bx + i * 102, by, 92, 26, bg);
+        DrawLabel(dc, g_fontTiny, fg, bn[i], bx + i * 102, by, 92, 26,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+static void ChartExportPngWin(void)
+{
+    int W = 1400, H = 800;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HDC mem = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) { if (bmp) DeleteObject(bmp); DeleteDC(mem); return; }
+    HGDIOBJ ob = SelectObject(mem, bmp);
+
+    FillBox(mem, 0, 0, W, H, RGB(255, 255, 255));
+    DrawLabel(mem, g_fontUI, C_INK, g_chartKind ? L"折线图" : L"柱状图",
+              40, 26, 400, 26, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    ChartPaintWin(mem, 20, 60, W - 40, H - 100, g_chartKind);
+    SelectObject(mem, ob);
+
+    wchar_t path[MAX_PATH];
+    if (g_sheetFile[0])
+    {
+        wcscpy_s(path, MAX_PATH, g_sheetFile);
+        wchar_t *dot = wcsrchr(path, L'.');
+        wchar_t *bs = wcsrchr(path, L'\\');
+        if (dot && (!bs || dot > bs)) *dot = 0;
+        lstrcatW(path, L"-图表.png");
+    }
+    else
+    {
+        wcscpy_s(path, MAX_PATH, L"图表");
+        lstrcatW(path, L".png");
+    }
+
+    unsigned char *rgba = (unsigned char *)malloc((size_t)W * H * 4);
+    if (rgba)
+    {
+        unsigned char *s = (unsigned char *)bits;
+        for (int i = 0; i < W * H; i++)
+        {
+            rgba[i * 4 + 0] = s[i * 4 + 2];
+            rgba[i * 4 + 1] = s[i * 4 + 1];
+            rgba[i * 4 + 2] = s[i * 4 + 0];
+            rgba[i * 4 + 3] = 255;
+        }
+        unsigned char *out = NULL;
+        int outN = 0;
+        if (PngEncodeRGBA(rgba, W, H, &out, &outN) && out)
+        {
+            HANDLE hf = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (hf != INVALID_HANDLE_VALUE)
+            {
+                DWORD wr = 0;
+                WriteFile(hf, out, outN, &wr, NULL);
+                CloseHandle(hf);
+                wchar_t msg[MAX_PATH + 60];
+                wcscpy_s(msg, MAX_PATH + 60, L"图已存成 ");
+                lstrcatW(msg, path);
+                MessageBoxW(g_main, msg, L"导出 PNG", MB_ICONINFORMATION);
+            }
+            free(out);
+        }
+        free(rgba);
+    }
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+static BOOL ChartClick(int mx, int my)
+{
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    int bx, by;
+    ChartButtons(rc.right, rc.bottom, &bx, &by);
+    for (int i = 0; i < 4; i++)
+    {
+        if (mx >= bx + i * 102 && mx < bx + i * 102 + 92 && my >= by && my < by + 26)
+        {
+            if (i == 0) g_chartKind = 0;
+            else if (i == 1) g_chartKind = 1;
+            else if (i == 2) ChartExportPngWin();
+            else g_chartOn = 0;
+            return 1;
+        }
+    }
+    g_chartOn = 0;
+    return 1;
+}
 static void ShAfterEdit(void)
 {
     QRefRecalc(&g_sheet);          /* 1.2：编辑后重算公式 */
@@ -2533,8 +2956,12 @@ static void PaintMain(void)
 
     if (g_pageTab == 1 || g_pageTab == 2)
     {
-        if (g_pageTab == 1) DrawSheet(mem, rc.right, rc.bottom);
-        else                DrawSlides(mem, rc.right, rc.bottom);
+        if (g_pageTab == 1)
+        {
+            DrawSheet(mem, rc.right, rc.bottom);
+            if (g_chartOn) ChartPanelWin(mem, rc.right, rc.bottom);
+        }
+        else DrawSlides(mem, rc.right, rc.bottom);
         PaintTitle(mem, rc.right);
         PaintTabs(mem, rc.right);
         PaintRibbon(mem, rc.right);
@@ -4610,6 +5037,78 @@ static void DoItem(int id)
         case ID_SH_DELR: if (g_pageTab == 1) QRefDelRow(&g_sheet, g_sheet.cr); break;
         case ID_SH_DELC: if (g_pageTab == 1) QRefDelCol(&g_sheet, g_sheet.cc); break;
         case ID_SH_CLR:  if (g_pageTab == 1) QRefClearAll(&g_sheet); break;
+        case ID_SH_SORTA:
+        case ID_SH_SORTD:
+            if (g_pageTab == 1)
+            {
+                if (g_sheet.rows < 2)
+                {
+                    MessageBoxW(g_main, L"至少要两行才有得排", L"排序", MB_ICONINFORMATION);
+                    break;
+                }
+                if (QRefFrzR(&g_sheet) < 1) QRefSetFreeze(&g_sheet, 1, QRefFrzC(&g_sheet));
+                QRefSortRows(&g_sheet, g_sheet.cc, id == ID_SH_SORTA ? 1 : 0);
+                QRefFilter(&g_sheet, g_sheet.cc, NULL);      /* 排完把筛选清掉，免得看着像丢了行 */
+                g_sheetScroll = 0;
+                g_sheetScrollX = 0;
+                ShAfterEdit();
+            }
+            break;
+        case ID_SH_FILTER:
+            if (g_pageTab == 1)
+            {
+                wchar_t fbuf[128];
+                fbuf[0] = 0;
+                if (!PromptText(L"筛选这一列", L"输入关键字，只留包含它的行；留空回车就是取消筛选",
+                                fbuf, fbuf, 128)) break;
+                QRefFilter(&g_sheet, g_sheet.cc, fbuf[0] ? fbuf : NULL);
+                g_sheetScroll = 0;
+                g_sheetScrollX = 0;
+                ShAfterEdit();
+            }
+            break;
+        case ID_SH_FREEZE:
+            if (g_pageTab == 1)
+            {
+                if (QRefFrzR(&g_sheet) > 0 || QRefFrzC(&g_sheet) > 0) QRefSetFreeze(&g_sheet, 0, 0);
+                else QRefSetFreeze(&g_sheet, 1, 1);
+                g_sheetScroll = 0;
+                g_sheetScrollX = 0;
+                ShAfterEdit();
+            }
+            break;
+        case ID_SH_CHART:
+            if (g_pageTab == 1) { g_chartOn = 1; InvalidateRect(g_main, NULL, FALSE); }
+            break;
+        case ID_SH_MRGR:
+            if (g_pageTab == 1)
+            {
+                if (g_sheet.cc + 1 < g_sheet.cols)
+                {
+                    QRefAddMerge(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.cr, g_sheet.cc + 1);
+                    ShAfterEdit();
+                }
+                else MessageBoxW(g_main, L"右边没格子了", L"合并", MB_ICONINFORMATION);
+            }
+            break;
+        case ID_SH_MRGD:
+            if (g_pageTab == 1)
+            {
+                if (g_sheet.cr + 1 < g_sheet.rows)
+                {
+                    QRefAddMerge(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.cr + 1, g_sheet.cc);
+                    ShAfterEdit();
+                }
+                else MessageBoxW(g_main, L"下面没格子了", L"合并", MB_ICONINFORMATION);
+            }
+            break;
+        case ID_SH_UNMGR:
+            if (g_pageTab == 1)
+            {
+                QRefDelMerge(&g_sheet, g_sheet.cr, g_sheet.cc);
+                ShAfterEdit();
+            }
+            break;
         case ID_SL_NEW:  SlideNew(); break;
         case ID_SL_BACK: SlideMode(0); break;
         case ID_SL_ADD:
@@ -5026,6 +5525,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         /* Qref 表格：点格子 */
         if (g_pageTab == 1)
         {
+            if (g_chartOn)
+            {
+                ChartClick(x, y);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (y >= TOP_H && y < rc.bottom - STATUS_H)
             {
                 int r = 0, c = 0;
@@ -5035,6 +5540,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     g_sheet.cc = c;
                     g_caretOn = 1;
                     SetCapture(hwnd);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                /* 点列标字母：只选这一列 */
+                int lc = 0;
+                if (ShHitCol(x, y, &lc))
+                {
+                    g_sheet.cc = lc;
                     InvalidateRect(hwnd, NULL, FALSE);
                     return 0;
                 }
@@ -5191,7 +5704,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             case 'C': if (ctrl) { ShCopy(FALSE); return 0; } break;
             case 'X': if (ctrl) { ShCopy(TRUE); return 0; } break;
             case 'V': if (ctrl) { ShPaste(); return 0; } break;
-            case VK_ESCAPE: return 0;
+            case VK_ESCAPE:
+                if (g_chartOn) { g_chartOn = 0; InvalidateRect(g_main, NULL, FALSE); }
+                return 0;
             case VK_F12: DumpLayout(); return 0;
             }
             return 0;
