@@ -706,15 +706,34 @@ int MsgLoad(QDoc *d, const wchar_t *path)
         free(b2);
         na++;
     }
-    for (int i = 0; i < cn; i++)
+    /* 体积按流顺序和上面的名字配对，拼成「附件：名字  体积」一行 */
     {
-        const wchar_t *nm = CfbName(c, i);
-        if (!nm || !wcsstr(nm, L"_3704")) continue;
-        wchar_t hs[48];
-        HumanSize((long)CfbSize(c, i), hs, 48);
-        WbStr(&at, L"附件数据：");
-        WbPut(&at, hs, (int)wcslen(hs));
-        WbStr(&at, L"\n");
+        long szs[64]; int ns = 0;
+        for (int i = 0; i < cn && ns < 64; i++)
+        {
+            const wchar_t *nm = CfbName(c, i);
+            if (!nm || !wcsstr(nm, L"_3704")) continue;
+            szs[ns++] = (long)CfbSize(c, i);
+        }
+        if (ns > 0)
+        {
+            /* at 里是若干「附件：名字\n」，把体积补到对应行尾 */
+            WB fixed; WbInit(&fixed);
+            int li = 0, k = 0;
+            for (int i = 0; i <= at.n; i++)
+            {
+                if (i < at.n && at.p[i] != L'\n') continue;
+                WbPut(&fixed, at.p + li, i - li);
+                if (k < ns)
+                {
+                    wchar_t hs[48]; HumanSize(szs[k++], hs, 48);
+                    WbStr(&fixed, L"  "); WbPut(&fixed, hs, (int)wcslen(hs));
+                }
+                if (i < at.n) WbStr(&fixed, L"\n");
+                li = i + 1;
+            }
+            WbFree(&at); at = fixed;
+        }
     }
     if (na > 0)
     {
@@ -879,9 +898,9 @@ static void EvFlush(Ev *e, WB *out, int *n)
     (*n)++;
     WbStr(out, e->todo ? L"待办：" : L"日程：");
     WbPut(out, e->summary.p, e->summary.n);
-    WbStr(out, e->todo ? L"\n到期：" : L"\n开始：");
-    WbPut(out, e->start.p, e->start.n);
-    if (e->end.n) { WbStr(out, L"\n结束："); WbPut(out, e->end.p, e->end.n); }
+    if (e->start.n) { WbStr(out, e->todo ? L"\n到期：" : L"\n开始："); WbPut(out, e->start.p, e->start.n); }
+    else if (e->todo && e->end.n) { WbStr(out, L"\n到期："); WbPut(out, e->end.p, e->end.n); }
+    if (e->end.n && !(e->todo && !e->start.n)) { WbStr(out, L"\n结束："); WbPut(out, e->end.p, e->end.n); }
     if (e->loc.n) { WbStr(out, L"\n地点："); WbPut(out, e->loc.p, e->loc.n); }
     if (e->org.n) { WbStr(out, L"\n组织："); WbPut(out, e->org.p, e->org.n); }
     if (e->att.n) { WbStr(out, L"\n参与人："); WbPut(out, e->att.p, e->att.n); }
@@ -936,7 +955,7 @@ int IcsLoad(QDoc *d, const wchar_t *path)
             if (!strncmp(val, "VEVENT", 6) || !strncmp(val, "VTODO", 5))
             {
                 EvFree(&e); EvInit(&e);
-                e.todo = (val[2] == 'T' && val[3] == 'O');
+                e.todo = (val[1] == 'T' && val[2] == 'O' && val[3] == 'D');   /* V T O D O */   /* VTODO：V T O D O */
                 inEv = 1;
             }
             continue;
@@ -1029,7 +1048,7 @@ int IcsSave(const QDoc *d, const wchar_t *path)
 
     char startv[32] = { 0 }, endv[32] = { 0 }, locv[512] = { 0 }, rrule[256] = { 0 }, statusv[64] = { 0 };
     char uidv[128] = { 0 }, *summary = NULL, *desc = NULL, *attv = NULL;
-    int inEv = 0, evN = 0;
+    int inEv = 0, evN = 0, vtodo = 0;
 
     for (int i = 0; i <= d->npar; i++)
     {
@@ -1057,11 +1076,20 @@ int IcsSave(const QDoc *d, const wchar_t *path)
             if (uidv[0]) snprintf(uid, sizeof(uid), "%s", uidv);
             else snprintf(uid, sizeof(uid), "qo-%s-%03d@quiddre", now, evN);
 
-            WbStr(&o, L"BEGIN:VEVENT\r\nUID:"); WbU8(&o, uid);
+            WbStr(&o, vtodo ? L"BEGIN:VTODO\r\nUID:" : L"BEGIN:VEVENT\r\nUID:"); WbU8(&o, uid);
             WbStr(&o, L"\r\nDTSTAMP:"); WbU8(&o, now);
-            if (!startv[0] && endv[0]) { snprintf(startv, sizeof(startv), "%s", endv); endv[0] = 0; }
-            WbStr(&o, L"\r\nDTSTART:"); WbU8(&o, startv[0] ? startv : "19700101");
-            if (endv[0]) { WbStr(&o, L"\r\nDTEND:"); WbU8(&o, endv); }
+            if (vtodo)
+            {
+                /* 待办只写 DUE：，不写 DTSTART/DTEND */
+                const char *due = endv[0] ? endv : startv;
+                if (due[0]) { WbStr(&o, L"\r\nDUE:"); WbU8(&o, due); }
+            }
+            else
+            {
+                if (!startv[0] && endv[0]) { snprintf(startv, sizeof(startv), "%s", endv); endv[0] = 0; }
+                WbStr(&o, L"\r\nDTSTART:"); WbU8(&o, startv[0] ? startv : "19700101");
+                if (endv[0]) { WbStr(&o, L"\r\nDTEND:"); WbU8(&o, endv); }
+            }
             WbStr(&o, L"\r\nSUMMARY:"); if (summary) WbU8(&o, summary);
             if (locv[0]) { WbStr(&o, L"\r\nLOCATION:"); WbU8(&o, locv); }
             if (attv)
@@ -1080,13 +1108,14 @@ int IcsSave(const QDoc *d, const wchar_t *path)
             if (rrule[0]) { WbStr(&o, L"\r\nRRULE:"); WbU8(&o, rrule); }
             if (statusv[0]) { WbStr(&o, L"\r\nSTATUS:"); WbU8(&o, statusv); }
             if (desc) { WbStr(&o, L"\r\nDESCRIPTION:"); WbU8(&o, desc); }
-            WbStr(&o, L"\r\nEND:VEVENT\r\n");
+            WbStr(&o, vtodo ? L"\r\nEND:VTODO\r\n" : L"\r\nEND:VEVENT\r\n");
             inEv = 0;
         }
 
         if (newEv)
         {
             inEv = 1;
+            vtodo = (t.n >= 3 && !wcsncmp(t.p, L"待办：", 3));
             startv[0] = endv[0] = locv[0] = rrule[0] = statusv[0] = uidv[0] = 0;
             free(summary); summary = NULL;
             free(desc); desc = NULL;
@@ -1226,9 +1255,19 @@ int VcfLoad(QDoc *d, const wchar_t *path)
             u.n = 0;
             if (!strcmp(key, "ADR"))
             {
+                /* 结构是 邮政地址;扩展;街道;城市;省;邮编;国家，空段直接丢掉，别留 ";;" */
                 char ad[1024];
-                int kk = 0;
-                for (int j = 0; j < vl && kk < 1023; j++) ad[kk++] = (val[j] == ';') ? ',' : val[j];
+                int kk = 0, pend = 0;
+                for (int j = 0; j <= vl && kk < 1020; j++)
+                {
+                    char ch = (j < vl) ? val[j] : ';';
+                    if (ch == ';')
+                    {
+                        if (j == vl) continue;
+                        if (pend) { if (kk < 1020) ad[kk++] = ','; pend = 0; }
+                    }
+                    else { ad[kk++] = ch; pend = 1; }
+                }
                 ad[kk] = 0;
                 VcUnescape(ad, kk, &u);
             }
@@ -1303,7 +1342,13 @@ int VcfSave(const QDoc *d, const wchar_t *path)
             if (ttlv[0]) { WbStr(&o, L"\r\nTITLE:"); WbU8(&o, ttlv); }
             WbLines(&o, L"TEL:", telv);
             WbLines(&o, L"EMAIL:", mailv);
-            if (adrv[0]) { WbStr(&o, L"\r\nADR:"); WbU8(&o, adrv); }
+            if (adrv[0])
+            {
+                char ad2[600]; int k2 = 0;
+                for (int j = 0; adrv[j] && k2 < 598; j++) ad2[k2++] = (adrv[j] == ',') ? ';' : adrv[j];
+                ad2[k2] = 0;
+                WbStr(&o, L"\r\nADR:"); WbU8(&o, ad2);
+            }
             if (urlu[0]) { WbStr(&o, L"\r\nURL:"); WbU8(&o, urlu); }
             if (notev[0]) { WbStr(&o, L"\r\nNOTE:"); WbU8(&o, notev); }
             WbStr(&o, L"\r\nEND:VCARD\r\n");
