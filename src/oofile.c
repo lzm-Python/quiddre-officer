@@ -7,6 +7,7 @@
  *   覆盖写之前先复制一份 .bak。
  */
 #include "oofile.h"
+#include "more27.h"
 #include "ext22.h"
 #include "more.h"
 #include "wpl.h"
@@ -140,7 +141,16 @@ int OFDocOpen(QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
     /* 2.2：邮件存档与 StarOffice 1.x 文档 */
-    if (EndsI(path, L".eml")) return EmlLoad(d, path);
+    /* 2.7：邮件先走 MIME 完善版，认不出再退回 2.2 的单段解析 */
+    if (EndsI(path, L".eml"))
+    {
+        if (EmlLoad2(d, path)) return 1;
+        return EmlLoad(d, path);
+    }
+    if (EndsI(path, L".msg")) return MsgLoad(d, path);                 /* 2.7：Outlook 只读 */
+    if (EndsI(path, L".ics")) return IcsLoad(d, path);                 /* 2.7：日历 */
+    if (EndsI(path, L".vcf") || EndsI(path, L".vcard")) return VcfLoad(d, path);
+    if (EndsI(path, L".xps") || EndsI(path, L".oxps")) return XpsLoad(d, path);
     if (EndsI(path, L".sxw")) return SxwLoad(d, path);
     if (k == OO_FODT) return FodtLoad(d, path);
     if (k == OO_MHT)  return MhtLoad(d, path);
@@ -283,7 +293,10 @@ static int ExportDeck(const QSl *d, const wchar_t *path)
 int OFDocSave(const QDoc *d, const wchar_t *path)
 {
     int k = OFKind(path);
-    if (EndsI(path, L".eml")) { Backup(path); return EmlSave(d, path); }   /* 2.2：邮件只存正文与头部 */
+    if (EndsI(path, L".eml")) { Backup(path); return EmlSave2(d, path); }  /* 2.7：MIME 版头部回写 */
+    if (EndsI(path, L".ics")) { Backup(path); return IcsSave(d, path); }
+    if (EndsI(path, L".vcf") || EndsI(path, L".vcard")) { Backup(path); return VcfSave(d, path); }
+    if (EndsI(path, L".msg") || EndsI(path, L".xps") || EndsI(path, L".oxps")) return 0;  /* 只读 */
     if (EndsI(path, L".sxw")) return 0;                                    /* StarOffice 1.x 只读导入 */
     if (k == OO_FODT) return OdtSaveFlat(d, path);
     if (k == OO_DOCX) return ExportDoc(d, path);

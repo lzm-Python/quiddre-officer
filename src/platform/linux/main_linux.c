@@ -30,6 +30,7 @@
 #include "xlsb.h"
 #include "qsl.h"
 #include "oofile.h"
+#include "more27.h"
 #include "ofd.h"
 #include "md.h"
 #include "csv.h"
@@ -50,7 +51,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.6"
+#define APP_VER  "2.7"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -741,6 +742,10 @@ static void DoOpenPath(const char *path)
     int isOfdFmt = ExtIs(path, ".ofd");
     int isDocBin = ExtIs(path, ".doc");
     int isEml = ExtIs(path, ".eml");      /* 2.2：邮件 */
+    int isMsg = ExtIs(path, ".msg");      /* 2.7：Outlook 只读 */
+    int isIcs = ExtIs(path, ".ics");      /* 2.7：日历 */
+    int isVcf = ExtIs(path, ".vcf") || ExtIs(path, ".vcard");
+    int isXps = ExtIs(path, ".xps") || ExtIs(path, ".oxps");
     int isSxw = ExtIs(path, ".sxw");      /* 2.2：StarOffice 1.x 文档 */
     int isOoxDoc = isDocx || ExtIs(path, ".docm") || ExtIs(path, ".dotx") || ExtIs(path, ".dotm");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
@@ -756,7 +761,11 @@ static void DoOpenPath(const char *path)
     else if (isHtml) ok = HtmlLoad(&nd, wp);
     else if (isTxt) ok = TxtLoad(&nd, wp);
     else if (isWpl) ok = WplLoad(&nd, wp);
-    else if (isEml) ok = EmlLoad(&nd, wp);
+    else if (isEml) ok = EmlLoad2(&nd, wp) ? 1 : EmlLoad(&nd, wp);
+    else if (isMsg) ok = MsgLoad(&nd, wp);
+    else if (isIcs) ok = IcsLoad(&nd, wp);
+    else if (isVcf) ok = VcfLoad(&nd, wp);
+    else if (isXps) ok = XpsLoad(&nd, wp);
     else if (isSxw) ok = SxwLoad(&nd, wp);
     else if (isDocBin)
     {
@@ -832,9 +841,32 @@ static void DoSavePath(const char *path0)
     {
         U2W(path, wp, 1024);
         BakUp(path);
-        if (!EmlSave(&g_doc, wp)) { Say("邮件写不进去，看看路径"); return; }
+        if (!EmlSave2(&g_doc, wp)) { Say("邮件写不进去，看看路径"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
         Say("已存回邮件（.eml，RFC 822）");
+        return;
+    }
+    if (ExtIs(path, ".ics"))
+    {
+        U2W(path, wp, 1024);
+        BakUp(path);
+        if (!IcsSave(&g_doc, wp)) { Say("日历写不进去（没有日程段落？）"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回日历（.ics，iCalendar 2.0）");
+        return;
+    }
+    if (ExtIs(path, ".vcf") || ExtIs(path, ".vcard"))
+    {
+        U2W(path, wp, 1024);
+        BakUp(path);
+        if (!VcfSave(&g_doc, wp)) { Say("名片写不进去（没有姓名段落？）"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存回名片（.vcf，vCard 3.0）");
+        return;
+    }
+    if (ExtIs(path, ".msg") || ExtIs(path, ".xps") || ExtIs(path, ".oxps"))
+    {
+        Say("这个格式是只读的，请另存为 .qrof / .docx / .pdf");
         return;
     }
     if (ExtIs(path, ".doc"))

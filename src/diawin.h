@@ -747,6 +747,21 @@ static void DiaToSlides(void)
     DiaSay(msg);
 }
 
+/* 按版心宽度自适应：宽度铺满版心（留 12px 呼吸），高度按画布比例，超出就反过来按高度缩 */
+static void DiaCanvasToDocSize(int *ow, int *oh)
+{
+    int cw = QDocCW(&g_doc), ch = QDocCH(&g_doc);
+    if (cw < 200) cw = CONTENT_W;
+    if (ch < 200) ch = CONTENT_H;
+    int w = cw - 12, h = (int)((double)w * DIA_CANVAS_H / DIA_CANVAS_W);
+    int maxh = ch - 12;
+    if (h > maxh) { h = maxh; w = (int)((double)h * DIA_CANVAS_W / DIA_CANVAS_H); }
+    if (w < 120) w = 120;
+    if (h < 90) h = 90;
+    *ow = w;
+    *oh = h;
+}
+
 static void DiaInsertDoc(void)
 {
     int pn = 0;
@@ -756,8 +771,8 @@ static void DiaInsertDoc(void)
         MessageBoxW(g_diaWnd, L"渲不出这张图。", APP_NAME, MB_ICONWARNING);
         return;
     }
-    int nw = 700, nh = 700 * DIA_CANVAS_H / DIA_CANVAS_W;
-    if (nh > 420) { nh = 420; nw = 420 * DIA_CANVAS_W / DIA_CANVAS_H; }
+    int nw = 0, nh = 0;
+    DiaCanvasToDocSize(&nw, &nh);          /* 2.7：按版心自适应，不再是死板 700×420 */
     UndoPush();
     int ok = QDocInsertImageBytes(&g_doc, png, pn, nw, nh);
     free(png);
@@ -769,7 +784,9 @@ static void DiaInsertDoc(void)
     ImgCacheClear();
     if (g_pageTab != 0) SheetMode(0);
     AfterEdit();
-    DiaSay(L"图已经插到文档光标处。");
+    wchar_t m[160];
+    wsprintfW(m, L"图已经插到文档光标处（%d×%d，按版心自适应）。", nw, nh);
+    DiaSay(m);
 }
 
 static void DiaInsertSlide(void)
@@ -818,7 +835,7 @@ static void DiaInsertSlide(void)
     g_deck.cb = k;
     g_deck.dirty = 1;
     SlideMode(1);
-    DiaSay(L"图已经放进当前幻灯片。");
+    DiaSay(fill ? L"图已经铺满当前幻灯片（铺满画布档）。" : L"图已经放进当前幻灯片（按住 Ctrl 点这个键可铺满画布）。");
 }
 
 static void DiaExportMm(void)

@@ -33,6 +33,7 @@
 #include "html.h"
 #include "json.h"
 #include "ext22.h"
+#include "more27.h"
 static BOOL IsImportOnly(const wchar_t *p);
 static BOOL IsSheet22(const wchar_t *p);
 #include "txt.h"
@@ -51,7 +52,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.6"
+#define APP_VER L"2.7"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3754,7 +3755,16 @@ static BOOL LoadAny(const wchar_t *path)
     }
     else if (EndsWithI(path, L".pdf")) { QDocClear(&g_doc); ok = PdfLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".html") || EndsWithI(path, L".htm") || EndsWithI(path, L".xhtml")) { QDocClear(&g_doc); ok = HtmlLoad(&g_doc, path) ? TRUE : FALSE; }
-    else if (EndsWithI(path, L".eml")) { QDocClear(&g_doc); ok = EmlLoad(&g_doc, path) ? TRUE : FALSE; }   /* 2.2：邮件 */
+    else if (EndsWithI(path, L".eml"))                                     /* 2.7：MIME 完善版，认不出退回首版 */
+    {
+        QDocClear(&g_doc);
+        ok = EmlLoad2(&g_doc, path) ? TRUE : FALSE;
+        if (!ok) ok = EmlLoad(&g_doc, path) ? TRUE : FALSE;
+    }
+    else if (EndsWithI(path, L".msg")) { QDocClear(&g_doc); ok = MsgLoad(&g_doc, path) ? TRUE : FALSE; }     /* 2.7：Outlook 只读 */
+    else if (EndsWithI(path, L".ics")) { QDocClear(&g_doc); ok = IcsLoad(&g_doc, path) ? TRUE : FALSE; }     /* 2.7：日历 */
+    else if (EndsWithI(path, L".vcf") || EndsWithI(path, L".vcard")) { QDocClear(&g_doc); ok = VcfLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".xps") || EndsWithI(path, L".oxps")) { QDocClear(&g_doc); ok = XpsLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".sxw")) { QDocClear(&g_doc); ok = SxwLoad(&g_doc, path) ? TRUE : FALSE; }   /* 2.2：StarOffice 1.x */
     else if (EndsWithI(path, L".txt") || EndsWithI(path, L".text")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".wpl")) { QDocClear(&g_doc); ok = WplLoad(&g_doc, path) ? TRUE : FALSE; }

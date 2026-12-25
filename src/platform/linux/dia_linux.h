@@ -625,20 +625,48 @@ static void DiaToSlides(void)
     Say(msg);
 }
 
+/* 按版心自适应：宽度铺满版心，高度按画布比例，超出就反过来按高度缩 */
+static void DiaCanvasToDocSize(int *ow, int *oh)
+{
+    int cw = QDocCW(&g_doc), ch = QDocCH(&g_doc);
+    if (cw < 200) cw = CONTENT_W;
+    if (ch < 200) ch = CONTENT_H;
+    int w = cw - 12, h = (int)((double)w * DCAN_H / DCAN_W);
+    int maxh = ch - 12;
+    if (h > maxh) { h = maxh; w = (int)((double)h * DCAN_W / DCAN_H); }
+    if (w < 120) w = 120;
+    if (h < 90) h = 90;
+    *ow = w;
+    *oh = h;
+}
+
+/* Ctrl 是否按着（用于「插幻灯」的铺满画布档） */
+static int DiaCtrlDown(void)
+{
+    char keys[32];
+    if (!g_dpy) return 0;
+    XQueryKeymap(g_dpy, keys);
+    KeyCode kc = XKeysymToKeycode(g_dpy, XK_Control_L);
+    if (!kc) return 0;
+    return (keys[kc / 8] & (1 << (kc % 8))) ? 1 : 0;
+}
+
 static void DiaInsertDoc(void)
 {
     int pn = 0;
     unsigned char *png = DiaRenderPng(&pn);
     if (!png) { Say("渲不出这张图"); return; }
-    int nw = 700, nh = 700 * DCAN_H / DCAN_W;
-    if (nh > 420) { nh = 420; nw = 420 * DCAN_W / DCAN_H; }
+    int nw = 0, nh = 0;
+    DiaCanvasToDocSize(&nw, &nh);       /* 2.7：按版心自适应 */
     UndoPush();
     int ok = QDocInsertImageBytes(&g_doc, png, pn, nw, nh);
     free(png);
     if (!ok) { Say("这张图插不进文档"); return; }
     if (g_pageTab != 0) SlideMode(0);
     Relayout();
-    Say("图已经插到文档里（光标处）");
+    char m2[200];
+    snprintf(m2, sizeof(m2), "图已经插到文档里（光标处，%d×%d 按版心自适应）", nw, nh);
+    Say(m2);
 }
 
 static void DiaInsertSlide(void)
@@ -671,7 +699,14 @@ static void DiaInsertSlide(void)
         if (g_deck.p[0].nb > 1) QSlSetText(&g_deck, 0, 1, L"");
     }
     int bw = 0, bh = 0;
-    SlFitSize(DCAN_W, DCAN_H, &bw, &bh);
+    int fill = DiaCtrlDown();       /* 2.7：按住 Ctrl 点「插幻灯」= 铺满画布 */
+    if (fill)
+    {
+        bw = g_deck.w;
+        bh = (int)((double)bw * DCAN_H / DCAN_W);
+        if (bh > g_deck.h) { bh = g_deck.h; bw = (int)((double)bh * DCAN_W / DCAN_H); }
+    }
+    else SlFitSize(DCAN_W, DCAN_H, &bw, &bh);
     int bx = (g_deck.w - bw) / 2, by = (g_deck.h - bh) / 2;
     int k = QSlAddImageBox(&g_deck, g_deck.cur, png, pn, bx, by, bw, bh);
     free(png);
@@ -680,7 +715,7 @@ static void DiaInsertSlide(void)
     g_deck.dirty = 1;
     SlEnsure();
     SlideMode(1);
-    Say("图已经放进当前幻灯片");
+    Say(fill ? "图已经铺满当前幻灯片（铺满画布档）" : "图已经放进当前幻灯片（按住 Ctrl 点这个键可铺满画布）");
 }
 
 static void DiaExportPng(void)
