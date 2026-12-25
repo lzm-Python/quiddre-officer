@@ -6,6 +6,33 @@
 
 ## 当前状态
 
+**2.7 — 邮件、日历名片、固定页与两个画布尾巴（Windows / Linux 同一版号）**
+
+这一版补齐 Office 常打交道但本程序此前没有的四类文件，文件本体一律当成"能读能改的文本流"，不追原版排版几何。
+
+邮件 `src/more27.c` 的 `EmlLoad2 / EmlSave2`：
+- 真 MIME 递归：`multipart/*` 按 `boundary` 逐段下钻（深度上限 8），`text/plain` 优先落正文，只有 `text/html` 时才用 `HtmlToText()` 去标签兜底；其余段按 `Content-Disposition: filename=` 或 `Content-Type: name=` 记成附件清单，只记名字与体积。
+- `base64 / quoted-printable` 自解，`=?UTF-8?B?...?=` 头部编码自解（裸 UTF-8 按整字解码，不逐字节切）。
+- 打开后文档开头就是 `主题：/发件人：/收件人：/抄送：/日期：`，下面正文；存回 `.eml` 时把这几个头还原成 MIME 头，`Content-Type: text/plain; charset=UTF-8`，附件清单段不写回（附件本体已经不在文档里，写回去是假的）。
+
+Outlook `.msg`（只读）：走既有 `cfb.h` 直接读复合文档里的 `__substg1.0_0037 / 1000 / 1013 / 0C1A / 0C1F / 0E04 / 0E03` 流，正文没有纯文本就用 HTML 流去标签；附件按流名 `_3707`（名字）+ `_3704`（体积）配对成 `附件：名字  体积` 一行。
+
+日历 `.ics` 读写：先做折行还原（RFC 5545 续行），`BEGIN:VEVENT` / `BEGIN:VTODO` 之间收 `SUMMARY / DTSTART / DTEND / DUE / LOCATION / ORGANIZER / ATTENDEE / DESCRIPTION / RRULE / UID / STATUS / CATEGORIES`；`20261225T100000` 显示成 `2026-12-25 10:00`，转义 `\n \; \, \\` 还原。待办认 `VTODO`，只写 `DUE:`，不写 `DTSTART/DTEND`。存回时按文档里的标签反向拼属性，原有的 `UID` 沿用，没有才现生成 `qo-YYYYMMDDTHHMMSS-NNN@quiddre`。`RRULE` 只原样保留字符串，不展开实例。
+
+名片 `.vcf` 读写：`BEGIN:VCARD` 块收 `FN / N / ORG / TITLE / TEL / EMAIL / ADR / URL / NOTE`，多电话多邮箱用 `；` 合并在同一段，存回时再拆成多条 `TEL:` / `EMAIL:`；`ADR` 的七段结构空段直接丢掉，写回用分号分隔。
+
+固定页 `.xps / .oxps`（只读）：`oozip` 解包后逐张 `.fpage` 扫 `<Glyphs UnicodeString="...">`，按 `OriginY` 变化断行、同一行小段补空格；`<ImageBrush ImageSource="...">` 的图取出来追加到文末（620×440 档）。不做 XAML 几何/Path 渲染，口径是"文字重排 + 图片后置"，和 `.pdf` 导入一致。
+
+两个画布尾巴：
+- 插文档图不再写死 700×420，改成按版心自适应（宽取 `QDocCW()-12`，高按画布比例，超高反过来按高缩，下限 120×90）。
+- 插幻灯按住 `Ctrl` 点按钮 = 铺满画布档（宽度顶满，高度按画布比例算），不按则还是 84%/78% 居中；状态栏分别提示"铺满画布档"/"按住 Ctrl 可铺满"。
+
+接线：`oofile.c` 读写分派、`main.c` 的 `LoadAny`、Linux 壳 `OpenFile` 与 `DoSavePath` 三处都加了口径；`.msg / .xps / .oxps` 存回明确拒绝（只读格式）。
+
+验证：`tests/test27.c` 单独测试器，Linux 侧五个样本（两事件一待办的 `.ics`、两张卡的 `.vcf`、嵌套 multipart + base64 正文 + RFC2047 主题 + 附件的 `.eml`、`cfbw` 现造的 `.msg`、两行文字一张图的 `.xps`）全部读出，`.ics / .vcf / .eml` 做了"读→存→再读"回环比对；Windows 侧用自建 `shot.exe` 抓图确认 `.eml` 主题、`.ics` 版式、`.msg` 头与附件清单。
+
+### 2.6
+
 **2.6 — 图表联动：导图一键转幻灯大纲、图插文档、图插幻灯片（Windows / Linux 同一版号）**
 
 图表不再只是"导出一张图"，三条出口都接到成品文档上。
@@ -657,7 +684,11 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 16. ~~2.4 表格内核：函数求值（SUM / AVERAGE / COUNT / IF 起手）、排序与筛选、冻结窗格、合并单元格、柱状与折线图~~（2.4 完成）
 17. ~~2.5 图表增强：正交折线 + 箭头避障、吸附对齐、Tab/Enter 键盘流、导出 `.mm` / Markdown / PDF、导入 `.mm` / OPML / `.drawio` 只读~~（2.5 完成）
 18. ~~2.6 联动：导图一键转幻灯大纲、图嵌文档与幻灯片~~（2.6 完成）
-19. 邮件 `.eml/.msg` 完善、日历名片 `.ics/.vcf`、固定页 `.xps/.oxps`、国产 UOF
+19. ~~2.7 邮件：`.eml` MIME 递归完善、`.msg` 只读~~（2.7 完成）
+20. ~~2.7 日历名片：`.ics / .vcf` 读写~~（2.7 完成）
+21. ~~2.7 固定页：`.xps / .oxps` 只读~~（2.7 完成）
+22. 2.7 尾巴：插文档图按版心自适应、插幻灯 `Ctrl` 铺满画布（2.7 完成）
+23. 国产 UOF（`.uof` 系列）读写
 
 ## 版权
 
