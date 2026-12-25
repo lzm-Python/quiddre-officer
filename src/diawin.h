@@ -822,8 +822,19 @@ static void DiaInsertSlide(void)
         QSlSetText(&g_deck, 0, 0, L"");
         if (g_deck.p[0].nb > 1) QSlSetText(&g_deck, 0, 1, L"");
     }
-    int bw = (int)(g_deck.w * 0.84), bh = (int)(DIA_CANVAS_H * (double)bw / DIA_CANVAS_W);
-    if (bh > g_deck.h * 0.78) { bh = (int)(g_deck.h * 0.78); bw = (int)(DIA_CANVAS_W * (double)bh / DIA_CANVAS_H); }
+    int fill = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;   /* 2.7：按住 Ctrl 点「插幻灯」= 铺满画布档 */
+    int bw, bh;
+    if (fill)
+    {
+        bw = g_deck.w;
+        bh = (int)((double)bw * DIA_CANVAS_H / DIA_CANVAS_W);
+    }
+    else
+    {
+        bw = (int)(g_deck.w * 0.84);
+        bh = (int)(DIA_CANVAS_H * (double)bw / DIA_CANVAS_W);
+        if (bh > g_deck.h * 0.78) { bh = (int)(g_deck.h * 0.78); bw = (int)(DIA_CANVAS_W * (double)bh / DIA_CANVAS_H); }
+    }
     int bx = (g_deck.w - bw) / 2, by = (g_deck.h - bh) / 2;
     int k = QSlAddImageBox(&g_deck, g_deck.cur, png, pn, bx, by, bw, bh);
     free(png);

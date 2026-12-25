@@ -288,8 +288,14 @@ static void Rfc2047(const char *s, int n, WB *out)
                 }
             }
         }
-        WbU8n(out, s + i, 1);
-        i++;
+        int kk = 1;
+        unsigned char uu = (unsigned char)s[i];
+        if ((uu & 0xE0) == 0xC0) kk = 2;
+        else if ((uu & 0xF0) == 0xE0) kk = 3;
+        else if ((uu & 0xF8) == 0xF0) kk = 4;
+        if (i + kk > n) kk = 1;
+        WbU8n(out, s + i, kk);        /* 裸 UTF-8 按整字解码，别一字节一字节切 */
+        i += kk;
     }
 }
 
@@ -1255,7 +1261,7 @@ int VcfLoad(QDoc *d, const wchar_t *path)
 }
 
 /* 名片里多个电话/邮箱用「；」隔开，写回时一条一行 */
-static void WbLines(WB *o, const char *tag, const char *v)
+static void WbLines(WB *o, const wchar_t *tag, const char *v)
 {
     if (!v || !v[0]) return;
     const char *p0 = v;
