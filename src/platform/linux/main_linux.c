@@ -51,7 +51,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.7"
+#define APP_VER  "2.8"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -746,6 +746,10 @@ static void DoOpenPath(const char *path)
     int isIcs = ExtIs(path, ".ics");      /* 2.7：日历 */
     int isVcf = ExtIs(path, ".vcf") || ExtIs(path, ".vcard");
     int isXps = ExtIs(path, ".xps") || ExtIs(path, ".oxps");
+    int isUof = ExtIs(path, ".uof") || ExtIs(path, ".uot") || ExtIs(path, ".uof3") ||
+                ExtIs(path, ".uot3") || ExtIs(path, ".uott3") ||
+                ExtIs(path, ".uos") || ExtIs(path, ".uos3") ||
+                ExtIs(path, ".uop") || ExtIs(path, ".uop3");   /* 2.8：国产 UOF */
     int isSxw = ExtIs(path, ".sxw");      /* 2.2：StarOffice 1.x 文档 */
     int isOoxDoc = isDocx || ExtIs(path, ".docm") || ExtIs(path, ".dotx") || ExtIs(path, ".dotm");
     int isOfdDoc = ExtIs(path, ".odt") || ExtIs(path, ".epub") ||
@@ -767,6 +771,7 @@ static void DoOpenPath(const char *path)
     else if (isVcf) ok = VcfLoad(&nd, wp);
     else if (isXps) ok = XpsLoad(&nd, wp);
     else if (isSxw) ok = SxwLoad(&nd, wp);
+    else if (isUof) ok = UofLoad(&nd, wp);
     else if (isDocBin)
     {
         ok = OldBinLoadDoc(&nd, path);
@@ -941,6 +946,15 @@ static void DoSavePath(const char *path0)
         if (!OfdSave(&g_doc, wp)) { Say("OFD 写不进去，看看路径"); return; }
         snprintf(g_path, sizeof(g_path), "%s", path);
         Say("已存成 OFD 版式文件");
+        return;
+    }
+    if (ExtIs(path, ".uof") || ExtIs(path, ".uot") || ExtIs(path, ".uof3") ||
+        ExtIs(path, ".uot3") || ExtIs(path, ".uott3"))
+    {
+        U2W(path, wp, 1024);
+        if (!OFDocSave(&g_doc, wp)) { Say("UOF 写不进去，看看文件是不是被占用"); return; }
+        snprintf(g_path, sizeof(g_path), "%s", path);
+        Say("已存成 UOF 流式文档（原文件已备份为 .bak）");
         return;
     }
     if (ExtIs(path, ".odt") || ExtIs(path, ".epub") || ExtIs(path, ".docx"))

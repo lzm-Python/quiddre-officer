@@ -8,6 +8,7 @@
  */
 #include "oofile.h"
 #include "more27.h"
+#include "uof.h"
 #include "ext22.h"
 #include "more.h"
 #include "wpl.h"
@@ -100,6 +101,11 @@ int OFKind(const wchar_t *path)
     if (EndsI(path, L".xhtml")) return OO_HTML;
     if (EndsI(path, L".text")) return OO_TXT;
     if (EndsI(path, L".mdown") || EndsI(path, L".mkd")) return OO_MD;
+    /* 2.8：国产 UOF 流式文档 */
+    if (EndsI(path, L".uof") || EndsI(path, L".uot") ||
+        EndsI(path, L".uof3") || EndsI(path, L".uot3") || EndsI(path, L".uott3")) return OO_UOF;
+    if (EndsI(path, L".uos") || EndsI(path, L".uos3") || EndsI(path, L".uost3")) return OO_UOS;
+    if (EndsI(path, L".uop") || EndsI(path, L".uop3") || EndsI(path, L".uopt3")) return OO_UOP;
     return OO_NONE;
 }
 
@@ -152,6 +158,7 @@ int OFDocOpen(QDoc *d, const wchar_t *path)
     if (EndsI(path, L".vcf") || EndsI(path, L".vcard")) return VcfLoad(d, path);
     if (EndsI(path, L".xps") || EndsI(path, L".oxps")) return XpsLoad(d, path);
     if (EndsI(path, L".sxw")) return SxwLoad(d, path);
+    if (k == OO_UOF || k == OO_UOS || k == OO_UOP) return UofLoad(d, path);   /* 2.8 */
     if (k == OO_FODT) return FodtLoad(d, path);
     if (k == OO_MHT)  return MhtLoad(d, path);
     if (k == OO_NONE && XmlProbe(path) == 1) return WmlLoad(d, path);
@@ -298,6 +305,8 @@ int OFDocSave(const QDoc *d, const wchar_t *path)
     if (EndsI(path, L".vcf") || EndsI(path, L".vcard")) { Backup(path); return VcfSave(d, path); }
     if (EndsI(path, L".msg") || EndsI(path, L".xps") || EndsI(path, L".oxps")) return 0;  /* 只读 */
     if (EndsI(path, L".sxw")) return 0;                                    /* StarOffice 1.x 只读导入 */
+    if (k == OO_UOF) { Backup(path); return UofSave(d, path); }             /* 2.8：UOF 文字处理回写 */
+    if (k == OO_UOS || k == OO_UOP) return 0;                               /* UOF 表格/演示暂只读 */
     if (k == OO_FODT) return OdtSaveFlat(d, path);
     if (k == OO_DOCX) return ExportDoc(d, path);
     if (k == OO_MD) return MdSave(d, path);

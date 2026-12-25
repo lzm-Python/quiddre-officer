@@ -72,6 +72,9 @@ int   OOWriteAll(const char *path, const void *data, int len);
 #define OO_FODS 19
 #define OO_FODP 20
 #define OO_MHT  21
+#define OO_UOF 22   /* 2.8：国产 UOF 文字处理（.uof/.uot/.uof3/.uot3/.uott3） */
+#define OO_UOS 23   /* 2.8：UOF 电子表格，按取文字处理 */
+#define OO_UOP 24   /* 2.8：UOF 演示，按取文字处理 */
 
 #ifdef __cplusplus
 }

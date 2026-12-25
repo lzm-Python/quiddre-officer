@@ -52,7 +52,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.7"
+#define APP_VER L"2.8"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3278,10 +3278,11 @@ static void DoOpen(void)
                             L"Office 2003 XML (*.xml)\0*.xml\0"
                             L"EPUB 电子书 (*.epub)\0*.epub\0"
                             L"老写字板 (*.wri;*.prc)\0*.wri;*.prc\0"
+                            L"UOF 流式文档 (*.uof;*.uot;*.uof3;*.uot3)\0*.uof;*.uot;*.uof3;*.uot3\0"
                             L"所有文件 (*.*)\0*.*\0";
     if (!PickPath(FALSE, filter, L"qrof", path)) return;
     if (!LoadAny(path))
-        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / ODT / ODS / ODP / EPUB / WRI / PRC / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt / .xlsb 已支持（只读导入）。",
+        MessageBoxW(g_main, L"这个文件打不开。QROF / QREF / QRSL / DOCX / XLSX / PPTX / ODT / ODS / ODP / UOF / EPUB / WRI / PRC / MD / CSV / TSV / RTF / PDF / HTML / JSON / TXT 可以，老 .doc / .xls / .ppt / .xlsb 已支持（只读导入）。",
                     APP_NAME, MB_ICONWARNING);
 }
 
@@ -3323,6 +3324,7 @@ static void DoSave(void)
                                 L"ODF 文档 (*.odt)\0*.odt\0EPUB 电子书 (*.epub)\0*.epub\0"
                                 L"RTF 文档 (*.rtf)\0*.rtf\0"
                                 L"OFD 版式文件 (*.ofd)\0*.ofd\0"
+                                L"UOF 流式文档 (*.uof;*.uot;*.uof3;*.uot3)\0*.uof;*.uot;*.uof3;*.uot3\0"
                                 L"HTML 网页 (*.html)\0*.html\0"
                                 L"纯文本 (*.txt)\0*.txt\0";
         if (!PickPath(TRUE, filter, L"qrof", path)) return;
@@ -3764,6 +3766,11 @@ static BOOL LoadAny(const wchar_t *path)
     else if (EndsWithI(path, L".msg")) { QDocClear(&g_doc); ok = MsgLoad(&g_doc, path) ? TRUE : FALSE; }     /* 2.7：Outlook 只读 */
     else if (EndsWithI(path, L".ics")) { QDocClear(&g_doc); ok = IcsLoad(&g_doc, path) ? TRUE : FALSE; }     /* 2.7：日历 */
     else if (EndsWithI(path, L".vcf") || EndsWithI(path, L".vcard")) { QDocClear(&g_doc); ok = VcfLoad(&g_doc, path) ? TRUE : FALSE; }
+    else if (EndsWithI(path, L".uof") || EndsWithI(path, L".uot") || EndsWithI(path, L".uof3") ||
+             EndsWithI(path, L".uot3") || EndsWithI(path, L".uott3") ||
+             EndsWithI(path, L".uos") || EndsWithI(path, L".uos3") ||
+             EndsWithI(path, L".uop") || EndsWithI(path, L".uop3"))         /* 2.8：国产 UOF */
+    { QDocClear(&g_doc); ok = UofLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".xps") || EndsWithI(path, L".oxps")) { QDocClear(&g_doc); ok = XpsLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".sxw")) { QDocClear(&g_doc); ok = SxwLoad(&g_doc, path) ? TRUE : FALSE; }   /* 2.2：StarOffice 1.x */
     else if (EndsWithI(path, L".txt") || EndsWithI(path, L".text")) { QDocClear(&g_doc); ok = TxtLoad(&g_doc, path) ? TRUE : FALSE; }
