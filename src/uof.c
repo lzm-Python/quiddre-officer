@@ -377,7 +377,14 @@ static void ScanXml(const char *x, int n, UofCtx *c)
         }
         if (!strcmp(nm, "换行符") || !strcmp(nm, "换行") || !strcmp(nm, "linebreak") || !strcmp(nm, "br"))
         {
-            if (c->inPara) { WBCh(&c->para, L'\n'); c->have = 1; }
+            /* 模型没有"段内软换行"，段外就断开成新段落，格内退化成空格（别把行拆坏） */
+            if (c->inPara)
+            {
+                if (c->inCell) WBCh(&c->para, L' ');
+                else FlushPara(c);
+                c->inPara = 1;
+                c->have = 1;
+            }
             continue;
         }
         if (!strcmp(nm, "制表符") || !strcmp(nm, "tab"))

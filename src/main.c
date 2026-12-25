@@ -34,6 +34,7 @@
 #include "json.h"
 #include "ext22.h"
 #include "more27.h"
+#include "uof.h"
 static BOOL IsImportOnly(const wchar_t *p);
 static BOOL IsSheet22(const wchar_t *p);
 #include "txt.h"
