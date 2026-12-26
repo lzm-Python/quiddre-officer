@@ -35,6 +35,7 @@
 #include "ext22.h"
 #include "more27.h"
 #include "uof.h"
+#include "wps.h"
 static BOOL IsImportOnly(const wchar_t *p);
 static BOOL IsSheet22(const wchar_t *p);
 #include "txt.h"
@@ -53,7 +54,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.8"
+#define APP_VER L"2.9"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3166,6 +3167,20 @@ static void SheetSave(void)
                     APP_NAME, MB_ICONWARNING);
         return;
     }
+    if (EndsEx(path, L".et") || EndsEx(path, L".ett"))   /* 2.9：WPS 表格存回原容器 */
+    {
+        BakUpW(path);
+        if (!WpsSheetSave(&g_sheet, path))
+        {
+            MessageBoxW(g_main, L"写回 .et 失败，看看文件是不是被 WPS 占着。", APP_NAME, MB_ICONERROR);
+            return;
+        }
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheet.dirty = 0;
+        SetTitle();
+        InvalidateRect(g_main, NULL, TRUE);
+        return;
+    }
     if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlt") || EndsWithI(path, L".xlsb"))
     {
         BakUpW(path);
@@ -3332,7 +3347,8 @@ static void DoSave(void)
     }
     if (g_file[0]) BakUpW(path);
     BOOL wok;
-    if (EndsWithI(path, L".doc") || EndsWithI(path, L".dot")) wok = DocWrite(&g_doc, path) ? TRUE : FALSE;   /* 2.2：模板容器同 .doc */
+    if (EndsEx(path, L".wps") || EndsEx(path, L".wpt")) wok = WpsDocSave(&g_doc, path) ? TRUE : FALSE;   /* 2.9：WPS 文字，容器不变 */
+    else if (EndsWithI(path, L".doc") || EndsWithI(path, L".dot")) wok = DocWrite(&g_doc, path) ? TRUE : FALSE;   /* 2.2：模板容器同 .doc */
     else if (EndsWithI(path, L".wri")) wok = WriSave(&g_doc, path) ? TRUE : FALSE;
     else if (EndsWithI(path, L".prc") || EndsWithI(path, L".pdb")) wok = PrcSave(&g_doc, path) ? TRUE : FALSE;
     else if (EndsWithI(path, L".pdf")) wok = ExportPdfFile(path) ? TRUE : FALSE;
@@ -3610,6 +3626,23 @@ static BOOL LoadAny(const wchar_t *path)
         return TRUE;
     }
 
+    /* 2.9：WPS 表格（.et / .ett），先认容器再进对应解析器 */
+    if (EndsEx(path, L".et") || EndsEx(path, L".ett"))
+    {
+        QRef tmp;
+        QRefInit(&tmp);
+        if (!WpsSheetLoad(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        if (g_sheetInited) QRefFree(&g_sheet);
+        g_sheet = tmp;
+        g_sheetInited = 1;
+        lstrcpynW(g_sheetFile, path, MAX_PATH);
+        g_sheetScroll = 0;
+        g_sheetScrollX = 0;
+        SheetMode(1);
+        SetTitle();
+        return TRUE;
+    }
+
     /* 1.3：Excel 97-2003（.xls）只读导入 */
     if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlt"))   /* 2.2：Excel 97-2003 模板 */
     {
@@ -3623,6 +3656,24 @@ static BOOL LoadAny(const wchar_t *path)
         g_sheetScroll = 0;
         g_sheetScrollX = 0;
         SheetMode(1);
+        SetTitle();
+        return TRUE;
+    }
+
+    /* 2.9：WPS 演示（.dps / .dpt） */
+    if (EndsEx(path, L".dps") || EndsEx(path, L".dpt"))
+    {
+        QSl tmp;
+        QSlInit(&tmp);
+        if (!WpsDeckLoad(&tmp, path)) { QSlFree(&tmp); return FALSE; }
+        if (g_deckInit) QSlFree(&g_deck);
+        g_deck = tmp;
+        g_deckInit = 1;
+        lstrcpynW(g_deckFile, path, MAX_PATH);
+        g_deck.cur = 0;
+        g_deck.cb = 0;
+        g_deck.care = 0;
+        SlideMode(1);
         SetTitle();
         return TRUE;
     }
@@ -3751,6 +3802,8 @@ static BOOL LoadAny(const wchar_t *path)
         ok = RtfLoad(&g_doc, path) ? TRUE : FALSE;
         if (!ok) ok = ImportRtf(path);          /* 新解析器失败时退回旧的 RichEdit 通道 */
     }
+    else if (EndsEx(path, L".wps") || EndsEx(path, L".wpt"))   /* 2.9：WPS 文字，按容器认 */
+    { QDocClear(&g_doc); ok = WpsDocLoad(&g_doc, path) ? TRUE : FALSE; }
     else if (EndsWithI(path, L".doc") || EndsWithI(path, L".dot"))
     {
         QDocClear(&g_doc);

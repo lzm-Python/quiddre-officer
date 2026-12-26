@@ -31,6 +31,7 @@
 #include "qsl.h"
 #include "oofile.h"
 #include "more27.h"
+#include "wps.h"
 #include "ofd.h"
 #include "md.h"
 #include "csv.h"
@@ -51,7 +52,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.8"
+#define APP_VER  "2.9"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -772,6 +773,7 @@ static void DoOpenPath(const char *path)
     else if (isXps) ok = XpsLoad(&nd, wp);
     else if (isSxw) ok = SxwLoad(&nd, wp);
     else if (isUof) ok = UofLoad(&nd, wp);
+    else if (WpsIsDocExt(wp)) ok = WpsDocLoad(&nd, wp);   /* 2.9：WPS 文字，按容器认 */
     else if (isDocBin)
     {
         ok = OldBinLoadDoc(&nd, path);
@@ -837,6 +839,22 @@ static void DoSavePath(const char *path0)
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
     wchar_t wp[1024];
+    {
+        wchar_t wq[1024];
+        U2W(path, wq, 1024);
+        if (WpsIsDocExt(wq))   /* 2.9：WPS 文字，容器不变 */
+        {
+            BakUp(path);
+            if (!WpsDocSave(&g_doc, wq))
+            {
+                Say("这个 .wps 写不回去（私有二进制只读），请另存为 .docx / .qrof");
+                return;
+            }
+            snprintf(g_path, sizeof(g_path), "%s", path);
+            Say("已存回 WPS 文字（.wps，容器不变）");
+            return;
+        }
+    }
     if (ExtIs(path, ".sxw"))
     {
         Say("StarOffice 1.x 是只读导入，请另存为 .docx / .qrof");
@@ -3041,6 +3059,28 @@ static void QrefOpenPath(const char *path)
 {
     QRef tmp;
     QRefInit(&tmp);
+    /* 2.9：WPS 表格（.et / .ett），按容器认：Excel 97 二进制 / xlsx 壳 / 私有二进制提取 */
+    {
+        wchar_t wq[1024];
+        U2W(path, wq, 1024);
+        if (WpsIsSheetExt(wq))
+        {
+            if (!WpsSheetLoad(&tmp, wq))
+            {
+                QRefFree(&tmp);
+                Say("这个 .et 认不出来（试过 Excel 97 二进制、xlsx 壳与私有二进制提取）");
+                return;
+            }
+            if (g_sheetInit) QRefFree(&g_sheet);
+            g_sheet = tmp;
+            g_sheetInit = 1;
+            snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+            g_shScroll = g_shScrollX = 0;
+            SheetMode(1);
+            Say("已打开 WPS 表格（.et，容器不变，Ctrl+S 存回）");
+            return;
+        }
+    }
     if (ExtIs(path, ".xlsb"))
     {
         if (!XlsbLoadPath(&tmp, path))
@@ -3208,6 +3248,23 @@ static void QrefSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    {
+        wchar_t wq[1024];
+        U2W(path, wq, 1024);
+        if (WpsIsSheetExt(wq))   /* 2.9：WPS 表格，容器不变 */
+        {
+            BakUp(path);
+            if (!WpsSheetSave(&g_sheet, wq))
+            {
+                Say("这个 .et 写不回去（私有二进制只读），请另存为 .xlsx / .qref");
+                return;
+            }
+            snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
+            g_sheet.dirty = 0;
+            Say("已存回 WPS 表格（.et，容器不变）");
+            return;
+        }
+    }
     if (ExtIs(path, ".sxc") || ExtIs(path, ".wk1") || ExtIs(path, ".wk3") || ExtIs(path, ".123"))
     {
         Say("这个格式是只读导入（StarOffice Calc / Lotus 1-2-3），请另存为 .xlsx / .qref");
@@ -3830,6 +3887,30 @@ static void QslOpenPath(const char *path)
 {
     QSl tmp;
     QSlInit(&tmp);
+    /* 2.9：WPS 演示（.dps / .dpt），按容器认：PPT 97 二进制 / pptx 壳 */
+    {
+        wchar_t wq[1024];
+        U2W(path, wq, 1024);
+        if (WpsIsDeckExt(wq))
+        {
+            if (!WpsDeckLoad(&tmp, wq))
+            {
+                QSlFree(&tmp);
+                Say("这个 .dps 认不出来（试过 PPT 97 二进制与 pptx 壳）");
+                return;
+            }
+            if (g_deckInit) QSlFree(&g_deck);
+            g_deck = tmp;
+            g_deckInit = 1;
+            snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
+            g_deck.cur = 0;
+            g_deck.cb = 0;
+            g_deck.care = 0;
+            SlideMode(1);
+            Say("已打开 WPS 演示（.dps，容器不变，Ctrl+S 存回）");
+            return;
+        }
+    }
     int isPptBin = ExtIs(path, ".ppt");
     if (isPptBin && FileIsZip(path))
     {
@@ -3897,6 +3978,23 @@ static void QslSavePath(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
+    {
+        wchar_t wq[1024];
+        U2W(path, wq, 1024);
+        if (WpsIsDeckExt(wq))   /* 2.9：WPS 演示，容器不变 */
+        {
+            BakUp(path);
+            if (!WpsDeckSave(&g_deck, wq))
+            {
+                Say("这个 .dps 写不回去（认不出容器），请另存为 .pptx / .qrsl");
+                return;
+            }
+            snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
+            g_deck.dirty = 0;
+            Say("已存回 WPS 演示（.dps，容器不变）");
+            return;
+        }
+    }
     if (ExtIs(path, ".sxi"))
     {
         Say("StarOffice Impress 是只读导入，请另存为 .pptx / .qrsl");

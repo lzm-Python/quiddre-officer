@@ -6,6 +6,30 @@
 
 ## 当前状态
 
+**2.9 — WPS 家族格式按容器认路（Windows / Linux 同一版号）**
+
+`.wps / .wpt / .et / .ett / .dps / .dpt` 这六个后缀不能当格式看：同一个后缀背后可能是 OLE2 老二进制、ZIP 包、RTF、HTML / MHT、纯文本五种壳。本版不做"按后缀硬套"，改成先认容器。
+
+认的顺序（`src/wps.c`）：
+- 文件头 `D0CF11E0` → OLE2。开目录看流名：`WordDocument` 走 Word 97 通道，`Workbook / Book` 走 Excel 97 通道，`PowerPoint Document` 走 PPT 97 通道；三条都没有就是老 WPS 私有二进制。
+- 文件头 `PK` → ZIP。看部件：`word/document.xml` 是 DOCX 壳，`xl/workbook.xml` 是 XLSX 壳，`ppt/presentation.xml` 是 PPTX 壳。
+- `{\rtf` → RTF；头 512 字节里有 `MIME-Version` / `Content-Type: multipart` → MHT；有 `<!doctype html` / `<html` → HTML；其余按纯文本（UTF-8 / GBK / UTF-16 自动判）。
+
+私有二进制（OLE2 里没有上面三条 Office 流）只读导入，按流提取文字：
+- 流名像文字的先要（`Text / Content / Document / Word / Body / Main / Doc`），只要这类流里有收成就只用它，避免把图片、属性流里的碎片一起倒出来；一条都没有才退回"所有流尽力提取"。
+- 每条流先按 UTF-16LE 扫，扫不出再按 GBK 扫；扫描时全角标点（`：` `，`）不再被当成非法字符切断，行内标点原样保留。
+- 每行还要过两道筛：中文行至少两个汉字，英文行至少八个字母、两个空格、有小写且字母加空格占八成；前面带一串二进制残渣的，从第一个汉字起截掉。整条流有一句像真文字才收，随机二进制凑出来的字母串带不进来。
+- 提取结果排成段落；表格私有二进制排成一行一条、落在 A 列。
+
+存回：
+- 打开时认到哪种容器，保存就写回哪种，后缀不变：Word / Excel / PPT 97 二进制各自回写，DOCX / XLSX / PPTX 壳写回同族 OOXML，RTF / HTML / 纯文本按原样写回。
+- 私有二进制只读，保存返回失败，提示另存为 `.docx / .xlsx / .pptx / .qrof / .qref / .qrsl`。
+- 没打开过就直接「另存为」这六个后缀的，按 Word 97 / Excel 97 / PPT 97 写（和 WPS 自己的别名习惯一致）。
+
+接线：`main.c` 的 `LoadAny` 与文档 / 表格 / 演示三个保存分支、`slwin.h` 的 `SlideSave`、Linux 壳的 `DoOpenPath / QrefOpenPath / QslOpenPath` 与 `DoSavePath / QrefSavePath / QslSavePath` 都加了 WPS 分支；两端 `APP_VER` 升 `2.9`。
+
+验证：`tests/mk29.c` 造十份样本（五种壳各一份，Word / Excel / PPT 二进制一份，私有二进制两份），`tests/test29.c` 逐个打开：十份全认出；`w1.wps`（Word 二进制）读→存→再读段落 4、字 39 一致；`w2.wps`（DOCX 壳）存回后仍是 ZIP 壳、段落 3 一致；`w5.wps`（私有二进制）读出 3 段中文、存回按约定失败。
+
 **2.8 — 国产 UOF 流式文档（标文通）文字处理读写（Windows / Linux 同一版号）**
 
 补上国内标准这条线：UOF 是中文元素名的 XML 文档格式，1.x 单文件、2.0 / 3.0 起 zip 装包，本版做文字处理部分。
@@ -722,6 +746,7 @@ Windows 侧是否走位图 PDF 待定（见路线）。
 21. ~~2.7 固定页：`.xps / .oxps` 只读~~（2.7 完成）
 22. 2.7 尾巴：插文档图按版心自适应、插幻灯 `Ctrl` 铺满画布（2.7 完成）
 23. ~~国产 UOF（`.uof / .uot / .uof3 / .uot3 / .uos / .uop` 系列）读写~~（2.8 完成）
+24. ~~WPS 家族 `.wps / .et / .dps`（含模板）按容器认路，Office 壳读写、私有二进制只读~~（2.9 完成）
 
 ## 版权
 
