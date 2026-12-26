@@ -19,6 +19,7 @@
 #include <X11/keysym.h>
 #include <cairo/cairo.h>
 #include <cairo/cairo-xlib.h>
+#include <cairo/cairo-pdf.h>
 #include <pango/pangocairo.h>
 
 #include "qdoc.h"
@@ -52,7 +53,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.9.5"
+#define APP_VER  "3.0"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -5031,11 +5032,309 @@ static void DoExportPdf(void)
     else Say("导出 PDF 失败");
 }
 
+/* ---------- 3.0：表格 / 幻灯片的打印（先出 PDF，再交系统打印） ----------
+   逻辑页按 A4 纵向 794 × 1123 px，PDF 尺寸折成点（72/96），内容仍是矢量。 */
+
+#define PR_K (72.0 / 96.0)
+#define PR_W 794
+#define PR_H 1123
+#define PR_MG 42
+
+static cairo_t *PrBeginPdf(const char *path, int w, int h, cairo_surface_t **ps)
+{
+    cairo_surface_t *s = cairo_pdf_surface_create(path, w * PR_K, h * PR_K);
+    if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_surface_destroy(s);
+        return NULL;
+    }
+    cairo_t *cr = cairo_create(s);
+    if (cairo_status(cr) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_destroy(cr);
+        cairo_surface_destroy(s);
+        return NULL;
+    }
+    cairo_scale(cr, PR_K, PR_K);
+    *ps = s;
+    return cr;
+}
+
+static int PrEndPdf(cairo_t *cr, cairo_surface_t *s)
+{
+    cairo_destroy(cr);
+    cairo_surface_finish(s);
+    int bad = (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(s);
+    RenderFlushFontCache();
+    return bad ? 0 : 1;
+}
+
+/* 打印用的文字：必须给 PDF 的 cr 单独建 PangoLayout，
+   UiText 那个布局是绑在屏幕 g_cr 上的，拿去画 PDF 会崩 */
+static PangoLayout *PrLayoutNew(cairo_t *cr, int px, int bold)
+{
+    PangoLayout *l = pango_cairo_create_layout(cr);
+    PangoFontDescription *d = pango_font_description_new();
+    pango_font_description_set_family(d, "Noto Sans CJK SC");
+    pango_font_description_set_size(d, px * PANGO_SCALE);
+    pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_layout_set_font_description(l, d);
+    pango_font_description_free(d);
+    return l;
+}
+
+static void PrText(cairo_t *cr, double x, double y, int px, int bold, const char *s)
+{
+    PangoLayout *l = PrLayoutNew(cr, px, bold);
+    char clean[1024];
+    pango_layout_set_text(l, San(s, clean, sizeof(clean)), -1);
+    cairo_move_to(cr, x, y);
+    pango_cairo_show_layout(cr, l);
+    g_object_unref(l);
+}
+
+static int PrTextW(cairo_t *cr, int px, int bold, const char *s)
+{
+    PangoLayout *l = PrLayoutNew(cr, px, bold);
+    char clean[1024];
+    pango_layout_set_text(l, San(s, clean, sizeof(clean)), -1);
+    int w = 0, h = 0;
+    pango_layout_get_pixel_size(l, &w, &h);
+    g_object_unref(l);
+    return w;
+}
+
+static void PrBox(cairo_t *cr, double x, double y, double w, double h,
+                  double r, double g, double b)
+{
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_rectangle(cr, x, y, w, h);
+    cairo_fill(cr);
+}
+
+static void PrLine(cairo_t *cr, double x, double y, double w, double h)
+{
+    cairo_set_source_rgb(cr, 0.82, 0.81, 0.78);
+    cairo_rectangle(cr, x, y, w, h);
+    cairo_fill(cr);
+}
+
+static int PrintSheetPdf(const char *path)
+{
+    const int HDRW = 34, HDRH = 18, FOOT = 16;
+    int uw = PR_W - PR_MG * 2 - HDRW;
+    int uh = PR_H - PR_MG * 2 - HDRH - FOOT;
+
+    static int cFrom[64], cTo[64], rIdx[4096], rgFrom[512], rgTo[512];
+    int ncg = 0, nvis = 0, nrg = 0;
+
+    for (int c = 0; c < g_sheet.cols && ncg < 64;)
+    {
+        int c0 = c, w = 0;
+        while (c < g_sheet.cols && w + ShColW(c) <= uw) w += ShColW(c), c++;
+        if (c == c0) c++;
+        cFrom[ncg] = c0;
+        cTo[ncg] = c;
+        ncg++;
+    }
+    for (int r = 0; r < g_sheet.rows && nvis < 4096; r++)
+        if (!QRefRowHidden(&g_sheet, r)) rIdx[nvis++] = r;
+    {
+        int i = 0;
+        while (i < nvis && nrg < 512)
+        {
+            int i0 = i, h = 0;
+            while (i < nvis && h + QRefRowH(&g_sheet, rIdx[i]) <= uh)
+                h += QRefRowH(&g_sheet, rIdx[i]), i++;
+            if (i == i0) i++;
+            rgFrom[nrg] = i0;
+            rgTo[nrg] = i;
+            nrg++;
+        }
+    }
+    if (ncg < 1 || nrg < 1) return 0;
+
+    cairo_surface_t *s = NULL;
+    cairo_t *cr = PrBeginPdf(path, PR_W, PR_H, &s);
+    if (!cr) return 0;
+    RenderFlushFontCache();
+
+    int pageNo = 0, pages = ncg * nrg;
+    for (int g = 0; g < nrg; g++)
+    {
+        for (int cg = 0; cg < ncg; cg++)
+        {
+            pageNo++;
+            PrBox(cr, 0, 0, PR_W, PR_H, 1, 1, 1);
+
+            int x0 = PR_MG + HDRW, y0 = PR_MG + HDRH, y = y0;
+            int x = x0;
+            for (int c = cFrom[cg]; c < cTo[cg]; c++)
+            {
+                int w = ShColW(c);
+                char nm[8];
+                ShColName(c, nm);
+                PrBox(cr, x, PR_MG, w, HDRH, 0.94, 0.93, 0.90);
+                cairo_set_source_rgb(cr, 0.43, 0.43, 0.41);
+                PrText(cr, x + (w - PrTextW(cr, 11, 0, nm)) / 2, PR_MG + 3, 11, 0, nm);
+                x += w;
+            }
+
+            for (int i = rgFrom[g]; i < rgTo[g]; i++)
+            {
+                int r = rIdx[i];
+                int rh = QRefRowH(&g_sheet, r);
+                char nm[16];
+                snprintf(nm, sizeof(nm), "%d", r + 1);
+                PrBox(cr, PR_MG, y, HDRW, rh, 0.94, 0.93, 0.90);
+                cairo_set_source_rgb(cr, 0.43, 0.43, 0.41);
+                PrText(cr, PR_MG + HDRW - 6 - PrTextW(cr, 11, 0, nm), y + (rh - 15) / 2.0, 11, 0, nm);
+
+                x = x0;
+                for (int c = cFrom[cg]; c < cTo[cg]; c++)
+                {
+                    int w = ShColW(c);
+                    wchar_t db[256];
+                    const wchar_t *t = QRefDisp(&g_sheet, r, c, db, 256);
+                    if (t[0])
+                    {
+                        char u8[512];
+                        W2U(t, u8, sizeof(u8));
+                        int num = (t[0] >= L'0' && t[0] <= L'9') || t[0] == L'-' ||
+                                  t[0] == L'+' || t[0] == L'.';
+                        int tw = PrTextW(cr, 12, 0, u8);
+                        double tx = x + 5;
+                        if (num) { tx = x + w - 6 - tw; if (tx < x + 2) tx = x + 2; }
+                        cairo_set_source_rgb(cr, CL_INK);
+                        cairo_save(cr);
+                        cairo_rectangle(cr, x + 1, y, w - 2, rh);
+                        cairo_clip(cr);
+                        PrText(cr, tx, y + (rh - 17) / 2.0, 12, 0, u8);
+                        cairo_restore(cr);
+                    }
+                    PrLine(cr, x, y, 1, rh);
+                    x += w;
+                }
+                x = x0;
+                for (int c = cFrom[cg]; c < cTo[cg]; c++) x += ShColW(c);
+                PrLine(cr, x0, y, x - x0, 1);
+                y += rh;
+            }
+            PrLine(cr, x0, y, PR_W - PR_MG - x0, 1);
+
+            char ft[256];
+            snprintf(ft, sizeof(ft), "%s    第 %d / %d 页",
+                     g_path[0] ? g_path : "未命名.qref", pageNo, pages);
+            cairo_set_source_rgb(cr, 0.47, 0.47, 0.45);
+            PrText(cr, PR_W - PR_MG - PrTextW(cr, 11, 0, ft), PR_H - PR_MG - FOOT, 11, 0, ft);
+
+            cairo_show_page(cr);
+        }
+    }
+    return PrEndPdf(cr, s);
+}
+
+static int PrintDeckPdf(const char *path)
+{
+    if (!g_deckInit || g_deck.np < 1) return 0;
+
+    int cw = PR_W - PR_MG * 2, ch = PR_H - PR_MG * 2;
+    double sc = (double)cw / g_deck.w;
+    double sy = (double)ch / g_deck.h;
+    if (sy < sc) sc = sy;
+
+    cairo_surface_t *s = NULL;
+    cairo_t *cr = PrBeginPdf(path, PR_W, PR_H, &s);
+    if (!cr) return 0;
+    RenderFlushFontCache();
+
+    int pw = (int)(g_deck.w * sc), ph = (int)(g_deck.h * sc);
+    int ox = (PR_W - pw) / 2, oy = (PR_H - ph) / 2;
+
+    for (int i = 0; i < g_deck.np; i++)
+    {
+        PrBox(cr, 0, 0, PR_W, PR_H, 1, 1, 1);
+        PrBox(cr, ox, oy, pw, ph, 1, 1, 1);
+
+        const QSlPage *pg = &g_deck.p[i];
+        for (int k = 0; k < pg->nb; k++)
+        {
+            const QSlBox *b = &pg->b[k];
+            double bx = ox + b->x * sc, by = oy + b->y * sc;
+            double bw = b->w * sc, bh = b->h * sc;
+            if (bw < 1) bw = 1;
+            if (bh < 1) bh = 1;
+
+            if (b->kind == 1)
+            {
+                if (b->img && b->imgLen > 0)
+                {
+                    int iw = 0, ih = 0;
+                    cairo_surface_t *ims = QCImgGet(b->img, b->imgLen, &iw, &ih);
+                    if (ims && iw > 0 && ih > 0)
+                    {
+                        cairo_save(cr);
+                        cairo_rectangle(cr, bx, by, bw, bh);
+                        cairo_clip(cr);
+                        QCImgFit(cr, ims, bx, by, bw, bh, 0);
+                        cairo_restore(cr);
+                    }
+                }
+                continue;
+            }
+            if (b->kind >= 2 && b->kind <= 6) SlDrawShape(cr, bx, by, bw, bh, b->kind, b->fill, b->ln);
+            if (b->len < 1) continue;
+
+            int nl = QSlLineCount(b->t, b->len);
+            int px = (int)(b->pt * (96.0 / 72.0) * sc);
+            if (px < 6) px = 6;
+            int lh = (int)(px * 1.32);
+
+            for (int ln = 0; ln < nl; ln++)
+            {
+                int s0 = 0, e0 = 0;
+                QSlLineRange(b->t, b->len, ln, &s0, &e0);
+                if (e0 <= s0) continue;
+                wchar_t tmp[2048];
+                int m = e0 - s0;
+                if (m > 2000) m = 2000;
+                memcpy(tmp, b->t + s0, (size_t)m * sizeof(wchar_t));
+                tmp[m] = 0;
+                char u8[8192];
+                W2U(tmp, u8, sizeof(u8));
+                int tw = PrTextW(cr, px, b->bold, u8);
+                double inner = bw - 20 * sc;
+                double tx = bx + 10 * sc;
+                if (b->align == 1) tx = bx + 10 * sc + (inner - tw) / 2;
+                else if (b->align == 2) tx = bx + bw - 10 * sc - tw;
+                if (tx < bx + 2) tx = bx + 2;
+                cairo_set_source_rgb(cr, CL_INK);
+                PrText(cr, tx, by + 8 * sc + ln * lh, px, b->bold, u8);
+            }
+        }
+
+        char ft[256];
+        snprintf(ft, sizeof(ft), "%s    第 %d / %d 页",
+                 g_path[0] ? g_path : "未命名.qrsl", i + 1, g_deck.np);
+        cairo_set_source_rgb(cr, 0.47, 0.47, 0.45);
+        PrText(cr, PR_W - PR_MG - PrTextW(cr, 11, 0, ft), PR_H - PR_MG - 16, 11, 0, ft);
+
+        cairo_show_page(cr);
+    }
+    return PrEndPdf(cr, s);
+}
+
 static void DoPrint(void)
 {
     char path[512];
     snprintf(path, sizeof(path), "/tmp/qo-print-%d.pdf", (int)getpid());
-    if (!RenderExportPdf(&g_doc, &g_L, path)) { Say("生成打印文件失败"); return; }
+
+    int ok = (g_pageTab == 1) ? PrintSheetPdf(path)
+           : (g_pageTab == 2) ? PrintDeckPdf(path)
+           : RenderExportPdf(&g_doc, &g_L, path);
+    if (!ok) { Say("生成打印文件失败"); return; }
+
     char cmd[640];
     snprintf(cmd, sizeof(cmd), "lp '%s' >/dev/null 2>&1 || xdg-open '%s' >/dev/null 2>&1 &", path, path);
     if (system(cmd) == 0) Say("已交给系统打印（没装打印机时会打开 PDF）");
@@ -6123,10 +6422,12 @@ int main(int argc, char **argv)
     SetupCairo();
     Relayout();
 
+    const char *printOut = NULL;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--sheet")) SheetMode(1);
         else if (!strcmp(argv[i], "--slide")) SlideMode(1);
+        else if (!strcmp(argv[i], "--printpdf") && i + 1 < argc) printOut = argv[++i];
         else if (!strcmp(argv[i], "--demo-sl"))
         {
             QSlSetText(&g_deck, 0, 0, L"华强南 12 月盘点");
@@ -6160,6 +6461,16 @@ int main(int argc, char **argv)
             SheetMode(1);
         }
         else DoOpenPath(argv[i]);
+    }
+
+    /* 3.0 自检：--printpdf <出.pdf> 把当前视图直接印成 PDF 就退出 */
+    if (printOut)
+    {
+        int okp = (g_pageTab == 1) ? PrintSheetPdf(printOut)
+                : (g_pageTab == 2) ? PrintDeckPdf(printOut)
+                : RenderExportPdf(&g_doc, &g_L, printOut);
+        fprintf(stderr, "printpdf view=%d ok=%d -> %s\n", g_pageTab, okp, printOut);
+        return okp ? 0 : 1;
     }
 
     Atom wmDelete = XInternAtom(g_dpy, "WM_DELETE_WINDOW", False);

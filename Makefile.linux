@@ -10,7 +10,7 @@ CFLAGS  += -DUNICODE -D_UNICODE -Isrc/platform/linux/shim -Isrc/platform/linux -
 LDFLAGS += $(shell pkg-config --libs $(PKGS)) -lm -lpthread -ljpeg
 
 OUT     := build/linux
-OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qcalc.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o $(OUT)/odf.o $(OUT)/ofd.o $(OUT)/epub.o $(OUT)/legacy.o $(OUT)/cfb.o $(OUT)/doc.o $(OUT)/xls.o $(OUT)/ppt.o $(OUT)/oldbin.o $(OUT)/xlsb.o $(OUT)/cfbw.o $(OUT)/xlsw.o $(OUT)/xlsbw.o $(OUT)/docw.o $(OUT)/pptp.o $(OUT)/pptw.o $(OUT)/more.o $(OUT)/ext22.o $(OUT)/qrdm.o $(OUT)/more27.o $(OUT)/uof.o $(OUT)/wps.o
+OBJ     := $(OUT)/qdoc.o $(OUT)/layout.o $(OUT)/shim.o $(OUT)/render.o $(OUT)/docx.o $(OUT)/qref.o $(OUT)/qcalc.o $(OUT)/qsl.o $(OUT)/oozip.o $(OUT)/ooxml.o $(OUT)/oodocx.o $(OUT)/ooxlsx.o $(OUT)/oopptx.o $(OUT)/oofile.o $(OUT)/md.o $(OUT)/csv.o $(OUT)/rtf.o $(OUT)/pdf.o $(OUT)/html.o $(OUT)/json.o $(OUT)/txt.o $(OUT)/pnm.o $(OUT)/pngenc.o $(OUT)/wpl.o $(OUT)/odf.o $(OUT)/ofd.o $(OUT)/epub.o $(OUT)/legacy.o $(OUT)/cfb.o $(OUT)/doc.o $(OUT)/xls.o $(OUT)/ppt.o $(OUT)/oldbin.o $(OUT)/xlsb.o $(OUT)/cfbw.o $(OUT)/xlsw.o $(OUT)/xlspg.o $(OUT)/xlsbw.o $(OUT)/docw.o $(OUT)/pptp.o $(OUT)/pptw.o $(OUT)/more.o $(OUT)/ext22.o $(OUT)/qrdm.o $(OUT)/more27.o $(OUT)/uof.o $(OUT)/wps.o
 GUI_OBJ := $(OUT)/main_linux.o
 
 all: green render
@@ -79,7 +79,10 @@ $(OUT)/xlsb.o: src/xlsb.c src/xlsb.h src/qref.h src/oozip.h | $(OUT)
 $(OUT)/cfbw.o: src/cfbw.c src/cfbw.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/cfbw.c -o $@
 
-$(OUT)/xlsw.o: src/xlsw.c src/xlsw.h src/qref.h src/cfbw.h | $(OUT)
+$(OUT)/xlspg.o: src/xlspg.c src/xlspg.h | $(OUT)
+	$(CC) $(CFLAGS) -c src/xlspg.c -o $@
+
+$(OUT)/xlsw.o: src/xlsw.c src/xlsw.h src/xlspg.h src/qref.h src/cfbw.h | $(OUT)
 	$(CC) $(CFLAGS) -c src/xlsw.c -o $@
 
 $(OUT)/xlsbw.o: src/xlsbw.c src/xlsbw.h src/qref.h src/oozip.h | $(OUT)
