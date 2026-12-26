@@ -54,7 +54,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.9"
+#define APP_VER L"2.9.5"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3036,6 +3036,67 @@ static BOOL PickPath(BOOL save, const wchar_t *filter, const wchar_t *defExt, wc
     }
 }
 
+/* 2.9.5：另存为对话框里文件名不带后缀时，按「当前选中的过滤器」补后缀，
+   而不是一律补第一个过滤器的默认后缀——否则选了「WPS 表格」却存成 .qref。 */
+static BOOL PathHasExt(const wchar_t *p)
+{
+    const wchar_t *b = p;
+    int i;
+    for (i = 0; p[i]; i++)
+        if (p[i] == L'\\' || p[i] == L'/' || p[i] == L':') b = p + i + 1;
+    for (i = 0; b[i]; i++)
+        if (b[i] == L'.') return TRUE;
+    return FALSE;
+}
+
+static void ApplyPickExt(wchar_t *path, const wchar_t *filter, int idx)
+{
+    if (!path[0] || !filter || idx < 1 || PathHasExt(path)) return;
+    const wchar_t *p = filter;
+    for (int k = 1; k < idx && *p; k++)      /* 跳到第 idx 组：标签 \0 通配 \0 */
+    {
+        while (*p) p++;
+        p++;
+        while (*p) p++;
+        p++;
+    }
+    while (*p) p++;                            /* 跳过本组标签 */
+    p++;                                       /* 跨过标签与通配之间的 \0 */
+    if (!*p) return;                           /* 过滤器到头 */
+    const wchar_t *dot = NULL, *s;
+    for (s = p; *s && *s != L';'; s++)
+        if (*s == L'.') dot = s;
+    if (!dot || dot + 1 >= s) return;          /* *.* 之类不补 */
+    int n = (int)(s - dot);
+    if (n < 2 || n > 15) return;
+    wchar_t ext[16];
+    for (int i = 0; i < n; i++) ext[i] = dot[i];
+    ext[n] = 0;
+    int L = lstrlenW(path);
+    if (L + n >= MAX_PATH) return;
+    lstrcpynW(path + L, ext, n + 1);
+}
+
+/* 2.9.5：三个「另存为」对话框的过滤器，抽出来做成常量，自检时复用同一份 */
+static const wchar_t *FILTER_DOC_SAVE =
+    L"Quiddre 文档 (*.qrof)\0*.qrof\0"
+    L"WPS 文字 (*.wps;*.wpt)\0*.wps;*.wpt\0"
+    L"Word 文档 (*.docx)\0*.docx\0"
+    L"ODF 文档 (*.odt)\0*.odt\0EPUB 电子书 (*.epub)\0*.epub\0"
+    L"RTF 文档 (*.rtf)\0*.rtf\0"
+    L"OFD 版式文件 (*.ofd)\0*.ofd\0"
+    L"UOF 流式文档 (*.uof;*.uot;*.uof3;*.uot3)\0*.uof;*.uot;*.uof3;*.uot3\0"
+    L"HTML 网页 (*.html)\0*.html\0"
+    L"纯文本 (*.txt)\0*.txt\0";
+static const wchar_t *FILTER_SHEET_SAVE =
+    L"Qref 表格 (*.qref)\0*.qref\0"
+    L"WPS 表格 (*.et;*.ett)\0*.et;*.ett\0"
+    L"Excel 工作簿 (*.xlsx)\0*.xlsx\0";
+static const wchar_t *FILTER_DECK_SAVE =
+    L"QRSL 幻灯片 (*.qrsl)\0*.qrsl\0"
+    L"WPS 演示 (*.dps;*.dpt)\0*.dps;*.dpt\0"
+    L"PowerPoint (*.pptx)\0*.pptx\0";
+
 static BOOL EndsEx(const wchar_t *s, const wchar_t *suf)
 {
     int ls = lstrlenW(s), lf = lstrlenW(suf);
@@ -3096,6 +3157,7 @@ static void SheetMode(int on)
 static void SheetNew(void)
 {
     SheetMode(1);
+    WpsForgetSheet();   /* 2.9.5：新建表格，别再沿用上一份 .et 的容器 */
     QRefReset(&g_sheet, 24, 8);
     g_sheetFile[0] = 0;
     g_sheetScroll = 0;
@@ -3158,8 +3220,11 @@ static void SheetSave(void)
         lstrcpynW(path, g_sheetFile, MAX_PATH);
         if (EndsWithI(g_sheetFile, L".xlsx")) defExt = L"xlsx";
     }
-    else if (!PickPath(TRUE, L"Qref 表格 (*.qref)\0*.qref\0Excel 工作簿 (*.xlsx)\0*.xlsx\0", defExt, path))
-        return;
+    else
+    {
+        if (!PickPath(TRUE, FILTER_SHEET_SAVE, L"", path)) return;
+        ApplyPickExt(path, FILTER_SHEET_SAVE, g_pickIdx);   /* 2.9.5：后缀跟着选中的过滤器走 */
+    }
 
     if (IsImportOnly(path))
     {
@@ -3172,7 +3237,7 @@ static void SheetSave(void)
         BakUpW(path);
         if (!WpsSheetSave(&g_sheet, path))
         {
-            MessageBoxW(g_main, L"写回 .et 失败，看看文件是不是被 WPS 占着。", APP_NAME, MB_ICONERROR);
+            MessageBoxW(g_main, L"写不回 .et：要么文件被 WPS 占着，要么里面是 WPS 私有二进制包（只读）。改完请「另存为」.xlsx 或 .qref。", APP_NAME, MB_ICONWARNING);
             return;
         }
         lstrcpynW(g_sheetFile, path, MAX_PATH);
@@ -3241,6 +3306,7 @@ static void DoNew(void)
     if (g_pageTab == 2) { SlideNew(); return; }
     ImgCacheClear();
     QDocClear(&g_doc);
+    WpsForgetDoc();   /* 2.9.5：新建文档，另存为 .wpt/.wps 时按 Word 97 写，不沿用上一份的壳 */
     while (g_nundo > 0) { QDoc *d = g_undo[--g_nundo]; QDocFree(d); free(d); }
     g_file[0] = 0;
     g_zoomUI = 1.0;
@@ -3336,14 +3402,8 @@ static void DoSave(void)
     lstrcpynW(path, g_file, MAX_PATH);
     if (!g_file[0])
     {
-        const wchar_t *filter = L"Quiddre 文档 (*.qrof)\0*.qrof\0Word 文档 (*.docx)\0*.docx\0"
-                                L"ODF 文档 (*.odt)\0*.odt\0EPUB 电子书 (*.epub)\0*.epub\0"
-                                L"RTF 文档 (*.rtf)\0*.rtf\0"
-                                L"OFD 版式文件 (*.ofd)\0*.ofd\0"
-                                L"UOF 流式文档 (*.uof;*.uot;*.uof3;*.uot3)\0*.uof;*.uot;*.uof3;*.uot3\0"
-                                L"HTML 网页 (*.html)\0*.html\0"
-                                L"纯文本 (*.txt)\0*.txt\0";
-        if (!PickPath(TRUE, filter, L"qrof", path)) return;
+        if (!PickPath(TRUE, FILTER_DOC_SAVE, L"", path)) return;
+        ApplyPickExt(path, FILTER_DOC_SAVE, g_pickIdx);   /* 2.9.5：后缀跟着选中的过滤器走 */
     }
     if (g_file[0]) BakUpW(path);
     BOOL wok;
@@ -3356,7 +3416,11 @@ static void DoSave(void)
     else wok = OFDocSave(&g_doc, path) ? TRUE : FALSE;
     if (!wok)
     {
-        MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
+        if (EndsEx(path, L".wps") || EndsEx(path, L".wpt"))
+            MessageBoxW(g_main, L"这个 .wps/.wpt 里是 WPS 私有二进制包，只读；改完请用「另存为」存成 .docx 或 .qrof。",
+                        APP_NAME, MB_ICONWARNING);
+        else
+            MessageBoxW(g_main, L"无法写入文件。", APP_NAME, MB_ICONERROR);
         return;
     }
     lstrcpynW(g_file, path, MAX_PATH);
@@ -3600,6 +3664,11 @@ static BOOL LoadAny(const wchar_t *path)
     BOOL ok;
     wchar_t sp[MAX_PATH];
     lstrcpynW(sp, path, MAX_PATH);
+
+    /* 2.9.5：每开一份文件先清掉 WPS 容器记忆，只有真认出 WPS 壳时才重新记住 */
+    WpsForgetDoc();
+    WpsForgetSheet();
+    WpsForgetDeck();
 
     /* 2.4：QRDM 图表（思维导图 / 流程图）交给图表窗口 */
     if (EndsWithI(path, L".qrdm"))
@@ -6070,15 +6139,46 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
     }
 
+    /* 内部自检用：--picktest 验「另存为」过滤器索引和后缀的对应关系，然后退出 */
+    if (cmdline && wcsstr(cmdline, L"--picktest"))
+    {
+        const wchar_t *nm[3] = { L"doc", L"sheet", L"deck" };
+        const wchar_t *fl[3] = { FILTER_DOC_SAVE, FILTER_SHEET_SAVE, FILTER_DECK_SAVE };
+        FILE *f = _wfopen(L"pick-test.log", L"w");
+        if (f)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                for (int i = 1; i <= 4; i++)
+                {
+                    wchar_t p[64];
+                    lstrcpynW(p, L"abc", 64);
+                    ApplyPickExt(p, fl[c], i);
+                    fprintf(f, "%ls idx=%d -> %ls\n", nm[c], i, p);
+                }
+                wchar_t p[64];
+                lstrcpynW(p, L"abc.qrof", 64);
+                ApplyPickExt(p, fl[c], 2);
+                fprintf(f, "%ls 自带后缀 idx=2 -> %ls\n", nm[c], p);
+            }
+            fclose(f);
+        }
+        return 0;
+    }
+
     /* 内部自检用：--save 打开后立刻存回原格式，然后退出（用来验回写路径） */
     if (cmdline && wcsstr(cmdline, L"--save") &&
         (g_file[0] || (g_sheetInited && g_sheetFile[0]) || (g_deckInit && g_deckFile[0])))
     {
         const wchar_t *p = (g_pageTab == 1) ? g_sheetFile : (g_pageTab == 2 ? g_deckFile : g_file);
         int ok;
-        if (g_pageTab == 1) ok = OFSheetSave(&g_sheet, p);
-        else if (g_pageTab == 2) ok = OFDeckSave(&g_deck, p);
-        else ok = OFDocSave(&g_doc, p);
+        /* 走和界面保存同一套分派：WPS 家族必须交给 wps.c，才能保住容器与只读语义 */
+        if (g_pageTab == 1)
+            ok = (EndsEx(p, L".et") || EndsEx(p, L".ett")) ? WpsSheetSave(&g_sheet, p) : OFSheetSave(&g_sheet, p);
+        else if (g_pageTab == 2)
+            ok = (EndsEx(p, L".dps") || EndsEx(p, L".dpt")) ? WpsDeckSave(&g_deck, p) : OFDeckSave(&g_deck, p);
+        else
+            ok = (EndsEx(p, L".wps") || EndsEx(p, L".wpt")) ? WpsDocSave(&g_doc, p) : OFDocSave(&g_doc, p);
         FILE *f = _wfopen(L"save-test.log", L"w");
         if (f) { fprintf(f, "mode=%d ok=%d file=%ls\n", g_pageTab, ok, p); fclose(f); }
         return ok ? 0 : 2;

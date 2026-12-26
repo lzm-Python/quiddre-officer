@@ -29,4 +29,10 @@ int WpsDocSave(const QDoc *d, const wchar_t *path);
 int WpsSheetSave(QRef *s, const wchar_t *path);
 int WpsDeckSave(const QSl *d, const wchar_t *path);
 
+/* 2.9.5：新建文档 / 打开非 WPS 格式时，把上次认到的容器清掉，
+   否则「另存为 .wpt」会沿用上一份文件的壳，写成 DOCX 而不是 Word 97。 */
+void WpsForgetDoc(void);
+void WpsForgetSheet(void);
+void WpsForgetDeck(void);
+
 #endif

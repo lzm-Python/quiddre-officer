@@ -159,6 +159,68 @@ int main(int argc, char **argv)
         QDocFree(&a);
     }
 
+    /* ---- 2.9.5：新建文档直接「另存为」模板后缀，按 Word 97 / Excel 97 / PPT 97 写 ---- */
+    {
+        char pd[1200], pe[1200], pp[1200];
+        wchar_t wd[1200], we[1200], wp[1200];
+        snprintf(pd, sizeof(pd), "%s/asnew.wpt", dir);
+        snprintf(pe, sizeof(pe), "%s/asnew.ett", dir);
+        snprintf(pp, sizeof(pp), "%s/asnew.dpt", dir);
+        mbstowcs(wd, pd, 1200);
+        mbstowcs(we, pe, 1200);
+        mbstowcs(wp, pp, 1200);
+
+        /* 文字：清掉容器记忆后存 .wpt */
+        QDoc d, rd;
+        QDocInit(&d);
+        QDocInit(&rd);
+        QDocInsert(&d, L"另存为模板", 10, 12, 0, 0);
+        WpsForgetDoc();
+        int sd = WpsDocSave(&d, wd);
+        int rdok = WpsDocLoad(&rd, wd);
+
+        /* 表格：存 .ett */
+        QRef s, rs;
+        QRefInit(&s);
+        QRefInit(&rs);
+        QRefReset(&s, 4, 3);
+        QRefSetCell(&s, 0, 0, L"模板表");
+        WpsForgetSheet();
+        int se = WpsSheetSave(&s, we);
+        int re = WpsSheetLoad(&rs, we);
+
+        /* 演示：存 .dpt */
+        QSl sl, rl;
+        QSlInit(&sl);
+        QSlInit(&rl);
+        QSlSetText(&sl, 0, 0, L"模板页");
+        WpsForgetDeck();
+        int sp = WpsDeckSave(&sl, wp);
+        int rp = WpsDeckLoad(&rl, wp);
+
+        /* 三份都得是 OLE2 头（D0 CF 11 E0），不是 ZIP */
+        int ole[3] = { 0, 0, 0 };
+        const char *ps[3] = { pd, pe, pp };
+        for (int i = 0; i < 3; i++)
+        {
+            FILE *f = fopen(ps[i], "rb");
+            unsigned char h[4] = { 0, 0, 0, 0 };
+            if (f) { fread(h, 1, 4, f); fclose(f); }
+            ole[i] = h[0] == 0xD0 && h[1] == 0xCF && h[2] == 0x11 && h[3] == 0xE0;
+        }
+        printf("模板另存为：.wpt 存=%d 读=%d OLE2=%d；.ett 存=%d 读=%d OLE2=%d；.dpt 存=%d 读=%d OLE2=%d\n",
+               sd, rdok, ole[0], se, re, ole[1], sp, rp, ole[2]);
+        if (!sd || !rdok || !ole[0] || rd.npar < 1) { printf(".wpt 另存为不合格\n"); bad++; }
+        if (!se || !re || !ole[1]) { printf(".ett 另存为不合格\n"); bad++; }
+        if (!sp || !rp || !ole[2]) { printf(".dpt 另存为不合格\n"); bad++; }
+        QDocFree(&d);
+        QDocFree(&rd);
+        QRefFree(&s);
+        QRefFree(&rs);
+        QSlFree(&sl);
+        QSlFree(&rl);
+    }
+
     printf(bad ? "\nFAIL %d\n" : "\nALL OK\n", bad);
     return bad ? 1 : 0;
 }

@@ -6,6 +6,27 @@
 
 ## 当前状态
 
+**2.9.5 — 另存为下拉直接能选 WPS 模板后缀（Windows / Linux 同一版号）**
+
+2.9 解决了"打开 .wps/.wpt/.et/.ett/.dps/.dpt 时按容器认路"，但另存为只能选 QROF/QREF/QRSL 或 Office 壳，想把当前文档存成 WPS 模板得手打后缀。本版把模板后缀进过滤器。
+
+Windows（`src/main.c`、`src/slwin.h`）：
+- 三个另存为过滤器抽成 `FILTER_DOC_SAVE / FILTER_SHEET_SAVE / FILTER_DECK_SAVE`，文档组在 `qrof` 之后插 `WPS 文字 (*.wps;*.wpt)`，表格组插 `WPS 表格 (*.et;*.ett)`，演示组插 `WPS 演示 (*.dps;*.dpt)`（`PowerPoint (*.pptx)` 保留成第三项）。
+- 后缀不再靠 `lpstrDefExt` 兜底，改成 `PickPath` 记下 `nFilterIndex`，再用 `ApplyPickExt` 从第 idx 组通配里取后缀补上：`*.*` 这类不补，已经带后缀的一律不改。
+- 修 `SlideSave` 的老写法：原来只要路径不以 `.qrsl` 结尾就 `wcscat`，用户选 `abc.dps` 会变成 `abc.dps.qrsl`；改成 `ApplyPickExt` + 只为"完全没有后缀"补 `.qrsl`。
+- 新增 `WpsForgetDoc / WpsForgetSheet / WpsForgetDeck`：上一份文件认到的壳不能沿用。打开过 `.wps`（DOCX 壳）再新建文档存 `.wpt`，原先会把 DOCX 写进 `.wpt`；现在 `DoNew`、`SheetNew`、`SlideNew`，以及 `LoadAny` 顶部每开一份文件都先清三家记忆。
+- 内部自检 `--picktest`：三份过滤器各跑 idx=1..4，验证"选 WPS 文字补 `.wps`、选 WPS 表格补 `.et`、选 WPS 演示补 `.dps`，自带后缀不动"。
+
+Linux（`src/platform/linux/main_linux.c`）：Linux 端另存为是文本输入提示、没有过滤器对话框，所以做的是同一件事的两处对齐——
+- 三条保存提示改成列全后缀：文档 `.qrof / .wps / .wpt / .docx / .odt / .pdf …`，表格 `.qref / .et / .ett / .xlsx`，演示 `.qrsl / .dps / .dpt / .pptx`。
+- 补后缀判据由 `strstr(path, ".qrof")` 换成 `PathHasDotExt(path)`：只在整条路径完全没有扩展名时才补默认后缀，手打的 `.wpt/.ett/.dpt` 不会再被叠一层。
+- `DoNew`、`DoOpenPath` 同样先 `WpsForget*`。
+
+验证：
+- Windows `--picktest` 输出 `doc idx=1→abc.qrof, 2→abc.wps, 3→abc.docx, 4→abc.odt`；`sheet 1→abc.qref, 2→abc.et, 3→abc.xlsx`；`deck 1→abc.qrsl, 2→abc.dps, 3→abc.pptx`；三组"自带后缀 idx=2"保持 `abc.qrof`。
+- `tests/test29.c` 追加"新建文档直接另存为模板后缀"：`.wpt / .ett / .dpt` 各存一次、读回一次，文件头必须 `D0 CF 11 E0`（Word / Excel / PPT 97 二进制，不能是 ZIP），两端都打印 `模板另存为：.wpt 存=1 读=1 OLE2=1；.ett 存=1 读=1 OLE2=1；.dpt 存=1 读=1 OLE2=1` 并 `ALL OK`。
+- `--save` 回归不变：`w1.wps exit=0`、`w2.wps exit=0`、`s1.et exit=0`、`p1.dps exit=0`、`w5.wps exit=2`（私有只读）。
+
 **2.9 — WPS 家族格式按容器认路（Windows / Linux 同一版号）**
 
 `.wps / .wpt / .et / .ett / .dps / .dpt` 这六个后缀不能当格式看：同一个后缀背后可能是 OLE2 老二进制、ZIP 包、RTF、HTML / MHT、纯文本五种壳。本版不做"按后缀硬套"，改成先认容器。

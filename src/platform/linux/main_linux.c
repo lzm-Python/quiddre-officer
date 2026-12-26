@@ -52,7 +52,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "2.9"
+#define APP_VER  "2.9.5"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -694,6 +694,9 @@ static int  DiaWinEvent(XEvent *ev);
 static void DoNew(void)
 {
     ClearUndo();
+    WpsForgetDoc();     /* 2.9.5：新建后另存为 .wpt/.ett/.dpt 按 Word/Excel/PPT 97 写 */
+    WpsForgetSheet();
+    WpsForgetDeck();
     QDocClear(&g_doc);
     g_doc.pos = g_doc.anchor = 0;
     g_path[0] = 0;
@@ -706,6 +709,11 @@ static void DoNew(void)
 
 static void DoOpenPath(const char *path)
 {
+    /* 2.9.5：每开一份文件先清掉 WPS 容器记忆，只有真认出 WPS 壳时才重新记住 */
+    WpsForgetDoc();
+    WpsForgetSheet();
+    WpsForgetDeck();
+
     /* 2.3：QRDM 图表（思维导图 / 流程图）走独立图表窗口，不进文档流 */
     if (DiaIsPath(path)) { DiaOpenPath(path); return; }
 
@@ -832,6 +840,15 @@ static void BakUp(const char *path)
     while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
     fclose(fi);
     fclose(fo);
+}
+
+/* 2.9.5：路径自带扩展名就原样保留，只有完全没扩展名时才补默认后缀 */
+static int PathHasDotExt(const char *p)
+{
+    const char *b = p, *q;
+    for (q = p; *q; q++) if (*q == '/' || *q == '\\' || *q == ':') b = q + 1;
+    for (q = b; *q; q++) if (*q == '.') return 1;
+    return 0;
 }
 
 static void DoSavePath(const char *path0)
@@ -993,7 +1010,7 @@ static void DoSavePath(const char *path0)
         Say("已存成播放列表（.wpl）");
         return;
     }
-    if (!strstr(path, ".qrof") && !strstr(path, ".QROF")) strncat(path, ".qrof", sizeof(path) - strlen(path) - 1);
+    if (!PathHasDotExt(path)) strncat(path, ".qrof", sizeof(path) - strlen(path) - 1);   /* 2.9.5：.wps/.wpt 等已带后缀的不再叠 .qrof */
     U2W(path, wp, 1024);
     if (!QrofSave(&g_doc, wp)) { Say("保存失败，看看路径"); return; }
     snprintf(g_path, sizeof(g_path), "%s", path);
@@ -3332,7 +3349,7 @@ static void QrefSavePath(const char *path0)
         Say(ExtIs(path, ".ods") ? "已存成 ODS（原文件已备份为 .bak）" : "已回写 XLSX（原文件已备份为 .bak）");
         return;
     }
-    if (!strstr(path, ".qref") && !strstr(path, ".QREF"))
+    if (!PathHasDotExt(path))
         strncat(path, ".qref", sizeof(path) - strlen(path) - 1);
     if (!QRefSave(&g_sheet, path)) { Say("保存失败，看看路径"); return; }
     snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
@@ -4026,7 +4043,7 @@ static void QslSavePath(const char *path0)
         Say(ExtIs(path, ".odp") ? "已存成 ODP（原文件已备份为 .bak）" : "已回写 PPTX（原文件已备份为 .bak）");
         return;
     }
-    if (!strstr(path, ".qrsl") && !strstr(path, ".QRSL"))
+    if (!PathHasDotExt(path))
         strncat(path, ".qrsl", sizeof(path) - strlen(path) - 1);
     if (!QSlSave(&g_deck, path)) { Say("保存失败，看看路径"); return; }
     snprintf(g_deckPath, sizeof(g_deckPath), "%s", path);
@@ -5430,7 +5447,7 @@ static void RunButton(int id)
             if (g_deckPath[0]) { QslSavePath(g_deckPath); break; }
             g_promptId = B_SAVE;
             g_promptTitle = "保存幻灯片为 QRSL";
-            g_promptHint = "输入 .qrsl 路径，没写扩展名会自动补";
+            g_promptHint = "输入 .qrsl / .dps / .dpt / .pptx 路径，没写扩展名会自动补 .qrsl";
             DefaultPath(g_promptBuf, sizeof(g_promptBuf));
             {
                 char *dot = strrchr(g_promptBuf, '.');
@@ -5446,7 +5463,7 @@ static void RunButton(int id)
             if (g_qrefPath[0]) { QrefSavePath(g_qrefPath); break; }
             g_promptId = B_SAVE;
             g_promptTitle = "保存表格为 QREF";
-            g_promptHint = "输入 .qref 路径，没写扩展名会自动补";
+            g_promptHint = "输入 .qref / .et / .ett / .xlsx 路径，没写扩展名会自动补 .qref";
             DefaultPath(g_promptBuf, sizeof(g_promptBuf));
             {
                 char *dot = strrchr(g_promptBuf, '.');
@@ -5469,7 +5486,7 @@ static void RunButton(int id)
         }
         g_promptId = B_SAVE;
         g_promptTitle = "保存为 QROF";
-        g_promptHint = "输入保存路径，没写扩展名会自动补 .qrof";
+        g_promptHint = "输入保存路径：.qrof / .wps / .wpt / .docx / .odt / .pdf …，没写扩展名自动补 .qrof";
         if (g_path[0]) snprintf(g_promptBuf, sizeof(g_promptBuf), "%s", g_path);
         else DefaultPath(g_promptBuf, sizeof(g_promptBuf));
         g_promptLen = (int)strlen(g_promptBuf);
@@ -5891,7 +5908,7 @@ static void OnKey(XKeyEvent *ke)
             }
             g_promptId = B_SAVE;
             g_promptTitle = "保存为 QROF";
-            g_promptHint = "输入保存路径，没写扩展名会自动补 .qrof";
+            g_promptHint = "输入保存路径：.qrof / .wps / .wpt / .docx / .odt / .pdf …，没写扩展名自动补 .qrof";
             if (g_path[0]) snprintf(g_promptBuf, sizeof(g_promptBuf), "%s", g_path);
             else DefaultPath(g_promptBuf, sizeof(g_promptBuf));
             g_promptLen = (int)strlen(g_promptBuf);

@@ -609,6 +609,12 @@ int WpsDocSave(const QDoc *d, const wchar_t *path)
     }
 }
 
+/* 2.9.5：把上次认到的容器清掉。新建文档、或打开一份非 WPS 家族的文件时调用，
+   免得「另存为 .wpt / .ett / .dpt」沿用上一份的壳。 */
+void WpsForgetDoc(void)   { g_docFam = WF_NONE; }
+void WpsForgetSheet(void) { g_sheetFam = WF_NONE; }
+void WpsForgetDeck(void)  { g_deckFam = WF_NONE; }
+
 /* ---------- 表格 ---------- */
 int WpsSheetLoad(QRef *s, const wchar_t *path)
 {

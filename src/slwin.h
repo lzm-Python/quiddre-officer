@@ -819,6 +819,7 @@ static void SlideNew(void)
     QSlInit(&g_deck);
     g_deckInit = 1;
     g_deckFile[0] = 0;
+    WpsForgetDeck();   /* 2.9.5：新建演示，另存为 .dpt/.dps 时按 PPT 97 写 */
     SlEnsure();
     SlideMode(1);
 }
@@ -852,16 +853,16 @@ static void SlideSave(void)
     if (g_deckFile[0]) wcscpy_s(path, MAX_PATH, g_deckFile);
     else
     {
-        if (!PickPath(TRUE, L"QRSL 幻灯片 (*.qrsl)\0*.qrsl\0", L"qrsl", path)) return;
-        int L = lstrlenW(path);
-        if (L < 5 || !QslPath(path)) wcscat_s(path, MAX_PATH, L".qrsl");
+        if (!PickPath(TRUE, FILTER_DECK_SAVE, L"", path)) return;
+        ApplyPickExt(path, FILTER_DECK_SAVE, g_pickIdx);   /* 2.9.5：后缀跟着选中的过滤器走 */
+        if (!PathHasExt(path)) wcscat_s(path, MAX_PATH, L".qrsl");
     }
     if (EndsEx(path, L".dps") || EndsEx(path, L".dpt"))   /* 2.9：WPS 演示存回原容器 */
     {
         BakUpW(path);
         if (!WpsDeckSave(&g_deck, path))
         {
-            MessageBoxW(g_main, L"写回 .dps 失败，看看文件是不是被 WPS 占着。", L"Quiddre Officer", MB_ICONERROR);
+            MessageBoxW(g_main, L"写不回 .dps：要么文件被 WPS 占着，要么里面是 WPS 私有二进制包（只读）。改完请「另存为」.pptx 或 .qrsl。", L"Quiddre Officer", MB_ICONWARNING);
             return;
         }
         wcscpy_s(g_deckFile, MAX_PATH, path);
