@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.1"
+#define APP_VER  "3.2"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -115,6 +115,7 @@ static XIC g_ic;
 
 /* 模态输入框 */
 static int  g_promptId;
+static char g_trackLbl[32] = "修订：关";
 static const char *g_promptTitle;
 static const char *g_promptHint;
 static char g_promptBuf[512];
@@ -1064,8 +1065,8 @@ static void DoHeaderFooter(int isHeader)
 
 /* ---------- 1.0 外壳：标题条 / 选项卡 / 功能区 / 左栏缩略图 / 右栏属性 ---------- */
 
-enum { TAB_FILE, TAB_HOME, TAB_INS, TAB_TBL, TAB_PAGE, TAB_VIEW, TAB_N };
-static const char *TAB_LABEL[TAB_N] = { "文件", "开始", "插入", "表格", "页面", "视图" };
+enum { TAB_FILE, TAB_HOME, TAB_INS, TAB_TBL, TAB_PAGE, TAB_VIEW, TAB_REVIEW, TAB_N };
+static const char *TAB_LABEL[TAB_N] = { "文件", "开始", "插入", "表格", "页面", "视图", "审阅" };
 static int g_tab = TAB_HOME;
 
 /* 新按钮 id（和老的 B_* 并存） */
@@ -1082,7 +1083,8 @@ enum {
     X_SH_IMG, X_SH_DELIMG,
     X_SH_SORTA, X_SH_SORTD, X_SH_FILTER, X_SH_FREEZE, X_SH_CHART,  /* 2.4 */
     X_SH_MERGER, X_SH_MERGED, X_SH_UNMERGE,
-    X_STY_B, X_STY_H1, X_STY_H2, X_STY_H3, X_TOC_INS, X_TOC_UPD   /* 3.1 样式与目录 */
+    X_STY_B, X_STY_H1, X_STY_H2, X_STY_H3, X_TOC_INS, X_TOC_UPD,   /* 3.1 样式与目录 */
+    X_CMT_ADD, X_CMT_LST, X_CMT_DEL, X_TRACK, X_REV_ACC, X_REV_REJ   /* 3.2 批注与修订 */
 };
 
 struct Rib { int id, tab, x, y, w, h, kind, icon; const char *label; };
@@ -1121,7 +1123,8 @@ enum {
     I_PAPER, I_MARGIN, I_ZIN, I_ZOUT, I_HELP,
     I_ITAL, I_SUP, I_SUB, I_COLOR, I_FACE, I_SHEETADD, I_SHEETNEXT, I_NUMFMT,
     I_SORT, I_FILTER, I_FREEZE, I_CHART,
-    I_STY_B, I_STY_H1, I_STY_H2, I_STY_H3, I_TOC
+    I_STY_B, I_STY_H1, I_STY_H2, I_STY_H3, I_TOC,
+    I_CMT, I_CMT_LST, I_CMT_DEL, I_TRACK, I_ACC, I_REJ
 };
 
 /* 配色 */
@@ -1539,6 +1542,45 @@ static void DrawIco(cairo_t *cr, int ico, double x, double y, double s,
         cairo_move_to(cr, x + 10.4 * u, y + 12.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 12.0 * u);
         cairo_stroke(cr);
         break;
+    case I_CMT:
+        cairo_rectangle(cr, x + 2.6 * u, y + 2.8 * u, 8.6 * u, 7.4 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 4.0 * u, y + 4.4 * u); cairo_line_to(cr, x + 10.0 * u, y + 4.4 * u);
+        cairo_move_to(cr, x + 4.0 * u, y + 7.2 * u); cairo_line_to(cr, x + 10.0 * u, y + 7.2 * u);
+        cairo_stroke(cr);
+        break;
+    case I_CMT_LST:
+        cairo_move_to(cr, x + 2.6 * u, y + 3.2 * u); cairo_line_to(cr, x + 9.0 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 7.0 * u); cairo_line_to(cr, x + 9.0 * u, y + 7.0 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 10.8 * u); cairo_line_to(cr, x + 9.0 * u, y + 10.8 * u);
+        cairo_move_to(cr, x + 11.4 * u, y + 3.2 * u); cairo_line_to(cr, x + 12.6 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 11.4 * u, y + 7.0 * u); cairo_line_to(cr, x + 12.6 * u, y + 7.0 * u);
+        cairo_move_to(cr, x + 11.4 * u, y + 10.8 * u); cairo_line_to(cr, x + 12.6 * u, y + 10.8 * u);
+        cairo_stroke(cr);
+        break;
+    case I_CMT_DEL:
+        cairo_rectangle(cr, x + 2.6 * u, y + 2.8 * u, 8.6 * u, 7.4 * u);
+        cairo_stroke(cr);
+        cairo_move_to(cr, x + 4.6 * u, y + 4.8 * u); cairo_line_to(cr, x + 9.2 * u, y + 8.2 * u);
+        cairo_move_to(cr, x + 9.2 * u, y + 4.8 * u); cairo_line_to(cr, x + 4.6 * u, y + 8.2 * u);
+        cairo_stroke(cr);
+        break;
+    case I_TRACK:
+        cairo_move_to(cr, x + 2.6 * u, y + 11.0 * u); cairo_line_to(cr, x + 9.4 * u, y + 3.6 * u);
+        cairo_move_to(cr, x + 9.4 * u, y + 3.6 * u); cairo_line_to(cr, x + 11.4 * u, y + 5.6 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 11.0 * u); cairo_line_to(cr, x + 2.0 * u, y + 12.8 * u);
+        cairo_stroke(cr);
+        break;
+    case I_ACC:
+        cairo_move_to(cr, x + 2.8 * u, y + 7.0 * u); cairo_line_to(cr, x + 6.0 * u, y + 10.6 * u);
+        cairo_line_to(cr, x + 12.0 * u, y + 3.4 * u);
+        cairo_stroke(cr);
+        break;
+    case I_REJ:
+        cairo_move_to(cr, x + 3.4 * u, y + 3.6 * u); cairo_line_to(cr, x + 11.2 * u, y + 11.2 * u);
+        cairo_move_to(cr, x + 11.2 * u, y + 3.6 * u); cairo_line_to(cr, x + 3.4 * u, y + 11.2 * u);
+        cairo_stroke(cr);
+        break;
     case I_PAPER:
         cairo_rectangle(cr, x + 3.4 * u, y + 1.8 * u, 8.2 * u, 11.4 * u);
         cairo_stroke(cr);
@@ -1713,6 +1755,18 @@ static void LayoutRibbon(void)
         x += 6;
         RibStack2(TAB_INS, x, yb, 80, X_TOC_INS, I_TOC, "插入目录",
                   X_TOC_UPD, I_TOC, "更新目录");
+
+        /* 审阅（3.2） */
+        x = 14;
+        RibBig(TAB_REVIEW, &x, yb, X_CMT_ADD, I_CMT, "插入批注");
+        RibBig(TAB_REVIEW, &x, yb, X_CMT_LST, I_CMT_LST, "批注列表");
+        RibBig(TAB_REVIEW, &x, yb, X_CMT_DEL, I_CMT_DEL, "删除批注");
+        x += 6;
+        snprintf(g_trackLbl, sizeof(g_trackLbl), "修订：%s", g_doc.track ? "开" : "关");
+        RibBig(TAB_REVIEW, &x, yb, X_TRACK, I_TRACK, g_trackLbl);
+        x += 6;
+        RibStack2(TAB_REVIEW, x, yb, 96, X_REV_ACC, I_ACC, "接受全部",
+                  X_REV_REJ, I_REJ, "拒绝全部");
 
         /* 表格（文档） */
         x = 14;
@@ -2649,6 +2703,16 @@ static void DrawSheetView(void)
                     if (x + w < x0) continue;
                     int cur = (r == g_sheet.cr && c == g_sheet.cc);
                     FillR(cr, x, y, w, rh, cur ? 0.910 : 1.0, cur ? 0.929 : 1.0, cur ? 0.973 : 1.0);
+                    if (QRefCmtAt(&g_sheet, r, c) >= 0)
+                    {
+                        /* 3.2：有批注的格子右上角画个红三角 */
+                        cairo_set_source_rgb(cr, 0.86, 0.25, 0.22);
+                        cairo_move_to(cr, x + w - 7, y + 1);
+                        cairo_line_to(cr, x + w - 1, y + 1);
+                        cairo_line_to(cr, x + w - 1, y + 7);
+                        cairo_close_path(cr);
+                        cairo_fill(cr);
+                    }
                     wchar_t dbuf[256];
                     const wchar_t *t = QRefDisp(&g_sheet, r, c, dbuf, 256);
                     if (t[0]) ShCellText(cr, x, y, w, rh, t);
@@ -5493,6 +5557,123 @@ static void DoTocUpdL(void)
     Say("目录页码已更新");
 }
 
+
+/* ---------------- 3.2：批注与修订 ---------------- */
+
+static void ColNameC(int c, char *out)
+{
+    char tmp[8];
+    int n = 0;
+    c++;
+    while (c > 0) { int m = (c - 1) % 26; tmp[n++] = (char)('A' + m); c = (c - 1) / 26; }
+    for (int i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+    out[n] = 0;
+}
+
+
+static void DoCmtAddL(const char *txt)
+{
+    wchar_t wb0[512];
+    int wn0 = U2W(txt, wb0, 512);
+    if (g_pageTab == 1)
+    {
+        if (wn0 <= 0) return;
+        QRefCmtAdd(&g_sheet, g_sheet.cr, g_sheet.cc, L"我", wb0);
+        Relayout();
+        Say("格子批注加好了，导出 XLSX 时写进 comments1.xml");
+        return;
+    }
+    int par = 0, off = 0;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return;
+    wchar_t wb[512];
+    int wn = U2W(txt, wb, 512);
+    if (wn <= 0) return;
+
+    int a = g_doc.pos < g_doc.anchor ? g_doc.pos : g_doc.anchor;
+    int b = g_doc.pos < g_doc.anchor ? g_doc.anchor : g_doc.pos;
+    int pa = 0, oa = 0, pb = 0, ob = 0;
+    QDocLocate(&g_doc, a, &pa, &oa);
+    QDocLocate(&g_doc, b, &pb, &ob);
+    int len = (pa == pb && ob > oa) ? ob - oa : 0;
+
+    UndoPush();
+    QDocCmtAdd(&g_doc, par, off, len, L"我", wb);
+    Relayout();
+    Say("批注加在当前这一段的选区上，导出 DOCX 时写进 comments.xml");
+}
+
+static void DoCmtListL(void)
+{
+    if (g_pageTab == 1)
+    {
+        if (g_sheet.ncmt <= 0) { Say("这张表还没有批注"); return; }
+        char m[256] = "表格批注：";
+        for (int i = 0; i < g_sheet.ncmt && i < 5; i++)
+        {
+            char cn[8], txt[200] = "", line[300];
+            ColNameC(g_sheet.cmts[i].c, cn);
+            W2U(g_sheet.cmts[i].text, txt, sizeof(txt));
+            snprintf(line, sizeof(line), "%s%s%s%d:%s", m, i ? "；" : "", cn,
+                     g_sheet.cmts[i].r + 1, txt);
+            snprintf(m, sizeof(m), "%s", line);
+        }
+        Say(m);
+        return;
+    }
+    if (g_doc.ncmt <= 0) { Say("这一篇还没有批注"); return; }
+    char m[256];
+    snprintf(m, sizeof(m), "共 %d 条批注：", g_doc.ncmt);
+    for (int i = 0; i < g_doc.ncmt && i < 6; i++)
+    {
+        char txt[200] = "";
+        W2U(g_doc.cmts[i].text, txt, sizeof(txt));
+        char line[300];
+        snprintf(line, sizeof(line), "%s%s%d.第%d段 %s", m, i ? "；" : "", i + 1,
+                 g_doc.cmts[i].par + 1, txt);
+        snprintf(m, sizeof(m), "%s", line);
+    }
+    Say(m);
+}
+
+static void DoCmtDelL(void)
+{
+    if (g_pageTab == 1)
+    {
+        int idx = QRefCmtAt(&g_sheet, g_sheet.cr, g_sheet.cc);
+        if (idx < 0) { Say("当前格子没有批注"); return; }
+        QRefCmtDel(&g_sheet, idx);
+        Relayout();
+        Say("格子批注删掉了");
+        return;
+    }
+    int par = 0, off = 0;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    int idx = QDocCmtAt(&g_doc, par, off);
+    if (idx < 0) { Say("光标这一段没有批注"); return; }
+    UndoPush();
+    QDocCmtDel(&g_doc, idx);
+    Relayout();
+    Say("批注删掉了");
+}
+
+static void DoTrackL(void)
+{
+    g_doc.track = g_doc.track ? 0 : 1;
+    snprintf(g_trackLbl, sizeof(g_trackLbl), "修订：%s", g_doc.track ? "开" : "关");
+    Relayout();
+    Say(g_doc.track ? "修订模式打开了：新输入的字带绿色下划线" : "修订模式关了");
+}
+
+static void DoRevApplyL(int accept)
+{
+    if (QDocRevCount(&g_doc) <= 0) { Say("现在没有待处理的修订"); return; }
+    UndoPush();
+    if (accept) QDocAcceptAll(&g_doc); else QDocRejectAll(&g_doc);
+    Relayout();
+    Say(accept ? "所有修订已接受" : "所有修订已拒绝");
+}
+
 static void RunButton(int id)
 {
     switch (id)
@@ -5503,6 +5684,11 @@ static void RunButton(int id)
     case X_STY_H3:  DoStyL(QSTY_H3); break;
     case X_TOC_INS: DoTocInsL(); break;
     case X_TOC_UPD: DoTocUpdL(); break;
+    case X_CMT_LST: DoCmtListL(); break;
+    case X_CMT_DEL: DoCmtDelL(); break;
+    case X_TRACK:   DoTrackL(); break;
+    case X_REV_ACC: DoRevApplyL(1); break;
+    case X_REV_REJ: DoRevApplyL(0); break;
     case X_DOCX:
         g_promptId = B_OPEN;
         g_promptTitle = "导入 DOCX（只读）";
@@ -6134,6 +6320,7 @@ static void PromptOk(void)
         Relayout();
         break;
     }
+    case X_CMT_ADD: DoCmtAddL(buf); break;
     case B_PAGE: ApplyPageSetup(buf); break;
     case B_SPACE: ApplySpacing(buf); break;
     case B_FIND:
@@ -6565,6 +6752,36 @@ int main(int argc, char **argv)
             int ntoc = QDocInsertToc(&g_doc, 3, &g_L);
             Relayout();
             fprintf(stderr, "toc-demo entries=%d npar=%d\n", ntoc, g_doc.npar);
+        }
+        else if (!strcmp(argv[i], "--review-demo"))
+        {
+/* 3.2 自检：造一份带批注与修订的文档，配合 --printpdf 出 PDF，并导出 DOCX */
+            QDocClear(&g_doc);
+            g_doc.pos = g_doc.anchor = 0;
+            const wchar_t *t[4] = {
+                L"Quiddre Officer 3.2 批注与修订",
+                L"这一段上有批注：报价与库存按上周数据填写。",
+                L"修订模式打开后，新输入的字带绿色下划线，删掉的字保留删除线。",
+                L"接受或拒绝之后，修订标记就清干净了。" };
+            for (int k = 0; k < 4; k++)
+            {
+                QDocInsert(&g_doc, t[k], (int)wcslen(t[k]), 12, 0, 0);
+                if (k < 3) QDocSplitPara(&g_doc);
+            }
+            QDocCmtAdd(&g_doc, 1, 8, 6, L"审校", L"这里要写清是哪一周的数据。");
+
+            int len1 = QDocParaLen(&g_doc, 1);
+            int len2 = QDocParaLen(&g_doc, 2);
+            QDocSetRevRange(&g_doc, QDocOffset(&g_doc, 1, len1 - 4), QDocOffset(&g_doc, 1, len1), 2);
+            g_doc.track = 1;
+            g_doc.pos = g_doc.anchor = QDocOffset(&g_doc, 2, len2);
+            QDocInsert(&g_doc, L"（已核）", 4, 12, 0, 0);
+            g_doc.track = 0;
+            g_doc.pos = g_doc.anchor = 0;
+            Relayout();
+            fprintf(stderr, "review-demo cmt=%d rev=%d npar=%d\n",
+                    g_doc.ncmt, QDocRevCount(&g_doc), g_doc.npar);
+            OODocxExport(&g_doc, "review-demo.docx", NULL);
         }
         else if (!strcmp(argv[i], "--demo"))
         {

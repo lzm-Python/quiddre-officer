@@ -128,6 +128,9 @@ void QRefFree(QRef *s)
     s->rh = NULL;
     free(s->hid);
     s->hid = NULL;
+    free(s->cmts);
+    s->cmts = NULL;
+    s->ncmt = s->cacmt = 0;
     if (s->slots)
     {
         for (int i = 0; i < s->nslots; i++)
@@ -135,6 +138,7 @@ void QRefFree(QRef *s)
             FreeGrid(s->slots[i].c, s->slots[i].rows * s->slots[i].cols);
             free(s->slots[i].rh);
             free(s->slots[i].hid);
+            free(s->slots[i].cmts);
         }
         free(s->slots);
     }
@@ -160,6 +164,86 @@ void QRefReset(QRef *s, int rows, int cols)
     s->cr = s->cc = s->ce = 0;
     s->nmg = 0;
     s->dirty = 0;
+    free(s->cmts);
+    s->cmts = NULL;
+    s->ncmt = s->cacmt = 0;
+}
+
+/* ---------- 3.2：批注 ---------- */
+
+static QRefCmt *CmtEnsure(QRef *s)
+{
+    if (s->ncmt < s->cacmt) return &s->cmts[s->ncmt];
+    int nc = s->cacmt ? s->cacmt * 2 : 8;
+    QRefCmt *p2 = (QRefCmt *)realloc(s->cmts, (size_t)nc * sizeof(QRefCmt));
+    if (!p2) return NULL;
+    s->cmts = p2;
+    s->cacmt = nc;
+    return &s->cmts[s->ncmt];
+}
+
+int QRefCmtAdd(QRef *s, int r, int c, const wchar_t *author, const wchar_t *text)
+{
+    if (!s || r < 0 || r >= s->rows || c < 0 || c >= s->cols) return 0;
+    if (!text || !text[0]) return 0;
+    int i = QRefCmtAt(s, r, c);
+    QRefCmt *t = NULL;
+    if (i >= 0) t = &s->cmts[i];
+    else
+    {
+        t = CmtEnsure(s);
+        if (!t) return 0;
+        s->ncmt++;
+        t->r = r; t->c = c; t->solved = 0;
+    }
+    if (author) { wcsncpy(t->author, author, 23); t->author[23] = 0; }
+    else t->author[0] = 0;
+    wcsncpy(t->text, text, 255);
+    t->text[255] = 0;
+    for (wchar_t *q = t->text; *q; q++)
+        if (*q == L'\r' || *q == L'\n' || *q == L'\t') *q = L' ';
+    s->dirty = 1;
+    return i >= 0 ? i + 1 : s->ncmt;
+}
+
+int QRefCmtCount(const QRef *s) { return s ? s->ncmt : 0; }
+
+const QRefCmt *QRefCmtRef(const QRef *s, int i)
+{
+    if (!s || i < 0 || i >= s->ncmt) return NULL;
+    return &s->cmts[i];
+}
+
+int QRefCmtAt(const QRef *s, int r, int c)
+{
+    if (!s) return -1;
+    for (int i = 0; i < s->ncmt; i++)
+        if (s->cmts[i].r == r && s->cmts[i].c == c) return i;
+    return -1;
+}
+
+int QRefCmtDel(QRef *s, int i)
+{
+    if (!s || i < 0 || i >= s->ncmt) return 0;
+    for (int k = i; k + 1 < s->ncmt; k++) s->cmts[k] = s->cmts[k + 1];
+    s->ncmt--;
+    s->dirty = 1;
+    return 1;
+}
+
+int QRefCmtSolve(QRef *s, int i)
+{
+    if (!s || i < 0 || i >= s->ncmt) return 0;
+    s->cmts[i].solved = !s->cmts[i].solved;
+    s->dirty = 1;
+    return s->cmts[i].solved;
+}
+
+void QRefCmtClear(QRef *s)
+{
+    if (!s) return;
+    s->ncmt = 0;
+    s->dirty = 1;
 }
 
 /* ---------- 格子 ---------- */
@@ -730,7 +814,9 @@ static void SheetPack(QRefSheet *sh, QRef *s)
     sh->nmg = s->nmg;
     sh->frzR = s->frzR; sh->frzC = s->frzC;
     sh->hid = s->hid;
+    sh->cmts = s->cmts; sh->ncmt = s->ncmt; sh->cacmt = s->cacmt;
     s->hid = NULL; s->frzR = s->frzC = 0;
+    s->cmts = NULL; s->ncmt = s->cacmt = 0;
     s->c = NULL; s->rh = NULL; s->rows = s->cols = 0; s->nmg = 0;
 }
 
@@ -743,7 +829,9 @@ static void SheetUnpack(QRef *s, QRefSheet *sh)
     s->nmg = sh->nmg;
     s->frzR = sh->frzR; s->frzC = sh->frzC;
     s->hid = sh->hid;
+    s->cmts = sh->cmts; s->ncmt = sh->ncmt; s->cacmt = sh->cacmt;
     sh->hid = NULL;
+    sh->cmts = NULL; sh->ncmt = sh->cacmt = 0;
     sh->c = NULL; sh->rh = NULL;
 }
 
@@ -787,6 +875,9 @@ int QRefSheetAdd(QRef *s, const wchar_t *name)
     AllocGrid(s, 24, 8);
     free(s->hid);
     s->hid = (unsigned char *)calloc(24, 1);
+    free(s->cmts);
+    s->cmts = NULL;
+    s->ncmt = s->cacmt = 0;
     s->frzR = s->frzC = 0;
     s->nmg = 0;
     s->cr = s->cc = s->ce = 0;
@@ -813,6 +904,7 @@ int QRefSheetDel(QRef *s, int i)
     }
     free(sh->rh);
     free(sh->hid);
+    free(sh->cmts);
     for (int k = i; k + 1 < s->nslots; k++) s->slots[k] = s->slots[k + 1];
     s->nslots--;
     if (s->cur > i) s->cur--;
@@ -874,7 +966,8 @@ int QRefCellFmt(const QRef *s, int r, int c)
 
 static void SaveOne(QBuf *b, const wchar_t *name, int rows, int cols, QRefCellT *c,
                     const int *cw, const int *rh, const QRefMerge *mg, int nmg,
-                    int frzR, int frzC, const unsigned char *hid)
+                    int frzR, int frzC, const unsigned char *hid,
+                    const QRefCmt *cm, int ncm)
 {
     char line[512];
     BufStr(b, "SHEET ");
@@ -927,6 +1020,18 @@ static void SaveOne(QBuf *b, const wchar_t *name, int rows, int cols, QRefCellT 
             BufStr(b, "\r\n");
         }
     }
+
+    /* 3.2：批注（一格一条，作者与正文都按 UTF-8 转义） */
+    for (int i = 0; i < ncm; i++)
+    {
+        BufStr(b, "CMT ");
+        sprintf(line, "%d,%d,%d\t", cm[i].r, cm[i].c, cm[i].solved);
+        BufStr(b, line);
+        BufCell(b, cm[i].author, (int)wcslen(cm[i].author));
+        BufStr(b, "\t");
+        BufCell(b, cm[i].text, (int)wcslen(cm[i].text));
+        BufStr(b, "\r\n");
+    }
     BufStr(b, "\r\n");
 
     for (int r = 0; r < rows; r++)
@@ -966,17 +1071,18 @@ int QRefSave(const QRef *s, const QREF_PATH *path)
 {
     QBuf b;
     memset(&b, 0, sizeof(b));
-    BufStr(&b, "QREF 5\r\n");
+    BufStr(&b, "QREF 6\r\n");
 
     for (int i = 0; i < s->nslots; i++)
     {
         if (i == s->cur)
             SaveOne(&b, s->slots[i].name, s->rows, s->cols, s->c, s->cw, s->rh, s->mg, s->nmg,
-                    s->frzR, s->frzC, s->hid);
+                    s->frzR, s->frzC, s->hid, s->cmts, s->ncmt);
         else
             SaveOne(&b, s->slots[i].name, s->slots[i].rows, s->slots[i].cols, s->slots[i].c,
                     s->slots[i].cw, s->slots[i].rh, s->slots[i].mg, s->slots[i].nmg,
-                    s->slots[i].frzR, s->slots[i].frzC, s->slots[i].hid);
+                    s->slots[i].frzR, s->slots[i].frzC, s->slots[i].hid,
+                    s->slots[i].cmts, s->slots[i].ncmt);
     }
 
 #ifdef _WIN32
@@ -1015,6 +1121,8 @@ static int LoadBlock(QRef *s, const char *raw, int len)
     int frzR = 0, frzC = 0;
     int hidT[20000];
     int nhide = 0;
+    QRefCmt *cmtT = NULL;
+    int ncmtT = 0, cacmtT = 0;
 
     int i = 0;
     while (i < len)
@@ -1057,6 +1165,43 @@ static int LoadBlock(QRef *s, const char *raw, int len)
             int a = 0, b2 = 0;
             if (sscanf(raw + i + 7, "%d %d", &a, &b2) >= 1) { frzR = a; frzC = b2; }
         }
+        else if (strncmp(raw + i, "CMT ", 4) == 0 && n > 4)
+        {
+            int rr = 0, cc2 = 0, sv = 0, used = 0;
+            if (sscanf(raw + i + 4, "%d,%d,%d%n", &rr, &cc2, &sv, &used) >= 3)
+            {
+                const char *p2 = raw + i + 4 + used;
+                const char *end2 = raw + i + n;
+                if (p2 < end2 && *p2 == '\t') p2++;
+                const char *tab = memchr(p2, '\t', (size_t)(end2 - p2));
+                wchar_t *wa = NULL, *wt = NULL;
+                int wal = 0, wtl = 0;
+                if (tab)
+                {
+                    Unescape(p2, (int)(tab - p2), &wa, &wal);
+                    Unescape(tab + 1, (int)(end2 - tab - 1), &wt, &wtl);
+                }
+                else Unescape(p2, (int)(end2 - p2), &wa, &wal);
+                if (wt && wtl > 0 && ncmtT < 512)
+                {
+                    if (ncmtT >= cacmtT)
+                    {
+                        int nc = cacmtT ? cacmtT * 2 : 8;
+                        QRefCmt *nt = (QRefCmt *)realloc(cmtT, (size_t)nc * sizeof(QRefCmt));
+                        if (nt) { cmtT = nt; cacmtT = nc; }
+                    }
+                    if (ncmtT < cacmtT)
+                    {
+                        QRefCmt *t2 = &cmtT[ncmtT++];
+                        memset(t2, 0, sizeof(*t2));
+                        t2->r = rr; t2->c = cc2; t2->solved = sv;
+                        if (wa) { wcsncpy(t2->author, wa, 23); t2->author[23] = 0; }
+                        wcsncpy(t2->text, wt, 255);
+                    }
+                }
+                free(wa); free(wt);
+            }
+        }
         else if (strncmp(raw + i, "hide ", 5) == 0 && n > 5)
         {
             const char *p = raw + i + 5, *endp = raw + i + n;
@@ -1097,6 +1242,13 @@ static int LoadBlock(QRef *s, const char *raw, int len)
     if (frzR || frzC) QRefSetFreeze(s, frzR, frzC);
     for (int k = 0; k < nhide; k++)
         if (hidT[k] >= 0 && hidT[k] < s->rows && s->hid) s->hid[hidT[k]] = 1;
+    for (int k = 0; k < ncmtT; k++)
+    {
+        if (cmtT[k].r < 0 || cmtT[k].r >= s->rows || cmtT[k].c < 0 || cmtT[k].c >= s->cols) continue;
+        QRefCmtAdd(s, cmtT[k].r, cmtT[k].c, cmtT[k].author, cmtT[k].text);
+        if (cmtT[k].solved) s->cmts[s->ncmt - 1].solved = 1;
+    }
+    free(cmtT);
 
     int r = 0;
     while (i < len && r < rows)

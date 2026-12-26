@@ -65,6 +65,7 @@ typedef struct {
     int      imglen;
     int      imgW;      /* 显示宽 px@96dpi */
     int      imgH;      /* 显示高 */
+    int      rev;       /* 3.2：0 原文 1 插入（修订） 2 删除（修订） */
 } QRun;
 
 typedef struct {
@@ -87,6 +88,15 @@ typedef struct {
     unsigned char crspan[QTBL_MAXCOL];   /* 该格跨几行 */
     unsigned char cborder[QTBL_MAXCOL];  /* 该格四边：bit0 上 bit1 右 bit2 下 bit3 左 */
 } QPara;
+
+typedef struct {
+    int par;                 /* 3.2：批注所在段落号 */
+    int off;                 /* 段内起始偏移（字符） */
+    int len;                 /* 覆盖字符数，0 = 只挂在插入点 */
+    wchar_t author[24];
+    wchar_t text[512];
+    int solved;              /* 1 = 已处理（导出到 docx 时标 done） */
+} QCmt;
 
 typedef struct {
     QPara *paras;
@@ -113,6 +123,11 @@ typedef struct {
     int     tocPar;                 /* 目录标题段号，-1 = 没有目录 */
     int     tocN;                   /* 目录条目段数 */
     int     tocLv;                  /* 收集到几级标题 1..3 */
+    /* 3.2：批注与修订 */
+    QCmt   *cmts;                   /* 批注数组 */
+    int     ncmt;
+    int     cacmt;
+    int     track;                  /* 1 = 修订模式（输入标插入、删除标删除线） */
 } QDoc;
 
 /* 版心 */
@@ -180,6 +195,16 @@ int  QDocSetSpacing(QDoc *d, int from, int to, int before, int after); /* 磅 */
 /* ---- 结构：插/删整段（3.1，给目录重排用；pos/anchor 自动跟着走 ---- */
 int  QDocInsPara(QDoc *d, int at, int size);
 int  QDocDelPara(QDoc *d, int at, int npar);
+
+/* ---- 3.2 批注与修订 ---- */
+int  QDocCmtAdd(QDoc *d, int par, int off, int len, const wchar_t *author, const wchar_t *text);
+int  QDocCmtDel(QDoc *d, int idx);
+int  QDocCmtAt(const QDoc *d, int par, int off);
+void QDocCmtClear(QDoc *d);
+int  QDocSetRevRange(QDoc *d, int from, int to, int rev);
+int  QDocRevCount(const QDoc *d);
+int  QDocAcceptAll(QDoc *d);
+int  QDocRejectAll(QDoc *d);
 
 /* ---- 存储 ---- */
 int  QrofSave(const QDoc *d, const wchar_t *path);

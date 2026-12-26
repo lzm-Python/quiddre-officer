@@ -471,6 +471,26 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
 
             /* a/b 是段落偏移，rn->text 从 run 头开始：减 rs 才是数组下标 */
             int ra = a - rs, rb = b - rs;
+
+            /* 3.2：批注浅黄底衬（先垫在字下面） */
+            for (int ci = 0; ci < d->ncmt; ci++)
+            {
+                const QCmt *cm = &d->cmts[ci];
+                if (cm->par != ln->par || cm->len <= 0) continue;
+                int cs = cm->off > a ? cm->off : a;
+                int ce = (cm->off + cm->len) < b ? (cm->off + cm->len) : b;
+                if (ce <= cs) continue;
+                double cw = 0;
+                for (int k = cs; k < ce; k++)
+                {
+                    int eff = rn->vert ? (rn->size * 58 + 50) / 100 : rn->size;
+                    cw += RenderCharWEx(eff, rn->bold, rn->italic, rn->face, rn->text[k - rs]);
+                }
+                cairo_set_source_rgb(cr, 1.0, 0.957, 0.741);
+                cairo_rectangle(cr, x, ln->y + 2, cw, rn->size * 96.0 / 72.0 + 4);
+                cairo_fill(cr);
+            }
+
             double cr_ = 0.09, cg_ = 0.09, cb_ = 0.09;
             if (rn->color)
             {
@@ -478,8 +498,26 @@ void RenderPage(cairo_t *cr, const QDoc *d, const QLayout *L, int page,
                 cg_ = ((rn->color >> 8) & 0xFF) / 255.0;
                 cb_ = (rn->color & 0xFF) / 255.0;
             }
+            if (rn->rev == 2) { cr_ = 0.60; cg_ = 0.59; cb_ = 0.57; }
             DrawTextEx(cr, rn->size, rn->bold, rn->under, rn->italic, rn->face, rn->vert,
                        rn->text, ra, rb, x, baseline, cr_, cg_, cb_);
+            if (rn->rev)
+            {
+                double wsum = 0;
+                for (int k = ra; k < rb; k++)
+                {
+                    wchar_t ch = rn->text[k];
+                    if (ch == QCELL_CH || ch == QIMG_CH) continue;
+                    int eff = rn->vert ? (rn->size * 58 + 50) / 100 : rn->size;
+                    wsum += RenderCharWEx(eff, rn->bold, rn->italic, rn->face, ch);
+                }
+                double lh = rn->size * 96.0 / 72.0;
+                if (rn->rev == 1) { cairo_set_source_rgb(cr, 0.08, 0.54, 0.35);
+                                    cairo_rectangle(cr, x, baseline + 2, wsum, 1); }
+                else { cairo_set_source_rgb(cr, 0.69, 0.24, 0.24);
+                       cairo_rectangle(cr, x, baseline - lh * 0.30, wsum, 1); }
+                cairo_fill(cr);
+            }
             for (int k = ra; k < rb; k++)
                 if (rn->text[k] != QCELL_CH && rn->text[k] != QIMG_CH)
                 {

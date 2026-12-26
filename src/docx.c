@@ -432,7 +432,11 @@ typedef struct {
     unsigned char *pimg[16];
     int pimgLen[16], pimgW[16], pimgH[16];
     int npimg;
+    int rev;          /* 3.2：正在读的 run 是否处在 w:ins / w:del 里（0/1/2） */
 } Ctx;
+
+/* 3.2：批注 id → 段落号（从 w:commentRangeStart 记下来） */
+static int g_cmtPar[1024];
 
 /* ---------- rels：r:id -> 包内部件路径 ---------- */
 typedef struct { char id[16]; char target[300]; } Rel;
@@ -704,8 +708,10 @@ static void AppendText(Ctx *c, const char *s, int n)
     }
     else
     {
+        int off0 = QDocTotal(d);
         d->pos = d->anchor = QDocTotal(d);
         for (int i = 0; i < wn; i++) QDocAppendChar(d, w[i]);
+        if (c->rev) QDocSetRevRange(d, off0, QDocTotal(d), c->rev);   /* 3.2：保住修订标记 */
     }
     free(w);
 }
@@ -904,6 +910,7 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
     x.s = xml;
     x.n = n;
     x.i = 0;
+    for (int i = 0; i < 1024; i++) g_cmtPar[i] = -1;
 
     Ctx c;
     memset(&c, 0, sizeof(c));
@@ -1051,10 +1058,23 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
                 int bl = TagBody(&x, start + 1, body, sizeof(body));
                 if (XmAttr(body, bl, "r:embed", v, sizeof(v))) AppendImageRel(&c, v);
             }
-            else if (!strcmp(name, "w:t"))
+            else if (!strcmp(name, "w:ins")) c.rev = 1;              /* 3.2：修订 */
+            else if (!strcmp(name, "w:del")) c.rev = 2;
+            else if (!strcmp(name, "w:commentRangeStart"))
+            {
+                char body[128], v[32];
+                int bl = TagBody(&x, start + 1, body, sizeof(body));
+                if (XmAttr(body, bl, "w:id", v, sizeof(v)))
+                {
+                    int id = atoi(v);
+                    if (id >= 0 && id < 1024 && d->npar > 0) g_cmtPar[id] = d->npar - 1;
+                }
+            }
+            else if (!strcmp(name, "w:t") || !strcmp(name, "w:delText"))
             {
                 int ts = x.i, te = ts;
-                while (te + 4 < x.n && memcmp(x.s + te, "</w:t", 4) != 0) te++;
+                while (te + 4 < x.n && memcmp(x.s + te, "</w:t", 4) != 0 &&
+                       memcmp(x.s + te, "</w:delText", 11) != 0) te++;
                 int len = te - ts;
                 char *tmp = (char *)malloc((size_t)len + 1);
                 if (tmp)
@@ -1089,6 +1109,7 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
                 c.tbl = -1;          /* 表格结束：后面的图片、正文不再是表格内容 */
             }
             else if (!strcmp(name, "w:tr") && c.tbl >= 0) FlushRow(&c);
+            else if (!strcmp(name, "w:ins") || !strcmp(name, "w:del")) c.rev = 0;
             else if (!strcmp(name, "w:r")) { c.bold = 0; c.under = 0; c.italic = 0; c.vert = 0; c.face = 0; c.color = 0; }
         }
     }
@@ -1098,6 +1119,88 @@ static void ParseDocXml(QDoc *d, const char *xml, int n)
     d->curSize = 12;
     d->curBold = 0;
     d->curUnder = 0;
+}
+
+/* 3.2：读 word/comments.xml，把批注挂到对应段落 */
+static void ReadComments(QDoc *d, unsigned char *zip, int sz)
+{
+    int cn = 0;
+    unsigned char *cx = ZipGet(zip, sz, "word/comments.xml", &cn);
+    if (!cx || cn <= 0) { free(cx); return; }
+    const char *s = (const char *)cx;
+    int n = cn, pos = 0;
+
+    while (pos + 11 < n)
+    {
+        const char *p = NULL;
+        for (int k = pos; k + 11 < n; k++)
+            if (!memcmp(s + k, "<w:comment ", 11)) { p = s + k; break; }
+        if (!p) break;
+        const char *e = (const char *)memchr(p, '>', (size_t)(n - (int)(p - s)));
+        if (!e) break;
+        int bl = (int)(e - p) + 1;
+        char body[512], v[96];
+        if (bl > (int)sizeof(body) - 1) bl = (int)sizeof(body) - 1;
+        memcpy(body, p, (size_t)bl);
+        body[bl] = 0;
+
+        int id = -1;
+        if (XmAttr(body, bl, "w:id", v, sizeof(v))) id = atoi(v);
+        char author[128] = "";
+        if (XmAttr(body, bl, "w:author", v, sizeof(v)))
+        {
+            int o = 0;
+            for (int i = 0; v[i] && o < 120; i++) author[o++] = v[i];
+            author[o] = 0;
+        }
+
+        wchar_t wtxt[512];
+        int tn = 0;
+        const char *cq = e;
+        for (int guard = 0; guard < 64 && cq && cq < s + n; guard++)
+        {
+            const char *ts = strstr(cq, "<w:t");
+            if (!ts) break;
+            const char *tagEnd = strchr(ts, '>');
+            if (!tagEnd) break;
+            const char *te = strstr(tagEnd, "</w:t");
+            if (!te) break;
+            int len = (int)(te - tagEnd - 1);
+            char tmp[600];
+            int o = 0;
+            for (int i = 0; i < len && o < 590; i++)
+            {
+                if (tagEnd[1 + i] == '&')
+                {
+                    if (!strncmp(tagEnd + 1 + i, "&amp;", 5)) { tmp[o++] = '&'; i += 4; continue; }
+                    if (!strncmp(tagEnd + 1 + i, "&lt;", 4)) { tmp[o++] = '<'; i += 3; continue; }
+                    if (!strncmp(tagEnd + 1 + i, "&gt;", 4)) { tmp[o++] = '>'; i += 3; continue; }
+                    if (!strncmp(tagEnd + 1 + i, "&quot;", 6)) { tmp[o++] = '"'; i += 5; continue; }
+                }
+                tmp[o++] = tagEnd[1 + i];
+            }
+            int wn = 0;
+            wchar_t *w = Utf8ToW(tmp, o, &wn);
+            if (w)
+            {
+                for (int i = 0; i < wn && tn < 511; i++) wtxt[tn++] = w[i];
+                free(w);
+            }
+            cq = te + 6;
+        }
+        wtxt[tn] = 0;
+
+        int par = (id >= 0 && id < 1024) ? g_cmtPar[id] : -1;
+        if (par >= 0 && par < d->npar)
+        {
+            int aw = 0;
+            wchar_t *wa = Utf8ToW(author, (int)strlen(author), &aw);
+            QDocCmtAdd(d, par, 0, d->paras[par].len, wa, wtxt);
+            free(wa);
+        }
+        pos = (int)(e - s) + 1;
+    }
+    free(cx);
 }
 
 int QDocxLoad(QDoc *d, const wchar_t *path)
@@ -1134,6 +1237,7 @@ int QDocxLoad(QDoc *d, const wchar_t *path)
 
     d->header[0] = 0;
     d->footer[0] = 0;
+    ReadComments(d, zip, (int)sz);      /* 3.2：批注 */
     ReadHeaderFooter(d, zip, (int)sz, "word/header1.xml", d->header, 256);
     ReadHeaderFooter(d, zip, (int)sz, "word/footer1.xml", d->footer, 256);
 

@@ -166,7 +166,7 @@ static void RunMerge(QPara *p)
         if (a->kind == 0 && b->kind == 0 &&
             a->size == b->size && a->bold == b->bold && a->under == b->under &&
             a->italic == b->italic && a->vert == b->vert &&
-            a->face == b->face && a->color == b->color)
+            a->face == b->face && a->color == b->color && a->rev == b->rev)
         {
             int nl = a->len + b->len;
             a->text = (wchar_t *)realloc(a->text, (size_t)(nl + 1) * sizeof(wchar_t));
@@ -271,6 +271,9 @@ static void ParaDeleteRange(QPara *p, int from, int to)
     RunMerge(p);
 }
 
+/* 新建 run 时打什么修订标记（0 原文 1 插入） */
+static int g_insRev = 0;
+
 static void ParaInsertRun(QPara *p, int idx, const wchar_t *s, int n, int size, int bold, int under)
 {
     RunEnsure(p, p->nrun + 1);
@@ -283,6 +286,7 @@ static void ParaInsertRun(QPara *p, int idx, const wchar_t *s, int n, int size, 
     r->size = size;
     r->bold = bold;
     r->under = under;
+    r->rev = g_insRev;
     r->italic = g_ext.italic;
     r->vert = g_ext.vert;
     r->face = g_ext.face;
@@ -335,6 +339,7 @@ void QDocFree(QDoc *d)
     for (int i = 0; i < d->npar; i++) ParaFree(&d->paras[i]);
     free(d->paras);
     free(d->tbls);
+    free(d->cmts);
     memset(d, 0, sizeof(*d));
 }
 
@@ -388,6 +393,14 @@ QDoc *QDocClone(const QDoc *d)
     memcpy(c->footer, d->footer, sizeof(c->footer));
     memcpy(c->stys, d->stys, sizeof(c->stys));
     c->tocPar = d->tocPar; c->tocN = d->tocN; c->tocLv = d->tocLv;
+    c->track = d->track;
+    if (d->ncmt > 0)
+    {
+        c->cacmt = d->ncmt + 4;
+        c->cmts = (QCmt *)malloc(sizeof(QCmt) * (size_t)c->cacmt);
+        memcpy(c->cmts, d->cmts, sizeof(QCmt) * (size_t)d->ncmt);
+        c->ncmt = d->ncmt;
+    }
     if (d->ntbl > 0)
     {
         c->tbls = (QTable *)malloc((size_t)d->ntbl * sizeof(QTable));
@@ -531,6 +544,39 @@ void QDocDeleteRange(QDoc *d, int from, int to)
     if (to > total) to = total;
     if (from >= to) return;
 
+    /* 3.2：修订模式 —— 删除只打删除线，不真删；但删自己刚插入的字要真删 */
+    if (d->track)
+    {
+        int p1, o1, p2, o2;
+        QDocLocate(d, from, &p1, &o1);
+        QDocLocate(d, to, &p2, &o2);
+        int hasTable = 0, allIns = 1, anyCh = 0;
+        for (int i = p1; i <= p2 && !hasTable; i++)
+        {
+            QPara *pa = &d->paras[i];
+            if (pa->inTable) { hasTable = 1; break; }
+            int a = (i == p1) ? o1 : 0, b = (i == p2) ? o2 : pa->len;
+            if (a >= b) continue;
+            int acc = 0;
+            for (int r = 0; r < pa->nrun; r++)
+            {
+                int s = acc, e = acc + pa->runs[r].len;
+                if (e > a && s < b && pa->runs[r].len > 0)
+                {
+                    anyCh = 1;
+                    if (pa->runs[r].rev != 1) allIns = 0;
+                }
+                acc = e;
+            }
+        }
+        if (!hasTable && anyCh && !allIns)
+        {
+            QDocSetRevRange(d, from, to, 2);
+            d->pos = d->anchor = from;
+            return;
+        }
+    }
+
     int p1, o1, p2, o2;
     QDocLocate(d, from, &p1, &o1);
     QDocLocate(d, to, &p2, &o2);
@@ -592,7 +638,9 @@ void QDocInsert(QDoc *d, const wchar_t *s, int n, int size, int bold, int under)
     QPara *pa = &d->paras[p];
     RunSplit(pa, o);
     int idx = RunIndexAt(pa, o);
+    g_insRev = d->track ? 1 : 0;      /* 3.2：修订模式下新输入的文字标为插入 */
     ParaInsertRun(pa, idx, s, n, size, bold, under);
+    g_insRev = 0;
     RunMerge(pa);
 
     d->pos = d->anchor = QDocOffset(d, p, o + n);
@@ -1369,7 +1417,7 @@ int QrofSave(const QDoc *d, const wchar_t *path)
     int len = 0, cap = 0;
     char line[512];
 
-    const char *head = "QROF 6\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
+    const char *head = "QROF 7\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
     BufPut(&buf, &len, &cap, head, (int)strlen(head));
     sprintf(line, "page w=%d h=%d ml=%d mt=%d mr=%d mb=%d\r\n\r\n",
             d->pw, d->ph, d->ml, d->mt, d->mr, d->mb);
@@ -1389,6 +1437,34 @@ int QrofSave(const QDoc *d, const wchar_t *path)
     {
         sprintf(line, "TOC par=%d n=%d lv=%d\r\n", d->tocPar, d->tocN, d->tocLv);
         BufPut(&buf, &len, &cap, line, (int)strlen(line));
+    }
+
+    /* 3.2：修订开关与批注 */
+    if (d->track)
+    {
+        const char *mk = "MARK track=1\r\n";
+        BufPut(&buf, &len, &cap, mk, (int)strlen(mk));
+    }
+    for (int i = 0; i < d->ncmt; i++)
+    {
+        const QCmt *c = &d->cmts[i];
+        sprintf(line, "CMT par=%d off=%d len=%d solved=%d author=", c->par, c->off, c->len, c->solved);
+        BufPut(&buf, &len, &cap, line, (int)strlen(line));
+        PutUtf8(&buf, &len, &cap, c->author, (int)wcslen(c->author));
+        BufPut(&buf, &len, &cap, " text=", 6);
+        {
+            int tn = (int)wcslen(c->text);
+            wchar_t *esc = (wchar_t *)malloc((size_t)(tn * 2 + 2) * sizeof(wchar_t));
+            int k = 0;
+            for (int j = 0; j < tn; j++)
+            {
+                if (c->text[j] == L'\r' || c->text[j] == L'\n') { esc[k++] = L' '; continue; }
+                esc[k++] = c->text[j];
+            }
+            PutUtf8(&buf, &len, &cap, esc, k);
+            free(esc);
+        }
+        BufPut(&buf, &len, &cap, "\r\n", 2);
     }
 
     if (d->header[0]) { BufPut(&buf, &len, &cap, "HDR ", 4); PutEscaped(&buf, &len, &cap, d->header); }
@@ -1460,6 +1536,7 @@ int QrofSave(const QDoc *d, const wchar_t *path)
                 if (r->vert)   k += sprintf(line + k, " v=%d", r->vert);
                 if (r->face)   k += sprintf(line + k, " f=%d", r->face);
                 if (r->color)  k += sprintf(line + k, " c=%06x", r->color);
+                if (r->rev)    k += sprintf(line + k, " rev=%d", r->rev);
                 strcat(line, "\r\n");
             }
             BufPut(&buf, &len, &cap, line, (int)strlen(line));
@@ -1580,6 +1657,7 @@ int QrofLoad(QDoc *d, const wchar_t *path)
     int curSize = 12, curBold = 0, curUnder = 0;
     int curItalic = 0, curVert = 0, curFace = 0;
     unsigned int curColor = 0;
+    int curRev = 0;              /* 3.2：修订标记 */
     int newPara = 0;
     int curImg = 0, imgW = 0, imgH = 0;
 
@@ -1694,6 +1772,8 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                     curItalic = LineHas(p, n, L" i=") ? ParseInt(p, L" i=", 0) : 0;
                     curVert = LineHas(p, n, L" v=") ? ParseInt(p, L" v=", 0) : 0;
                     curFace = LineHas(p, n, L" f=") ? ParseInt(p, L" f=", 0) : 0;
+                    curRev = LineHas(p, n, L" rev=") ? ParseInt(p, L" rev=", 0) : 0;
+                    if (curRev < 0 || curRev > 2) curRev = 0;
                     curColor = 0;
                     if (LineHas(p, n, L" c="))
                     {
@@ -1773,6 +1853,54 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                     d->tocLv = (lv < 1) ? 1 : (lv > 3 ? 3 : lv);
                 }
             }
+            else if (p[0] == L'M' && p[1] == L'A' && p[2] == L'R' && p[3] == L'K' && p[4] == L' ')
+            {
+                d->track = KeyInt(p, n, L" track=", 0) ? 1 : 0;
+            }
+            else if (p[0] == L'C' && p[1] == L'M' && p[2] == L'T' && p[3] == L' ')
+            {
+                int par = KeyInt(p, n, L" par=", -1);
+                int off = KeyInt(p, n, L" off=", 0);
+                int clen = KeyInt(p, n, L" len=", 0);
+                int solved = KeyInt(p, n, L" solved=", 0);
+                if (par >= 0 && par < 200000)
+                {
+                    if (d->ncmt + 1 > d->cacmt)
+                    {
+                        d->cacmt = d->cacmt * 2 + 4;
+                        d->cmts = (QCmt *)realloc(d->cmts, (size_t)d->cacmt * sizeof(QCmt));
+                    }
+                    QCmt *c = &d->cmts[d->ncmt];
+                    memset(c, 0, sizeof(*c));
+                    c->par = par;
+                    c->off = (off < 0) ? 0 : off;
+                    c->len = (clen < 0) ? 0 : clen;
+                    c->solved = solved ? 1 : 0;
+                    int k = 0;
+                    for (int ci = 0; ci + 7 <= n && k < 23; ci++)
+                    {
+                        if (wcsncmp(p + ci, L"author=", 7) == 0)
+                        {
+                            int a2 = ci + 7;
+                            while (a2 < n && p[a2] != L' ' && k < 23) c->author[k++] = p[a2++];
+                            break;
+                        }
+                    }
+                    c->author[k] = 0;
+                    k = 0;
+                    for (int ci = 0; ci + 6 <= n; ci++)
+                    {
+                        if (wcsncmp(p + ci, L" text=", 6) == 0)
+                        {
+                            int a2 = ci + 6;
+                            for (; a2 < n && k < 511; a2++) c->text[k++] = p[a2];
+                            break;
+                        }
+                    }
+                    c->text[k] = 0;
+                    d->ncmt++;
+                }
+            }
             else if (p[0] == L'T' && p[1] == L'B' && p[2] == L' ')
             {
                 int cols = ParseInt(p, L"cols=", 1);
@@ -1838,7 +1966,9 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 if (pa->nrun == 1 && pa->runs[0].len == 0) { free(pa->runs[0].text); pa->nrun = 0; }
                 g_ext.italic = curItalic; g_ext.vert = curVert;
                 g_ext.face = curFace; g_ext.color = curColor;
+                g_insRev = curRev;
                 ParaInsertRun(pa, pa->nrun, txt, k, curSize, curBold, curUnder);
+                g_insRev = 0;
                 RunMerge(pa);
                 free(txt);
             }
@@ -1919,4 +2049,171 @@ int QDocRowSetText(QDoc *d, int par, const wchar_t *s, int n)
     }
     ParaRecalcLen(p);
     return 1;
+}
+
+/* ---------------- 3.2 修订与批注 ---------------- */
+
+int QDocSetRevRange(QDoc *d, int from, int to, int rev)
+{
+    int total = QDocTotal(d);
+    if (from < 0) from = 0;
+    if (to > total) to = total;
+    if (from >= to) return 0;
+
+    int p1, o1, p2, o2;
+    QDocLocate(d, from, &p1, &o1);
+    QDocLocate(d, to, &p2, &o2);
+
+    int touched = 0;
+    for (int i = p1; i <= p2; i++)
+    {
+        QPara *pa = &d->paras[i];
+        if (pa->inTable) continue;          /* 表格里不做修订标记 */
+        int a = (i == p1) ? o1 : 0;
+        int b = (i == p2) ? o2 : pa->len;
+        if (a >= b) continue;
+
+        RunSplit(pa, a);
+        RunSplit(pa, b);
+        int acc = 0;
+        for (int r = 0; r < pa->nrun; r++)
+        {
+            QRun *run = &pa->runs[r];
+            int s = acc, e = acc + run->len;
+            if (s >= a && e <= b && run->len > 0) run->rev = rev;
+            acc = e;
+        }
+        RunMerge(pa);
+        touched++;
+    }
+    return touched;
+}
+
+static int ParaApplyRev(QPara *p, int accept)
+{
+    int n = 0;
+    for (int i = 0; i < p->nrun; i++)
+    {
+        QRun *r = &p->runs[i];
+        int drop = accept ? (r->rev == 2) : (r->rev == 1);
+        if (drop)
+        {
+            free(r->text);
+            free(r->img);
+            continue;
+        }
+        r->rev = 0;
+        if (n != i) p->runs[n] = *r;
+        n++;
+    }
+    p->nrun = n;
+    if (p->nrun == 0)
+    {
+        RunEnsure(p, 1);
+        RunInitEmpty(&p->runs[0], 12, 0, 0);
+        p->nrun = 1;
+    }
+    ParaRecalcLen(p);
+    RunMerge(p);
+    return 1;
+}
+
+int QDocRevCount(const QDoc *d)
+{
+    int n = 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        const QPara *p = &d->paras[i];
+        for (int r = 0; r < p->nrun; r++)
+            if (p->runs[r].rev && p->runs[r].kind == 0) n += p->runs[r].len;
+    }
+    return n;
+}
+
+int QDocAcceptAll(QDoc *d)
+{
+    int n = 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        QPara *p = &d->paras[i];
+        if (p->inTable) continue;
+        ParaApplyRev(p, 1);
+        n++;
+    }
+    d->track = 0;
+    return n;
+}
+
+int QDocRejectAll(QDoc *d)
+{
+    int n = 0;
+    for (int i = 0; i < d->npar; i++)
+    {
+        QPara *p = &d->paras[i];
+        if (p->inTable) continue;
+        ParaApplyRev(p, 0);
+        n++;
+    }
+    d->track = 0;
+    return n;
+}
+
+int QDocCmtAdd(QDoc *d, int par, int off, int len, const wchar_t *author, const wchar_t *text)
+{
+    if (par < 0 || par >= d->npar) return -1;
+    if (off < 0) off = 0;
+    if (off > d->paras[par].len) off = d->paras[par].len;
+    if (len < 0) len = 0;
+    if (off + len > d->paras[par].len) len = d->paras[par].len - off;
+    if (len < 0) len = 0;
+
+    if (d->ncmt + 1 > d->cacmt)
+    {
+        d->cacmt = d->cacmt * 2 + 4;
+        d->cmts = (QCmt *)realloc(d->cmts, (size_t)d->cacmt * sizeof(QCmt));
+    }
+    QCmt *c = &d->cmts[d->ncmt];
+    memset(c, 0, sizeof(*c));
+    c->par = par;
+    c->off = off;
+    c->len = len;
+    if (author && author[0])
+    {
+        int k = 0;
+        for (; author[k] && k < 23; k++) c->author[k] = author[k];
+        c->author[k] = 0;
+    }
+    else wcscpy(c->author, L"作者");
+    if (text)
+    {
+        int k = 0;
+        for (; text[k] && k < 511; k++) c->text[k] = text[k];
+        c->text[k] = 0;
+    }
+    return d->ncmt++;
+}
+
+int QDocCmtDel(QDoc *d, int idx)
+{
+    if (idx < 0 || idx >= d->ncmt) return 0;
+    memmove(&d->cmts[idx], &d->cmts[idx + 1], (size_t)(d->ncmt - idx - 1) * sizeof(QCmt));
+    d->ncmt--;
+    return 1;
+}
+
+int QDocCmtAt(const QDoc *d, int par, int off)
+{
+    for (int i = 0; i < d->ncmt; i++)
+    {
+        const QCmt *c = &d->cmts[i];
+        if (c->par != par) continue;
+        if (c->len <= 0) { if (off == c->off) return i; }
+        else if (off >= c->off && off < c->off + c->len) return i;
+    }
+    return -1;
+}
+
+void QDocCmtClear(QDoc *d)
+{
+    d->ncmt = 0;
 }

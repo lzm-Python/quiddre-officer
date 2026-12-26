@@ -41,6 +41,14 @@ typedef struct {
     int r1, c1, r2, c2;   /* 合并区左上 / 右下（含端点，0 基） */
 } QRefMerge;
 
+/* 3.2：单元格批注（一个格子一条） */
+typedef struct {
+    int r, c;             /* 所在格子（0 基） */
+    int solved;           /* 1 = 已处理 */
+    wchar_t author[24];
+    wchar_t text[256];
+} QRefCmt;
+
 #define QREF_MAXMERGE 64
 #define QREF_MAXSHEET 16
 
@@ -55,6 +63,8 @@ typedef struct {
     int nmg;
     int frzR, frzC;              /* 2.4：冻结行数 / 冻结列数 */
     unsigned char *hid;          /* 2.4：被筛选隐藏的行（rows 长，1 = 隐藏） */
+    QRefCmt *cmts;               /* 3.2：这张表的批注 */
+    int ncmt, cacmt;
 } QRefSheet;
 
 typedef struct {
@@ -71,6 +81,8 @@ typedef struct {
     QRefSheet *slots;            /* 1.2：各表元信息；cur 位置为空壳（内容在本体） */
     int nslots;
     int cur;
+    QRefCmt *cmts;               /* 3.2：当前表的批注 */
+    int ncmt, cacmt;
 } QRef;
 
 /* ---- 生命周期 ---- */
@@ -90,6 +102,15 @@ int  QRefSetCellImage(QRef *s, int r, int c, const unsigned char *bytes, int len
 int  QRefCellImage(const QRef *s, int r, int c, int *len);   /* 无图返回 NULL */
 const unsigned char *QRefCellImagePtr(const QRef *s, int r, int c, int *len);
 void QRefClearCellImage(QRef *s, int r, int c);
+
+/* ---- 3.2 批注 ---- */
+int  QRefCmtAdd(QRef *s, int r, int c, const wchar_t *author, const wchar_t *text);
+int  QRefCmtCount(const QRef *s);
+const QRefCmt *QRefCmtRef(const QRef *s, int i);
+int  QRefCmtAt(const QRef *s, int r, int c);
+int  QRefCmtDel(QRef *s, int i);
+int  QRefCmtSolve(QRef *s, int i);
+void QRefCmtClear(QRef *s);
 
 /* ---- 行高（格里放图片时行会长高） ---- */
 int  QRefRowH(const QRef *s, int r);

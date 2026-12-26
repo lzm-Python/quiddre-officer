@@ -22,6 +22,7 @@ typedef struct {
     int italic, vert, face;       /* 1.2 */
     unsigned int color;
     int img;      /* 图片在 para->runs 里的下标；-1 = 普通字符 */
+    int rev;      /* 3.2：0 原文 1 插入 2 删除 */
 } DCh;
 
 typedef struct {
@@ -57,6 +58,7 @@ static void Flatten(const QPara *p, DChBuf *out)
             c.bold = r->bold;
             c.under = r->under;
             c.italic = r->italic; c.vert = r->vert; c.face = r->face; c.color = r->color;
+            c.rev = 0;
             c.img = i;
             DChPut(out, c);
             continue;
@@ -69,6 +71,7 @@ static void Flatten(const QPara *p, DChBuf *out)
             c.bold = r->bold;
             c.under = r->under;
             c.italic = r->italic; c.vert = r->vert; c.face = r->face; c.color = r->color;
+            c.rev = r->rev;
             c.img = -1;
             DChPut(out, c);
         }
@@ -174,12 +177,23 @@ static void PutRuns(SX *x, const QPara *p, const DCh *c, int from, int to,
         while (j < to && c[j].ch != QIMG_CH && c[j].size == c[i].size &&
                c[j].bold == c[i].bold && c[j].under == c[i].under &&
                c[j].italic == c[i].italic && c[j].vert == c[i].vert &&
-               c[j].face == c[i].face && c[j].color == c[i].color)
+               c[j].face == c[i].face && c[j].color == c[i].color &&
+               c[j].rev == c[i].rev)
             j++;
+
+        int rev = c[i].rev;
+        if (rev)
+        {
+            static int rid = 100;
+            rid++;
+            SXf(x, rev == 1
+                 ? "<w:ins w:id=\"%d\" w:author=\"Quiddre\" w:date=\"2026-12-26T00:00:00Z\">"
+                 : "<w:del w:id=\"%d\" w:author=\"Quiddre\" w:date=\"2026-12-26T00:00:00Z\">", rid);
+        }
 
         SXs(x, "<w:r>");
         PutRPr(x, &c[i]);
-        SXs(x, "<w:t xml:space=\"preserve\">");
+        SXs(x, rev == 2 ? "<w:delText xml:space=\"preserve\">" : "<w:t xml:space=\"preserve\">");
         /* 逐字符转义 */
         for (int k = i; k < j; k++)
         {
@@ -188,7 +202,8 @@ static void PutRuns(SX *x, const QPara *p, const DCh *c, int from, int to,
             one[1] = 0;
             SXwEsc(x, one, 1);
         }
-        SXs(x, "</w:t></w:r>");
+        SXs(x, rev == 2 ? "</w:delText></w:r>" : "</w:t></w:r>");
+        if (rev) SXs(x, rev == 1 ? "</w:ins>" : "</w:del>");
         i = j;
     }
 }
@@ -225,13 +240,53 @@ static void PutPPr(SX *x, const QPara *p)
     SXs(x, "</w:pPr>");
 }
 
+/* 3.2：word/comments.xml */
+static void BuildComments(const QDoc *d, SX *x)
+{
+    SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
+    SXs(x, "<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
+    for (int i = 0; i < d->ncmt; i++)
+    {
+        const QCmt *c = &d->cmts[i];
+        SXf(x, "<w:comment w:id=\"%d\" w:author=\"", i);
+        SXwEsc(x, c->author, (int)wcslen(c->author));
+        SXs(x, "\" w:initials=\"Q\" w:date=\"2026-12-26T00:00:00Z\">");
+        if (c->solved) SXs(x, "<w:p><w:r><w:t xml:space=\"preserve\">[已处理] </w:t></w:r>");
+        else SXs(x, "<w:p>");
+        SXs(x, "<w:r><w:t xml:space=\"preserve\">");
+        SXwEsc(x, c->text, (int)wcslen(c->text));
+        SXs(x, "</w:t></w:r></w:p></w:comment>");
+    }
+    SXs(x, "</w:comments>");
+}
+
+/* 3.2：批注锚点（commentRangeStart / End + 引用 run） */
+static void PutCmtStarts(SX *x, const QDoc *d, int par)
+{
+    for (int i = 0; i < d->ncmt; i++)
+        if (d->cmts[i].par == par)
+            SXf(x, "<w:commentRangeStart w:id=\"%d\"/>", i);
+}
+
+static void PutCmtEnds(SX *x, const QDoc *d, int par)
+{
+    for (int i = 0; i < d->ncmt; i++)
+        if (d->cmts[i].par == par)
+        {
+            SXf(x, "<w:commentRangeEnd w:id=\"%d\"/>", i);
+            SXf(x, "<w:r><w:commentReference w:id=\"%d\"/></w:r>", i);
+        }
+}
+
 static void PutPara(SX *x, const QDoc *d, int idx, int *imgSeq, DChBuf *fb)
 {
     const QPara *p = &d->paras[idx];
     Flatten(p, fb);
     SXs(x, "<w:p>");
     PutPPr(x, p);
+    PutCmtStarts(x, d, idx);
     PutRuns(x, p, fb->c, 0, fb->n, imgSeq, idx);
+    PutCmtEnds(x, d, idx);
     SXs(x, "</w:p>");
 }
 
@@ -412,6 +467,7 @@ static const char *NUMBERING =
     "</w:numbering>";
 
 #define RID_NUMBERING 800
+#define RID_COMMENTS  801
 /* 3.1：标题 1–3 样式（带 outlineLvl，Word 的 TOC 域才认得到） */
 static const char *STY_HEAD_BLOCK =
     "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/>"
@@ -597,6 +653,17 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
     if (needNum)
         CTAddOverride(&z, "/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
 
+    /* 3.2：批注 */
+    if (d->ncmt > 0)
+    {
+        SX cm;
+        SXInit(&cm);
+        BuildComments(d, &cm);
+        OOZipSet(&z, "word/comments.xml", cm.p, cm.n);
+        SXFree(&cm);
+        CTAddOverride(&z, "/word/comments.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml");
+    }
+
     /* document.xml.rels：
        原包的其余关系（页眉脚、超链接、批注、旧图……）一律原样抄过来，
        只替换 styles / header / footer 三条，再追加我们新写的图片。
@@ -632,6 +699,7 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
                 int v = atoi(id[3] ? id + 3 : "0");
                 if (!strncmp(id, "rId", 3) && v >= IMG_RID_BASE) drop = 1;
             }
+            if (!drop && strstr(body, "comments.xml")) drop = 1;
             if (!drop) { SXs(&rels, body); }
             i = (int)(e - ors) + 1;
         }
@@ -644,6 +712,8 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
         SXs(&rels, "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>");
     if (d->footer[0] || g_keepFtr)
         SXs(&rels, "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>");
+    if (d->ncmt > 0)
+        SXf(&rels, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>", RID_COMMENTS);
 
     /* 图片：字节跟原包某张 media 完全一样的，直接复用那张（不另存 qimgN，体积不翻倍） */
     for (int mi = 0; mi < g_nmed; mi++)

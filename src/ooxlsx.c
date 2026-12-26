@@ -355,7 +355,83 @@ static void XlsxReadImages(QRef *s, const OOZip *z, const char *sheetName)
     }
 }
 
+
+/* 3.2：批注 —— 读 xl/comments*.xml */
+static void XlsxReadComments(QRef *s, const OOZip *z)
+{
+    const char *part = NULL;
+    for (int i = 0; i < z->n; i++)
+    {
+        const char *nm = z->e[i].name;
+        if (nm && strncmp(nm, "xl/comments", 11) == 0 && strstr(nm, ".xml"))
+        { part = nm; break; }
+    }
+    if (!part) return;
+    int n = 0;
+    const char *raw = OOZipText(z, part, &n);
+    if (!raw || n <= 0) return;
+    char *x = (char *)malloc((size_t)n + 1);
+    if (!x) return;
+    memcpy(x, raw, (size_t)n);
+    x[n] = 0;
+
+    char authors[16][64];
+    int nauth = 0;
+    for (const char *p = x; (p = strstr(p, "<author>")) != NULL && nauth < 16; p += 8)
+    {
+        const char *e = strstr(p + 8, "</author>");
+        if (!e) break;
+        TextBetween(p + 8, e, authors[nauth], sizeof(authors[nauth]));
+        nauth++;
+    }
+
+    wchar_t wt[1024];
+    for (const char *p = x; (p = strstr(p, "<comment ")) != NULL; p += 9)
+    {
+        const char *end = strstr(p, "</comment>");
+        if (!end) break;
+        char ref[40];
+        int aid = 0;
+        AttrS(p, "ref=", ref, sizeof(ref));
+        AttrI(p, "authorId=", &aid);
+        int r = 0;
+        const char *d = ref;
+        while (*d && (*d < '0' || *d > '9')) d++;
+        r = atoi(d);
+        int c = ColOfRef(ref);
+        if (r < 1 || c < 0 || r > s->rows || c >= s->cols) continue;
+
+        char txt[1024];
+        txt[0] = 0;
+        int tn = 0;
+        for (const char *q = p; (q = strstr(q, "<t")) != NULL && q < end; q += 2)
+        {
+            const char *gt = strchr(q, '>');
+            if (!gt || gt > end) break;
+            const char *te = strstr(gt + 1, "</t>");
+            if (!te || te > end) break;
+            char one[512];
+            TextBetween(gt + 1, te, one, sizeof(one));
+            int l = (int)strlen(one);
+            if (tn + l < (int)sizeof(txt) - 1)
+            {
+                memcpy(txt + tn, one, (size_t)l);
+                tn += l;
+                txt[tn] = 0;
+            }
+            q = te;
+        }
+        if (!txt[0]) continue;
+        U8ToW(txt, wt, 1024);
+        wchar_t wa[64];
+        U8ToW(aid >= 0 && aid < nauth ? authors[aid] : "Quiddre", wa, 64);
+        QRefCmtAdd(s, r - 1, c, wa, wt);
+    }
+    free(x);
+}
+
 int OOXlsxImport(QRef *s, const char *path){
+
     OOZip z;
     if (!OOZipRead(&z, path)) return 0;
 
@@ -521,6 +597,7 @@ int OOXlsxImport(QRef *s, const char *path){
     }
 
             XlsxReadImages(s, &z, sheetName);
+    XlsxReadComments(s, &z);
 
     OOZipFree(&z);
     return 1;
@@ -696,7 +773,7 @@ static void ColName(int c, char *out)
     out[n] = 0;
 }
 
-static void BuildSheet(const QRef *s, SX *x, int hasDrawing)
+static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt)
 {
     SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
     SXs(x, "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
@@ -792,6 +869,7 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing)
         SXs(x, "</mergeCells>");
     }
     if (hasDrawing) SXs(x, "<drawing r:id=\"rId100\"/>");
+    if (hasCmt) SXs(x, "<legacyDrawing r:id=\"rId102\"/>");
     SXs(x, "</worksheet>");
 }
 
@@ -933,7 +1011,81 @@ static int BuildDrawing(OOZip *z, const QRef *s)
     return nimg;
 }
 
+
+/* 3.2：批注 —— 写 xl/comments1.xml + vmlDrawing1.vml */
+static int CmtAuthorId(const QRef *s, int i, wchar_t list[][24], int *n)
+{
+    const wchar_t *a = s->cmts[i].author;
+    for (int k = 0; k < *n; k++)
+        if (wcscmp(list[k], a) == 0) return k;
+    if (*n >= 16) return 0;
+    wcsncpy(list[*n], a, 23);
+    list[*n][23] = 0;
+    return (*n)++;
+}
+
+static void BuildComments(const QRef *s, SX *x)
+{
+    wchar_t authors[16][24];
+    int na = 0;
+    int ids[512];
+    int ncm = s->ncmt > 512 ? 512 : s->ncmt;
+
+    SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
+    SXs(x, "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
+    SXs(x, "<authors>");
+    for (int i = 0; i < ncm; i++) ids[i] = CmtAuthorId(s, i, authors, &na);
+    for (int k = 0; k < na; k++)
+    {
+        SXs(x, "<author>");
+        SXwEscX(x, authors[k], -1);
+        SXs(x, "</author>");
+    }
+    SXs(x, "</authors><commentList>");
+    for (int i = 0; i < ncm; i++)
+    {
+        char cn[8], pref[200];
+        ColName(s->cmts[i].c, cn);
+        snprintf(pref, sizeof(pref), "<comment ref=\"%s%d\" authorId=\"%d\" shapeId=\"0\"><text>"
+                 "<r><rPr><sz val=\"9\"/><rFont val=\"Tahoma\"/></rPr><t>", cn, s->cmts[i].r + 1, ids[i]);
+        SXs(x, pref);
+        if (s->cmts[i].solved) SXs(x, "[已处理] ");
+        SXwEscX(x, s->cmts[i].text, -1);
+        SXs(x, "</t></r></text></comment>");
+    }
+    SXs(x, "</commentList></comments>");
+}
+
+static void BuildVml(const QRef *s, SX *x)
+{
+    SXs(x, "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\""
+            " xmlns:o=\"urn:schemas-microsoft-com:office:office\""
+            " xmlns:x=\"urn:schemas-microsoft-com:office:excel\">");
+    SXs(x, "<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>");
+    SXs(x, "<v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\""
+            " path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/>"
+            "<v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>");
+    for (int i = 0; i < s->ncmt && i < 512; i++)
+    {
+        int r = s->cmts[i].r, c = s->cmts[i].c;
+        SXf(x, "<v:shape id=\"_x0000_s%d\" type=\"#_x0000_t202\""
+               " style=\"position:absolute;margin-left:60pt;margin-top:2pt;width:108pt;"
+               "height:59.25pt;z-index:%d;visibility:hidden\" fillcolor=\"#ffffe1\""
+               " o:insetmode=\"auto\"><v:fill color2=\"#ffffe1\"/>"
+               "<v:shadow on=\"t\" color=\"black\" obscured=\"t\"/>"
+               "<v:path o:connecttype=\"none\"/><v:textbox style=\"mso-direction-alt:auto\">"
+               "<div style=\"text-align:left\"></div></v:textbox>"
+               "<x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/>"
+               "<x:Anchor>%d, 15, %d, 2, %d, 47, %d, 14</x:Anchor>"
+               "<x:AutoFill>False</x:AutoFill><x:Row>%d</x:Row><x:Column>%d</x:Column>"
+               "</x:ClientData></v:shape>", 1025 + i, i + 1,
+               c + 1, r, c + 3, r + 3, r, c);
+    }
+    SXs(x, "</xml>");
+}
+
 int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
+
 {
     OOZip z;
     int baseN = 0;
@@ -959,11 +1111,34 @@ int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
             const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
             if (x->img && x->imgLen > 0) nimg++;
         }
-    BuildSheet(s, &sheet, nimg > 0);
+    int ncmt = s->ncmt > 512 ? 512 : s->ncmt;
+    BuildSheet(s, &sheet, nimg > 0, ncmt > 0);
     OOZipSet(&z, "xl/worksheets/sheet1.xml", sheet.p, sheet.n);
     SXFree(&sheet);
 
     if (nimg > 0) BuildDrawing(&z, s);
+
+    if (ncmt > 0)
+    {
+        SX cm, vm;
+        SXInit(&cm);
+        SXInit(&vm);
+        BuildComments(s, &cm);
+        BuildVml(s, &vm);
+        OOZipSet(&z, "xl/comments1.xml", cm.p, cm.n);
+        OOZipSet(&z, "xl/drawings/vmlDrawing1.vml", vm.p, vm.n);
+        SXFree(&cm);
+        SXFree(&vm);
+        CTXAddOverride(&z, "/xl/comments1.xml",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml");
+        CTXAddDefault(&z, "vml", "application/vnd.openxmlformats-officedocument.vmlDrawing");
+        RelsUpsert(&z, "xl/worksheets/_rels/sheet1.xml.rels", "rId101",
+                   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+                   "../comments1.xml");
+        RelsUpsert(&z, "xl/worksheets/_rels/sheet1.xml.rels", "rId102",
+                   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing",
+                   "../drawings/vmlDrawing1.vml");
+    }
 
     if (OOZipFind(&z, "xl/workbook.xml") < 0)
         OOZipSet(&z, "xl/workbook.xml", WB_XML, (int)strlen(WB_XML));

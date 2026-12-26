@@ -6,7 +6,46 @@
 
 ## 当前状态
 
-**3.1 — 文档样式与目录（Windows / Linux 同一版号）**
+**3.2 — 批注与修订（Windows / Linux 同一版号）**
+
+3.2 做一条完整的审阅线：文字上能挂批注，改动能留修订痕迹，格子也能批注，双端都能进出 Office 文件。
+
+### 一、文档批注
+
+- 模型在 `src/qdoc.h`：`QCmt{par,off,len,author[24],text[512],solved}`，`QDoc` 加了 `cmts/ncmt/cacmt/track`。
+- `QDocCmtAdd/QDocCmtDel/QDocCmtAt/QDocCmtClear`：批注挂在某一段的字符区间上，不带选区就挂整段；同一段多处批注互不干扰。
+- 界面上批注段铺浅黄底衬（`RGB 255,244,189`），光标落在区间内「删除批注」才删得掉，删不到会给提示。
+- DOCX 导出写 `word/comments.xml`（`w:comment w:id/w:author/w:date`，solved 前缀 `[已处理] `）+ 正文里的 `commentRangeStart/commentRangeEnd` 与 `w:commentReference`，`[Content_Types].xml` 与 `word/_rels/document.xml.rels` 同步登记 `comments` 关系；原包已有 comments 关系时先摘掉旧关系避免重复。
+- DOCX 导入读 `word/comments.xml`：作者、正文（含实体反转义）按 `commentRangeStart` 的行标记挂回对应段落。
+
+### 二、修订（插入 / 删除）
+
+- `QRun` 加 `rev`（0 原文 / 1 插入 / 2 删除），`QDoc.track` 是修订开关。`QDocInsert` 在开关打开时把新字标成插入；`QDocDeleteRange` 遇到删除先走修订分支，把被删区间标成删除并保留文字（删自己刚插入的字才真删，表格里不记修订）。
+- `QDocSetRevRange` 用 `RunSplit` 切边界后逐 run 置标记；`QDocAcceptAll` 丢掉删除标记的字、`QDocRejectAll` 丢掉插入的字，处理完 `track` 归零；`QDocRevCount` 数待处理字数。
+- 界面：删除字变灰并加红色删除线，插入字加绿色下划线；「修订：开/关」按钮翻转开关，「接受全部 / 拒绝全部」一次处理完。
+- DOCX：插入文字包 `<w:ins w:id w:author w:date>`，删除包 `<w:del>` 且文字写成 `<w:delText>`；导入端认 `w:ins` / `w:del` / `w:delText`。
+
+### 三、表格批注
+
+- `QRefCmt{r,c,solved,author[24],text[256]}`，每格最多一条，随工作表走（切换工作表时一起打包/还原）。
+- `.qref` 升到 `QREF 6`：每个 SHEET 块里多若干行 `CMT r,c,solved<TAB>作者<TAB>正文`（UTF-8，制表/换行按转义写），老文件照旧能读。
+- XLSX 写 `xl/comments1.xml`（authors + commentList，`ref` 指向格子）+ `xl/drawings/vmlDrawing1.vml`（每个批注一个 `ObjectType="Note"` 的 VML 形状）+ 工作表里的 `<legacyDrawing r:id="rId102"/>`，rels 挂 `comments` / `vmlDrawing` 两条关系，Content Types 登记 comments 与 vml。
+- XLSX 读回 `xl/comments*.xml`：按 `ref="B2"` 还原行列、`authorId` 查作者表，一条条挂回格子。
+- 界面：有批注的格子右上角画红三角；「插入批注 / 批注列表 / 删除批注」在表格视图下自动作用于当前格。
+
+### 四、自有格式与入口
+
+- `.qrof` 升到 `QROF 7`：文件头 `QROF 7`，加 `MARK track=` 与每批注一行 `CMT par= off= len= solved= author= text=`，run 行在有修订时追加 ` rev=`。
+- 两端都多一个「审阅」页签（第七个），六个命令：插入批注、批注列表、删除批注、修订开关、接受全部、拒绝全部；图标用现成的线条/矩形宏画，不引外部资源。
+- `APP_VER` 双端都升 `3.2`。
+
+### 五、自检
+
+- `tests/test33.c`：58 项。文档侧覆盖批注挂区间、段内命中/段外不命中、删除、修订计数、`QROF 7` 往返、DOCX 包内 `comments.xml`/`commentRangeStart`/`commentReference`/`w:ins`/`w:del`/`delText`/rels/Content Types、DOCX 读回批注与修订、接受与拒绝语义；表格侧覆盖 `QRefCmtAdd/At/Del`、`QREF 6` 往返、XLSX 包内 `comments1.xml`/`vmlDrawing1.vml`/`legacyDrawing`/`ref="B2"` 与读回作者、已处理标记、删除。Windows 与 Linux 两端都 `ALL OK`。
+- 无头通道 `--review-demo --printpdf <出.pdf>`（两端都有）：造 4 段带 1 条批注、1 处删除标记、1 处插入，打 `cmt=1 rev=8 npar=4`，出 PDF 并写 `review-demo.docx`。Linux（Xvfb）PDF 126,196 B、docx 6,663 B；Windows PDF 51,231 B、docx 6,663 B，`document.xml` 里批注/修订标记 7 处，`[xml]` 校验 `document.xml`/`comments.xml`/`styles.xml`/`rels` 全通过。
+- 截图：`ui32.png`（1360×940，审阅页签 + 黄底批注 + 灰字删除线 + 绿下划线插入）、`ui32s.png`（表格视图 D2 格右上角红三角）。
+
+## 3.1 — 文档样式与目录（Windows / Linux 同一版号）
 
 3.1 只做两件事：一套能套用的段落样式，一份 Word 认得的目录。
 
