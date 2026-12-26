@@ -196,9 +196,15 @@ static void PutRuns(SX *x, const QPara *p, const DCh *c, int from, int to,
 /* 段落属性 */
 static void PutPPr(SX *x, const QPara *p)
 {
-    int any = (p->align || p->line || p->indent || p->sb || p->sa || p->list);
+    int hst = (p->sty >= QSTY_H1 && p->sty <= QSTY_H3) ? p->sty : 0;
+    int any = (p->align || p->line || p->indent || p->sb || p->sa || p->list || hst);
     if (!any) return;
     SXs(x, "<w:pPr>");
+    if (hst)
+    {
+        SXf(x, "<w:pStyle w:val=\"Heading%d\"/>", hst);
+        SXs(x, "<w:keepNext/>");
+    }
     if (p->list)
     {
         SXf(x, "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"%d\"/></w:numPr>", p->list == 1 ? 1001 : 1002);
@@ -311,9 +317,19 @@ static void BuildDocument(const QDoc *d, SX *x, int *mediaCount)
     memset(&fb, 0, sizeof(fb));
 
     int i = 0;
+    int tocEnded = 0;
     while (i < d->npar)
     {
         const QPara *p = &d->paras[i];
+
+        /* 3.1：目录块开头插 TOC 域（Word 打开后按 F9 就能重排页码） */
+        if (d->tocPar >= 0 && i == d->tocPar)
+        {
+            SXs(x, "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+                   "<w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText></w:r>"
+                   "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r></w:p>");
+        }
+
         if (p->inTable)
         {
             int tbl = p->tbl;
@@ -322,11 +338,22 @@ static void BuildDocument(const QDoc *d, SX *x, int *mediaCount)
                 last++;
             PutTable(x, d, i, last, tbl, &imgSeq, &fb);
             i = last + 1;
-            continue;
         }
-        PutPara(x, d, i, &imgSeq, &fb);
-        i++;
+        else
+        {
+            PutPara(x, d, i, &imgSeq, &fb);
+            i++;
+        }
+
+        /* 目录块结束（占位段 + N 条目之后）收域 */
+        if (!tocEnded && d->tocPar >= 0 && i > d->tocPar + d->tocN)
+        {
+            SXs(x, "<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
+            tocEnded = 1;
+        }
     }
+    if (!tocEnded && d->tocPar >= 0)
+        SXs(x, "<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
 
     /* 图片实际用到的最大 rId 由 imgRelBase + run 下标算出，写 rels 时用同样规则 */
 
@@ -385,6 +412,21 @@ static const char *NUMBERING =
     "</w:numbering>";
 
 #define RID_NUMBERING 800
+/* 3.1：标题 1–3 样式（带 outlineLvl，Word 的 TOC 域才认得到） */
+static const char *STY_HEAD_BLOCK =
+    "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/>"
+    "<w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/>"
+    "<w:pPr><w:keepNext/><w:spacing w:before=\"360\" w:after=\"240\"/><w:outlineLvl w:val=\"0\"/></w:pPr>"
+    "<w:rPr><w:rFonts w:eastAsia=\"黑体\"/><w:b/><w:sz w:val=\"36\"/><w:szCs w:val=\"36\"/></w:rPr></w:style>"
+    "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/>"
+    "<w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/>"
+    "<w:pPr><w:keepNext/><w:spacing w:before=\"280\" w:after=\"160\"/><w:outlineLvl w:val=\"1\"/></w:pPr>"
+    "<w:rPr><w:rFonts w:eastAsia=\"黑体\"/><w:b/><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
+    "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/>"
+    "<w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/>"
+    "<w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/><w:outlineLvl w:val=\"2\"/></w:pPr>"
+    "<w:rPr><w:rFonts w:eastAsia=\"黑体\"/><w:b/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr></w:style>";
+
 static const char *STYLES_MIN =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
     "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
@@ -402,8 +444,43 @@ static const char *STYLES_MIN =
     "<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>"
     "<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>"
     "<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>"
-    "</w:tblBorders></w:tblPr></w:style>"
-    "</w:styles>";
+    "</w:tblBorders></w:tblPr></w:style>";
+
+/* 3.1：styles.xml 里必须有 Heading1–3，Word 的 TOC 才收得到标题。
+   原包自带 styles.xml 时只往 </w:styles> 前插我们的块，别覆盖人家整套样式。 */
+static void EnsureStyles(OOZip *z)
+{
+    int n0 = 0;
+    const char *old = OOZipText(z, "word/styles.xml", &n0);
+    const char *tailTag = "</w:styles>";
+    if (!old || n0 <= 0)
+    {
+        int hl = (int)strlen(STY_HEAD_BLOCK);
+        int tl = (int)strlen(tailTag);
+        int ml = (int)strlen(STYLES_MIN);
+        char *buf = (char *)malloc((size_t)(ml + hl + tl + 1));
+        memcpy(buf, STYLES_MIN, (size_t)ml);
+        memcpy(buf + ml, STY_HEAD_BLOCK, (size_t)hl);
+        memcpy(buf + ml + hl, tailTag, (size_t)tl);
+        buf[ml + hl + tl] = 0;
+        OOZipSet(z, "word/styles.xml", buf, ml + hl + tl);
+        free(buf);
+        return;
+    }
+    if (strstr(old, "w:styleId=\"Heading1\"")) return;   /* 已经有了，别插重复 */
+
+    const char *tail = strstr(old, tailTag);
+    int cut = tail ? (int)(tail - old) : n0;
+    int hl = (int)strlen(STY_HEAD_BLOCK);
+    int tl = (int)strlen(tailTag);
+    char *buf = (char *)malloc((size_t)(cut + hl + tl + 1));
+    memcpy(buf, old, (size_t)cut);
+    memcpy(buf + cut, STY_HEAD_BLOCK, (size_t)hl);
+    memcpy(buf + cut + hl, tailTag, (size_t)tl);
+    buf[cut + hl + tl] = 0;
+    OOZipSet(z, "word/styles.xml", buf, cut + hl + tl);
+    free(buf);
+}
 
 static void BuildHeaderFooter(const wchar_t *text, int isHeader, SX *x)
 {
@@ -502,9 +579,8 @@ int OODocxExport(const QDoc *d, const char *path, const OOZip *base)
     }
     SXFree(&hf);
 
-    /* styles：原包有就留着，没有就补一份最小的 */
-    if (OOZipFind(&z, "word/styles.xml") < 0)
-        OOZipSet(&z, "word/styles.xml", STYLES_MIN, (int)strlen(STYLES_MIN));
+    /* styles：原包有就在 </w:styles> 前补我们的标题样式，没有就补一份最小的 */
+    EnsureStyles(&z);
 
     /* 列表：文档里有项目符号/编号段落才补 numbering.xml */
     int needNum = 0;

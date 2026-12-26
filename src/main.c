@@ -21,6 +21,7 @@
 #include <wchar.h>
 
 #include "qdoc.h"
+#include "qstyle.h"
 #include "layout.h"
 #include "qref.h"
 #include "qsl.h"
@@ -54,7 +55,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.0"
+#define APP_VER L"3.1"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -88,7 +89,8 @@ enum {
     IC_HDR, IC_PAGE, IC_ZIN, IC_ZOUT, IC_HELP, IC_PAPER, IC_MARGIN, IC_DOC, IC_QREF,
     IC_SIZE_UP, IC_SIZE_DN, IC_PARA, IC_CHAR, IC_ITAL, IC_SUP, IC_SUB, IC_COLOR,
     IC_FACE, IC_SHEETADD, IC_SHEETNEXT, IC_NUMFMT,
-    IC_SORTA, IC_SORTD, IC_FILTER, IC_FREEZE, IC_CHART
+    IC_SORTA, IC_SORTD, IC_FILTER, IC_FREEZE, IC_CHART,
+    IC_STY_B, IC_STY_H1, IC_STY_H2, IC_STY_H3, IC_TOC
 };
 
 #define ID_NEW      1013
@@ -206,6 +208,12 @@ enum {
 #define ID_NUMFMT    1104
 #define ID_DIA_NEW   1110
 #define ID_DIA_OPEN  1111
+#define ID_STY_B     1105
+#define ID_STY_H1    1106
+#define ID_STY_H2    1107
+#define ID_STY_H3    1108
+#define ID_TOC_INS   1109
+#define ID_TOC_UPD   1112
 
 #define COPYRIGHT_LINE1 L"© 2026 Quiddre (LZM). All Rights Reserved."
 #define COPYRIGHT_LINE2 L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。"
@@ -1163,6 +1171,27 @@ static void DrawIco(HDC dc, int id, int x, int y, int s, COLORREF c)
         Rectangle(dc, SX(10), SY(8), SX(14), SY(20));
         Rectangle(dc, SX(16), SY(11), SX(20), SY(20));
         break;
+    case IC_STY_B:
+        LINE(4,7,20,7); LINE(4,11,20,11); LINE(4,15,16,15);
+        break;
+    case IC_STY_H1:
+        LINE(4,4,20,4); LINE(4,6,20,6);
+        LINE(4,10,20,10); LINE(4,14,14,14); LINE(4,18,14,18);
+        break;
+    case IC_STY_H2:
+        LINE(6,4,18,4); LINE(6,6,18,6);
+        LINE(6,10,18,10); LINE(6,14,13,14); LINE(6,18,13,18);
+        break;
+    case IC_STY_H3:
+        LINE(8,4,16,4); LINE(8,6,16,6);
+        LINE(8,10,16,10); LINE(8,14,12,14); LINE(8,18,12,18);
+        break;
+    case IC_TOC:
+        LINE(4,6,12,6); LINE(15,6,16,6); LINE(18,6,19,6);
+        LINE(4,10,13,10); LINE(15,10,16,10); LINE(18,10,19,10);
+        LINE(4,14,11,14); LINE(15,14,16,14); LINE(18,14,19,14);
+        LINE(4,18,13,18); LINE(15,18,16,18); LINE(18,18,19,18);
+        break;
     case IC_HDR:        Rectangle(dc, SX(3), SY(5), SX(21), SY(19));
         {
         int i; HPEN bp = CreatePen(PS_SOLID, (SY(9) - SY(5)) > 0 ? (SY(9) - SY(5)) : 1, RGB(232,237,246));
@@ -1389,6 +1418,15 @@ static void LayoutRibbon(void)
         RibGroup(TAB_HOME, s, x - 6, L"段落对齐");
 
         x += 8; s = x;
+        RibStack(TAB_HOME, x, yb, 96, 4, (const MDef[]){
+            { IC_STY_B,  L"正文",      ID_STY_B },
+            { IC_STY_H1, L"标题 1",    ID_STY_H1 },
+            { IC_STY_H2, L"标题 2",    ID_STY_H2 },
+            { IC_STY_H3, L"标题 3",    ID_STY_H3 } });
+        x += 102;
+        RibGroup(TAB_HOME, s, x - 6, L"样式");
+
+        x += 8; s = x;
         RibStack(TAB_HOME, x, yb, 90, 2, (const MDef[]){
             { IC_LIST, L"项目符号", ID_LIST },
             { IC_NUM,  L"编号",     ID_NUM } });
@@ -1424,6 +1462,13 @@ static void LayoutRibbon(void)
         RibBig(TAB_INS, &x, yb, IC_HEADER, L"页眉", ID_HDR);
         RibBig(TAB_INS, &x, yb, IC_FOOTER, L"页脚", ID_FTR);
         RibGroup(TAB_INS, s, x - 6, L"页眉与页脚");
+
+        x += 8; s = x;
+        RibStack(TAB_INS, x, yb, 100, 2, (const MDef[]){
+            { IC_TOC, L"插入目录", ID_TOC_INS },
+            { IC_TOC, L"更新目录", ID_TOC_UPD } });
+        x += 106;
+        RibGroup(TAB_INS, s, x - 6, L"目录");
     }
 
     /* ---------------- 表格 ---------------- */
@@ -4623,10 +4668,65 @@ static void ApplyList(int kind)
     AfterEdit();
 }
 
+/* ---------- 3.1：段落样式与目录 ---------- */
+static void DoSty(int sty)
+{
+    int par = 0, off = 0;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return;
+    if (g_doc.paras[par].inTable)
+    {
+        MessageBoxW(g_main, L"表格里的行不能套标题样式，先把光标点到正文段落。",
+                    APP_NAME, MB_ICONWARNING);
+        return;
+    }
+    UndoPush();
+    QDocApplyStyOne(&g_doc, par, sty);
+    AfterEdit();
+}
+
+static void DoTocInsert(void)
+{
+    Relayout();
+    UndoPush();
+    int n = QDocInsertToc(&g_doc, 3, &g_lay);
+    if (n < 0)
+    {
+        UndoPop();
+        MessageBoxW(g_main, L"插入目录失败：请先给几段正文套上“标题 1/2/3”，"
+                            L"链接式目录才有条目可抓。", APP_NAME, MB_ICONWARNING);
+        return;
+    }
+    AfterEdit();
+    if (n == 0)
+        MessageBoxW(g_main, L"目录已插入，但当前没有标题段落，条目是空的。"
+                            L"给章节标题套上“标题 1/2/3”后点“更新目录”。",
+                    APP_NAME, MB_ICONINFORMATION);
+}
+
+static void DoTocUpdate(void)
+{
+    if (!QDocHasToc(&g_doc))
+    {
+        MessageBoxW(g_main, L"这篇还没有目录。先到“插入”选项卡点“插入目录”。",
+                    APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
+    Relayout();
+    UndoPush();
+    int n = QDocTocUpdate(&g_doc, &g_lay);
+    if (n < 0)
+    {
+        UndoPop();
+        MessageBoxW(g_main, L"更新目录失败。", APP_NAME, MB_ICONWARNING);
+        return;
+    }
+    AfterEdit();
+}
+
 static void DoSpacing(void)
 {
     int par, off;
-    QDocLocate(&g_doc, g_doc.pos, &par, &off);
     if (par < 0 || par >= g_doc.npar) return;
 
     wchar_t buf[64];
@@ -5321,6 +5421,12 @@ static void DoItem(int id)
         case ID_LIST:     ApplyList(1); break;
         case ID_NUM:      ApplyList(2); break;
         case ID_SPACE:    DoSpacing(); break;
+        case ID_STY_B:    DoSty(QSTY_BODY); break;
+        case ID_STY_H1:   DoSty(QSTY_H1); break;
+        case ID_STY_H2:   DoSty(QSTY_H2); break;
+        case ID_STY_H3:   DoSty(QSTY_H3); break;
+        case ID_TOC_INS:  DoTocInsert(); break;
+        case ID_TOC_UPD:  DoTocUpdate(); break;
         case ID_FIND:     DoFind(); break;
         case ID_REPL:     DoReplace(); break;
         case ID_COPY:     CopySel(FALSE); break;
@@ -6321,6 +6427,44 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             g_deck.dirty = 0;
             SlideMode(1);
         }
+        /* 3.1 自检：造带标题 1/2/3 的文档并插目录，配合 --printpdf 出 PDF */
+        wchar_t *ptoc = wcsstr(cmdline, L"--toc-demo");
+        if (ptoc)
+        {
+            QDocClear(&g_doc);
+            g_doc.pos = g_doc.anchor = 0;
+            struct { const wchar_t *t; int sty; } tseq[8] = {
+                { L"Quiddre Officer 3.1", QSTY_H1 },
+                { L"一、段落样式表", QSTY_H2 },
+                { L"1.1 三种标题与正文", QSTY_H3 },
+                { L"套用样式会把字号、加粗、字体、段距直接写进段落与文字，"
+                  L"所以排版层、PDF、打印、DOCX 导出都不用再认样式。", QSTY_BODY },
+                { L"1.2 目录条目", QSTY_H3 },
+                { L"目录条目用点线连到右侧页码，页码取自排版结果的每页首行。", QSTY_BODY },
+                { L"二、目录", QSTY_H2 },
+                { L"插入目录后可以随时更新，改完标题再点一次就行。", QSTY_BODY } };
+            for (int k = 0; k < 8; k++)
+            {
+                int par0 = 0, off0 = 0;
+                QDocLocate(&g_doc, g_doc.pos, &par0, &off0);
+                QDocInsert(&g_doc, tseq[k].t, (int)wcslen(tseq[k].t),
+                           g_doc.curSize, g_doc.curBold, g_doc.curUnder);
+                QDocSplitPara(&g_doc);
+                QDocApplyStyOne(&g_doc, par0, tseq[k].sty);
+            }
+            for (int k = 0; k < 60; k++)
+            {
+                QDocInsert(&g_doc, L"填充段落，让内容跨页，目录页码才有值。", 22,
+                           g_doc.curSize, g_doc.curBold, g_doc.curUnder);
+                QDocSplitPara(&g_doc);
+            }
+            g_doc.pos = g_doc.anchor = 0;
+            Relayout();
+            int ntoc = QDocInsertToc(&g_doc, 3, &g_lay);
+            Relayout();
+            { wchar_t mb[128]; wsprintfW(mb, L"[toc-demo] entries=%d npar=%d", ntoc, g_doc.npar); OutputDebugStringW(mb); }
+        }
+
         wchar_t *pd2 = wcsstr(cmdline, L"--demo");
         if (pd2 && wcsncmp(pd2, L"--demo-sl", 9) == 0) pd2 = NULL;   /* 别和幻灯片样例抢 */
         if (pd2)

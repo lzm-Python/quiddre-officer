@@ -14,6 +14,29 @@
 #define CONTENT_W (PAGE_W - 2 * MARGIN)
 #define CONTENT_H (PAGE_H - 2 * MARGIN)
 
+/* 3.1 内置段落样式号 */
+#define QSTY_BODY  0
+#define QSTY_H1    1
+#define QSTY_H2    2
+#define QSTY_H3    3
+#define QSTY_TOCH  4     /* 目录标题 */
+#define QSTY_TOC   5     /* 目录条目 */
+#define QSTY_COUNT 6
+
+/* 样式：套用时把下面的具体值写进段落与 run */
+typedef struct {
+    wchar_t      name[16];
+    int          size;      /* 字号（磅） */
+    int          bold;
+    int          italic;
+    int          face;      /* 与 QRun.face 同义 */
+    int          align;     /* 0 左 1 中 2 右 */
+    int          line;      /* 0/1/2 */
+    int          indent;    /* 1 = 首行缩进两字 */
+    int          sb, sa;    /* 段前/段后（磅） */
+    unsigned int color;
+} QStyle;
+
 #define QIMG_CH   ((wchar_t)0xFFFC)   /* 内联图在正文里占一个字符位 */
 #define QCELL_CH  ((wchar_t)0x0007)   /* 表格单元格分隔符：零宽、不可删 */
 #define QTBL_MAXCOL 16
@@ -58,6 +81,8 @@ typedef struct {
     int   sb;           /* 段前距（磅） */
     int   sa;           /* 段后距（磅） */
     int   list;         /* 0 无 1 项目符号 2 编号 */
+    int   sty;          /* 3.1：QSTY_* 段落样式号 */
+    int   tocSrc;       /* 3.1：目录条目对应的标题段号，-1 = 无 */
     unsigned char cspan[QTBL_MAXCOL];    /* 该格跨几列 */
     unsigned char crspan[QTBL_MAXCOL];   /* 该格跨几行 */
     unsigned char cborder[QTBL_MAXCOL];  /* 该格四边：bit0 上 bit1 右 bit2 下 bit3 左 */
@@ -83,6 +108,11 @@ typedef struct {
     int     captbl;
     int     pw, ph;                 /* 纸张尺寸 px@96dpi */
     int     ml, mt, mr, mb;         /* 四边距 */
+    /* 3.1：样式表与目录状态 */
+    QStyle  stys[QSTY_COUNT];
+    int     tocPar;                 /* 目录标题段号，-1 = 没有目录 */
+    int     tocN;                   /* 目录条目段数 */
+    int     tocLv;                  /* 收集到几级标题 1..3 */
 } QDoc;
 
 /* 版心 */
@@ -146,6 +176,10 @@ int  QDocTableHeader(QDoc *d, int par, int rows);    /* 设表头行数 */
 void QDocPageSetup(QDoc *d, int paper, int ml, int mt, int mr, int mb);  /* paper 0=A4 1=Letter */
 int  QDocSetList(QDoc *d, int from, int to, int kind);   /* 0 无 1 点 2 编号 */
 int  QDocSetSpacing(QDoc *d, int from, int to, int before, int after); /* 磅 */
+
+/* ---- 结构：插/删整段（3.1，给目录重排用；pos/anchor 自动跟着走 ---- */
+int  QDocInsPara(QDoc *d, int at, int size);
+int  QDocDelPara(QDoc *d, int at, int npar);
 
 /* ---- 存储 ---- */
 int  QrofSave(const QDoc *d, const wchar_t *path);

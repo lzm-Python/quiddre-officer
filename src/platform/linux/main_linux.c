@@ -23,6 +23,7 @@
 #include <pango/pangocairo.h>
 
 #include "qdoc.h"
+#include "qstyle.h"
 #include "layout.h"
 #include "render.h"
 #include "qref.h"
@@ -53,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.0"
+#define APP_VER  "3.1"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -1080,7 +1081,8 @@ enum {
     X_SL_RECT, X_SL_ARROW, X_SL_ELLIPSE, X_SL_COLOR,
     X_SH_IMG, X_SH_DELIMG,
     X_SH_SORTA, X_SH_SORTD, X_SH_FILTER, X_SH_FREEZE, X_SH_CHART,  /* 2.4 */
-    X_SH_MERGER, X_SH_MERGED, X_SH_UNMERGE
+    X_SH_MERGER, X_SH_MERGED, X_SH_UNMERGE,
+    X_STY_B, X_STY_H1, X_STY_H2, X_STY_H3, X_TOC_INS, X_TOC_UPD   /* 3.1 样式与目录 */
 };
 
 struct Rib { int id, tab, x, y, w, h, kind, icon; const char *label; };
@@ -1118,7 +1120,8 @@ enum {
     I_TABLE, I_IMAGE, I_HEADER, I_FOOTER, I_MERGE_R, I_MERGE_D, I_BORDER, I_THEAD,
     I_PAPER, I_MARGIN, I_ZIN, I_ZOUT, I_HELP,
     I_ITAL, I_SUP, I_SUB, I_COLOR, I_FACE, I_SHEETADD, I_SHEETNEXT, I_NUMFMT,
-    I_SORT, I_FILTER, I_FREEZE, I_CHART
+    I_SORT, I_FILTER, I_FREEZE, I_CHART,
+    I_STY_B, I_STY_H1, I_STY_H2, I_STY_H3, I_TOC
 };
 
 /* 配色 */
@@ -1500,6 +1503,42 @@ static void DrawIco(cairo_t *cr, int ico, double x, double y, double s,
         cairo_rectangle(cr, x + 10.4 * u, y + 2.8 * u, 2.6 * u, 9.6 * u);
         cairo_stroke(cr);
         break;
+    case I_STY_B:
+        cairo_move_to(cr, x + 2.6 * u, y + 4.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 4.0 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 8.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 8.0 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 12.0 * u); cairo_line_to(cr, x + 10.0 * u, y + 12.0 * u);
+        cairo_stroke(cr);
+        break;
+    case I_STY_H1:
+        cairo_move_to(cr, x + 2.6 * u, y + 3.2 * u); cairo_line_to(cr, x + 13.4 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 5.6 * u); cairo_line_to(cr, x + 13.4 * u, y + 5.6 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 9.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 9.0 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 12.6 * u); cairo_line_to(cr, x + 9.0 * u, y + 12.6 * u);
+        cairo_stroke(cr);
+        break;
+    case I_STY_H2:
+        cairo_move_to(cr, x + 4.0 * u, y + 3.2 * u); cairo_line_to(cr, x + 12.0 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 4.0 * u, y + 5.6 * u); cairo_line_to(cr, x + 12.0 * u, y + 5.6 * u);
+        cairo_move_to(cr, x + 4.0 * u, y + 9.0 * u); cairo_line_to(cr, x + 12.0 * u, y + 9.0 * u);
+        cairo_move_to(cr, x + 4.0 * u, y + 12.6 * u); cairo_line_to(cr, x + 8.6 * u, y + 12.6 * u);
+        cairo_stroke(cr);
+        break;
+    case I_STY_H3:
+        cairo_move_to(cr, x + 5.2 * u, y + 3.2 * u); cairo_line_to(cr, x + 10.8 * u, y + 3.2 * u);
+        cairo_move_to(cr, x + 5.2 * u, y + 5.6 * u); cairo_line_to(cr, x + 10.8 * u, y + 5.6 * u);
+        cairo_move_to(cr, x + 5.2 * u, y + 9.0 * u); cairo_line_to(cr, x + 10.8 * u, y + 9.0 * u);
+        cairo_move_to(cr, x + 5.2 * u, y + 12.6 * u); cairo_line_to(cr, x + 8.2 * u, y + 12.6 * u);
+        cairo_stroke(cr);
+        break;
+    case I_TOC:
+        cairo_move_to(cr, x + 2.6 * u, y + 4.0 * u); cairo_line_to(cr, x + 8.0 * u, y + 4.0 * u);
+        cairo_move_to(cr, x + 10.4 * u, y + 4.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 4.0 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 8.0 * u); cairo_line_to(cr, x + 8.6 * u, y + 8.0 * u);
+        cairo_move_to(cr, x + 10.4 * u, y + 8.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 8.0 * u);
+        cairo_move_to(cr, x + 2.6 * u, y + 12.0 * u); cairo_line_to(cr, x + 7.6 * u, y + 12.0 * u);
+        cairo_move_to(cr, x + 10.4 * u, y + 12.0 * u); cairo_line_to(cr, x + 13.4 * u, y + 12.0 * u);
+        cairo_stroke(cr);
+        break;
     case I_PAPER:
         cairo_rectangle(cr, x + 3.4 * u, y + 1.8 * u, 8.2 * u, 11.4 * u);
         cairo_stroke(cr);
@@ -1657,6 +1696,12 @@ static void LayoutRibbon(void)
         RibStack2(TAB_HOME, x, yb, 84, B_SUB, I_SUB, "下标", B_COLOR, I_COLOR, "字色");
         x += 90;
         RibBig(TAB_HOME, &x, yb, B_FACE, I_FACE, "字体");
+        x += 6;
+        RibStack2(TAB_HOME, x, yb, 72, X_STY_B, I_STY_B, "正文",
+                  X_STY_H1, I_STY_H1, "标题 1");
+        x += 78;
+        RibStack2(TAB_HOME, x, yb, 72, X_STY_H2, I_STY_H2, "标题 2",
+                  X_STY_H3, I_STY_H3, "标题 3");
 
         /* 插入 */
         x = 14;
@@ -1665,6 +1710,9 @@ static void LayoutRibbon(void)
         x += 6;
         RibBig(TAB_INS, &x, yb, B_HDR, I_HEADER, "页眉");
         RibBig(TAB_INS, &x, yb, B_FTR, I_FOOTER, "页脚");
+        x += 6;
+        RibStack2(TAB_INS, x, yb, 80, X_TOC_INS, I_TOC, "插入目录",
+                  X_TOC_UPD, I_TOC, "更新目录");
 
         /* 表格（文档） */
         x = 14;
@@ -5412,10 +5460,49 @@ static void DoBorderMask(int mask)
     Say("边框已切换");
 }
 
+static void DoStyL(int sty)
+{
+    int par = 0, off = 0;
+    QDocLocate(&g_doc, g_doc.pos, &par, &off);
+    if (par < 0 || par >= g_doc.npar) return;
+    if (g_doc.paras[par].inTable) { Say("表格行不能套标题样式，光标点到正文段落"); return; }
+    UndoPush();
+    QDocApplyStyOne(&g_doc, par, sty);
+    Relayout();
+}
+
+static void DoTocInsL(void)
+{
+    Relayout();
+    UndoPush();
+    int n = QDocInsertToc(&g_doc, 3, &g_L);
+    if (n < 0) { UndoPop(); Relayout(); Say("插入目录失败：先给章节标题套“标题 1/2/3”"); return; }
+    Relayout();
+    if (n == 0) Say("目录已插入，但没有标题段落，条目是空的");
+    else Say("目录已插入，条目自带点线与页码");
+}
+
+static void DoTocUpdL(void)
+{
+    if (!QDocHasToc(&g_doc)) { Say("这篇还没有目录，先点“插入目录”"); return; }
+    Relayout();
+    UndoPush();
+    int n = QDocTocUpdate(&g_doc, &g_L);
+    if (n < 0) { UndoPop(); Relayout(); Say("更新目录失败"); return; }
+    Relayout();
+    Say("目录页码已更新");
+}
+
 static void RunButton(int id)
 {
     switch (id)
     {
+    case X_STY_B:   DoStyL(QSTY_BODY); break;
+    case X_STY_H1:  DoStyL(QSTY_H1); break;
+    case X_STY_H2:  DoStyL(QSTY_H2); break;
+    case X_STY_H3:  DoStyL(QSTY_H3); break;
+    case X_TOC_INS: DoTocInsL(); break;
+    case X_TOC_UPD: DoTocUpdL(); break;
     case X_DOCX:
         g_promptId = B_OPEN;
         g_promptTitle = "导入 DOCX（只读）";
@@ -6440,6 +6527,44 @@ int main(int argc, char **argv)
             g_deck.care = 0;
             g_deck.dirty = 1;
             SlideMode(1);
+        }
+        else if (!strcmp(argv[i], "--toc-demo"))
+        {
+/* 3.1 自检：造一份带标题 1/2/3 的长文档，插目录，再交给 --printpdf 出 PDF */
+            QDocClear(&g_doc);
+            g_doc.pos = g_doc.anchor = 0;
+            struct { const wchar_t *t; int sty; } seq[] = {
+                { L"Quiddre Officer 3.1", QSTY_H1 },
+                { L"一、段落样式表", QSTY_H2 },
+                { L"1.1 三种标题与正文", QSTY_H3 },
+                { L"套用样式会把字号、加粗、字体、段距直接写进段落与文字，"
+                  L"所以排版层、PDF、打印、DOCX 导出都不用再认样式。", QSTY_BODY },
+                { L"1.2 目录条目", QSTY_H3 },
+                { L"目录条目用点线连到右侧页码，页码取自排版结果的每页首行。", QSTY_BODY },
+                { L"二、目录", QSTY_H2 },
+                { L"插入目录后可以随时更新，改完标题再点一次就行。", QSTY_BODY }
+            };
+            int nseq = (int)(sizeof(seq) / sizeof(seq[0]));
+            for (int k = 0; k < nseq; k++)
+            {
+                int par0 = 0, off0 = 0;
+                QDocLocate(&g_doc, g_doc.pos, &par0, &off0);
+                QDocInsert(&g_doc, seq[k].t, (int)wcslen(seq[k].t),
+                           g_doc.curSize, g_doc.curBold, g_doc.curUnder);
+                QDocSplitPara(&g_doc);
+                QDocApplyStyOne(&g_doc, par0, seq[k].sty);
+            }
+            for (int k = 0; k < 60; k++)
+            {
+                QDocInsert(&g_doc, L"填充段落，让内容跨页，目录页码才有值。", 22,
+                           g_doc.curSize, g_doc.curBold, g_doc.curUnder);
+                QDocSplitPara(&g_doc);
+            }
+            g_doc.pos = g_doc.anchor = 0;   /* 目录插到文首 */
+            Relayout();
+            int ntoc = QDocInsertToc(&g_doc, 3, &g_L);
+            Relayout();
+            fprintf(stderr, "toc-demo entries=%d npar=%d\n", ntoc, g_doc.npar);
         }
         else if (!strcmp(argv[i], "--demo"))
         {

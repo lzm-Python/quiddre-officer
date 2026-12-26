@@ -2,6 +2,7 @@
  * qdoc.c - 文档模型与 QROF 读写
  */
 #include "qdoc.h"
+#include "qstyle.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -53,6 +54,7 @@ static void ParaInit(QPara *p, int size)
 {
     memset(p, 0, sizeof(*p));
     p->align = 0; p->line = 0; p->indent = 0;
+    p->sty = 0; p->tocSrc = -1;
     for (int i = 0; i < QTBL_MAXCOL; i++) { p->cspan[i] = 1; p->crspan[i] = 1; p->cborder[i] = 15; }
     RunEnsure(p, 1);
     p->nrun = 1;
@@ -324,6 +326,8 @@ void QDocInit(QDoc *d)
     d->curSize = 12; d->curBold = 0; d->curUnder = 0;
     d->pw = PAGE_W; d->ph = PAGE_H;
     d->ml = d->mt = d->mr = d->mb = MARGIN;
+    d->tocPar = -1; d->tocN = 0; d->tocLv = 3;
+    QDocStylesDefault(d);
 }
 
 void QDocFree(QDoc *d)
@@ -360,6 +364,8 @@ QDoc *QDocClone(const QDoc *d)
         dst->sb = d->paras[i].sb;
         dst->sa = d->paras[i].sa;
         dst->list = d->paras[i].list;
+        dst->sty = d->paras[i].sty;
+        dst->tocSrc = d->paras[i].tocSrc;
         memcpy(dst->cspan, d->paras[i].cspan, sizeof(dst->cspan));
         memcpy(dst->crspan, d->paras[i].crspan, sizeof(dst->crspan));
         memcpy(dst->cborder, d->paras[i].cborder, sizeof(dst->cborder));
@@ -380,6 +386,8 @@ QDoc *QDocClone(const QDoc *d)
     c->ml = d->ml; c->mt = d->mt; c->mr = d->mr; c->mb = d->mb;
     memcpy(c->header, d->header, sizeof(c->header));
     memcpy(c->footer, d->footer, sizeof(c->footer));
+    memcpy(c->stys, d->stys, sizeof(c->stys));
+    c->tocPar = d->tocPar; c->tocN = d->tocN; c->tocLv = d->tocLv;
     if (d->ntbl > 0)
     {
         c->tbls = (QTable *)malloc((size_t)d->ntbl * sizeof(QTable));
@@ -455,6 +463,63 @@ int QDocOffset(const QDoc *d, int par, int off)
     if (par > d->npar) par = d->npar;
     for (int i = 0; i < par; i++) acc += d->paras[i].len + 1;
     return acc + off;
+}
+
+/* ---------- 整段插入 / 删除（3.1，目录重排用） ---------- */
+
+int QDocInsPara(QDoc *d, int at, int size)
+{
+    if (at < 0) at = 0;
+    if (at > d->npar) at = d->npar;
+    if (size < 6 || size > 72) size = 12;
+
+    /* 插入点之后的光标偏移整体后移一个字（段落符） */
+    int shift = QDocOffset(d, at, 0);
+
+    if (d->npar + 1 > d->cappar)
+    {
+        d->cappar = d->cappar * 2 + 4;
+        d->paras = (QPara *)realloc(d->paras, (size_t)d->cappar * sizeof(QPara));
+    }
+    if (at < d->npar)
+        memmove(&d->paras[at + 1], &d->paras[at], (size_t)(d->npar - at) * sizeof(QPara));
+    d->npar++;
+    ParaInit(&d->paras[at], size);
+
+    if (d->pos >= shift) d->pos++;
+    if (d->anchor >= shift) d->anchor++;
+    if (d->tocPar >= at) d->tocPar++;
+    return at;
+}
+
+int QDocDelPara(QDoc *d, int at, int n)
+{
+    if (at < 0 || at >= d->npar || n <= 0) return 0;
+    if (at + n > d->npar) n = d->npar - at;
+
+    int from = QDocOffset(d, at, 0);
+    int to = QDocOffset(d, at + n, 0);
+    int span = to - from;
+
+    for (int i = 0; i < n; i++) ParaFree(&d->paras[at + i]);
+    if (at + n < d->npar)
+        memmove(&d->paras[at], &d->paras[at + n], (size_t)(d->npar - at - n) * sizeof(QPara));
+    d->npar -= n;
+
+    if (d->pos >= to) d->pos -= span;
+    else if (d->pos > from) d->pos = from;
+    if (d->anchor >= to) d->anchor -= span;
+    else if (d->anchor > from) d->anchor = from;
+
+    if (d->tocPar >= at + n) d->tocPar -= n;
+    else if (d->tocPar >= at) d->tocPar = -1;
+    if (d->npar < 1)   /* 至少留一段，否则光标无处可落 */
+    {
+        if (d->cappar < 1) { d->cappar = 8; d->paras = (QPara *)malloc(sizeof(QPara) * 8); }
+        d->npar = 1;
+        ParaInit(&d->paras[0], 12);
+    }
+    return n;
 }
 
 /* ---------- 编辑 ---------- */
@@ -1304,11 +1369,27 @@ int QrofSave(const QDoc *d, const wchar_t *path)
     int len = 0, cap = 0;
     char line[512];
 
-    const char *head = "QROF 5\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
+    const char *head = "QROF 6\r\nfont=\xE5\xAE\x8B\xE4\xBD\x93\r\n";
     BufPut(&buf, &len, &cap, head, (int)strlen(head));
     sprintf(line, "page w=%d h=%d ml=%d mt=%d mr=%d mb=%d\r\n\r\n",
             d->pw, d->ph, d->ml, d->mt, d->mr, d->mb);
     BufPut(&buf, &len, &cap, line, (int)strlen(line));
+
+    /* 3.1：样式表与目录状态 */
+    for (int i = 0; i < QSTY_COUNT; i++)
+    {
+        const QStyle *s = &d->stys[i];
+        sprintf(line, "STY %d size=%d b=%d i=%d f=%d al=%d ln=%d ind=%d sb=%d sa=%d c=%06x name=",
+                i, s->size, s->bold, s->italic, s->face, s->align, s->line, s->indent, s->sb, s->sa, s->color);
+        BufPut(&buf, &len, &cap, line, (int)strlen(line));
+        PutUtf8(&buf, &len, &cap, s->name, (int)wcslen(s->name));
+        BufPut(&buf, &len, &cap, "\r\n", 2);
+    }
+    if (d->tocPar >= 0)
+    {
+        sprintf(line, "TOC par=%d n=%d lv=%d\r\n", d->tocPar, d->tocN, d->tocLv);
+        BufPut(&buf, &len, &cap, line, (int)strlen(line));
+    }
 
     if (d->header[0]) { BufPut(&buf, &len, &cap, "HDR ", 4); PutEscaped(&buf, &len, &cap, d->header); }
     if (d->footer[0]) { BufPut(&buf, &len, &cap, "FTR ", 4); PutEscaped(&buf, &len, &cap, d->footer); }
@@ -1329,6 +1410,7 @@ int QrofSave(const QDoc *d, const wchar_t *path)
             BufPut(&buf, &len, &cap, line, (int)strlen(line));
         }
 
+        int styTail = 0;      /* 3.1：这一行还要补 sty= */
         if (p->inTable)
         {
             int k = sprintf(line, "P align=%d line=%d indent=%d tbl=%d row=%d",
@@ -1345,7 +1427,7 @@ int QrofSave(const QDoc *d, const wchar_t *path)
             }
             if (p->sb) k += sprintf(line + k, " sb=%d", p->sb);
             if (p->sa) k += sprintf(line + k, " sa=%d", p->sa);
-            strcat(line, "\r\n");
+            styTail = k;
         }
         else
         {
@@ -1353,8 +1435,10 @@ int QrofSave(const QDoc *d, const wchar_t *path)
             if (p->sb) k += sprintf(line + k, " sb=%d", p->sb);
             if (p->sa) k += sprintf(line + k, " sa=%d", p->sa);
             if (p->list) k += sprintf(line + k, " list=%d", p->list);
-            strcat(line, "\r\n");
+            styTail = k;
         }
+        if (p->sty) sprintf(line + styTail, " sty=%d", p->sty);
+        strcat(line, "\r\n");
         BufPut(&buf, &len, &cap, line, (int)strlen(line));
 
         for (int j = 0; j < p->nrun; j++)
@@ -1415,6 +1499,23 @@ static int LineHas(const wchar_t *p, int n, const wchar_t *key)
     for (int i = 0; i + k <= n; i++)
         if (wcsncmp(p + i, key, k) == 0) return 1;
     return 0;
+}
+
+/* 在本行范围内取 key 后的整数 */
+static int KeyInt(const wchar_t *p, int n, const wchar_t *key, int def)
+{
+    int k = (int)wcslen(key);
+    for (int i = 0; i + k <= n; i++)
+        if (wcsncmp(p + i, key, k) == 0) return (int)wcstol(p + i + k, NULL, 10);
+    return def;
+}
+
+static unsigned int KeyHex(const wchar_t *p, int n, const wchar_t *key, unsigned int def)
+{
+    int k = (int)wcslen(key);
+    for (int i = 0; i + k <= n; i++)
+        if (wcsncmp(p + i, key, k) == 0) return (unsigned int)wcstoul(p + i + k, NULL, 16) & 0xFFFFFFu;
+    return def;
 }
 
 /* 解析 cells=1/1/15,2/1/15,... */
@@ -1522,6 +1623,12 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 if (LineHas(p, n, L" sb=")) pa->sb = ParseInt(p, L" sb=", 0);
                 if (LineHas(p, n, L" sa=")) pa->sa = ParseInt(p, L" sa=", 0);
                 if (LineHas(p, n, L" list=")) pa->list = ParseInt(p, L" list=", 0);
+                if (LineHas(p, n, L" sty="))
+                {
+                    pa->sty = KeyInt(p, n, L" sty=", 0);
+                    if (pa->sty < 0) pa->sty = 0;
+                    if (pa->sty >= QSTY_COUNT) pa->sty = 0;
+                }
                 if (LineHas(p, n, L"cells=")) ParseCells(p, n, pa);
                 if (LineHas(p, n, L" tbl="))
                 {
@@ -1625,6 +1732,46 @@ int QrofLoad(QDoc *d, const wchar_t *path)
                 free(bytes);
                 curImg = 0;
                 b64len = 0;
+            }
+            else if (p[0] == L'S' && p[1] == L'T' && p[2] == L'Y' && p[3] == L' ')
+            {
+                int idx = (int)wcstol(p + 4, NULL, 10);
+                if (idx >= 0 && idx < QSTY_COUNT)
+                {
+                    QStyle *st = &d->stys[idx];
+                    st->size = KeyInt(p, n, L" size=", 12);
+                    if (st->size < 6 || st->size > 72) st->size = 12;
+                    st->bold = KeyInt(p, n, L" b=", 0);
+                    st->italic = KeyInt(p, n, L" i=", 0);
+                    st->face = KeyInt(p, n, L" f=", 0);
+                    if (st->face < 0 || st->face > 7) st->face = 0;
+                    st->align = KeyInt(p, n, L" al=", 0);
+                    if (st->align < 0 || st->align > 2) st->align = 0;
+                    st->line = KeyInt(p, n, L" ln=", 0);
+                    st->indent = KeyInt(p, n, L" ind=", 0);
+                    st->sb = KeyInt(p, n, L" sb=", 0);
+                    st->sa = KeyInt(p, n, L" sa=", 0);
+                    st->color = KeyHex(p, n, L" c=", 0);
+                    /* name= 之后到行尾 */
+                    int k = 0, a = -1;
+                    for (int ci = 0; ci + 5 <= n; ci++)
+                        if (wcsncmp(p + ci, L"name=", 5) == 0) { a = ci + 5; break; }
+                    if (a >= 0)
+                        for (int ci = a; ci < n && k < 15; ci++) st->name[k++] = p[ci];
+                    st->name[k] = 0;
+                }
+            }
+            else if (p[0] == L'T' && p[1] == L'O' && p[2] == L'C' && p[3] == L' ')
+            {
+                int par = KeyInt(p, n, L" par=", -1);
+                int cnt = KeyInt(p, n, L" n=", 0);
+                int lv = KeyInt(p, n, L" lv=", 3);
+                if (par >= 0 && cnt >= 0 && par < 200000)
+                {
+                    d->tocPar = par;
+                    d->tocN = cnt;
+                    d->tocLv = (lv < 1) ? 1 : (lv > 3 ? 3 : lv);
+                }
             }
             else if (p[0] == L'T' && p[1] == L'B' && p[2] == L' ')
             {

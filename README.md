@@ -6,7 +6,32 @@
 
 ## 当前状态
 
-**3.0 — 公式引擎带值类型 + .xlsx/.xls 写活公式 + 三个视图都能打印（Windows / Linux 同一版号）**
+**3.1 — 文档样式与目录（Windows / Linux 同一版号）**
+
+3.1 只做两件事：一套能套用的段落样式，一份 Word 认得的目录。
+
+### 一、样式是「写进段落的实际格式」
+
+- 六种内置样式：正文（12pt 宋体，首行缩进）、标题 1（18pt 加粗黑体，段前 18 段后 12）、标题 2（16pt，14/8）、标题 3（14pt，12/6）、目录标题（16pt 加粗居中）、目录条目（12pt，段前段后 2）。
+- 套用样式不是挂个名字，而是把这一套字号、加粗、字体、对齐、行距、缩进、段距、颜色直接写进段落与 run。这样排版层、PDF、打印、DOCX 导出都不用认样式表，改完立刻见效果。
+- 样式默认值与套用逻辑在 `src/qstyle.c`，模型字段（`QStyle` 六项 + `QPara.sty/tocSrc` + `QDoc.stys[]/tocPar/tocN/tocLv`）在 `src/qdoc.h`。
+- `.qrof` 升到 `QROF 6`：新增 `STY <i> size= … name=` 六行记样式表、`TOC par= n= lv=` 一行记目录位置、段落行的 ` sty=` 记样式号；老文件照旧能读，读不到样式就用内置默认。
+
+### 二、目录：点线、页码，加一份 Word 的 TOC 域
+
+- 目录结构是「目录标题段 + N 个目录条目段」，条目文字 = 标题文字 + 点线 + 页码，`tocSrc` 指回标题段，`tocPar/tocN/tocLv` 记账。
+- 页码不是估的：`QDocTocUpdate` 拿排版结果 `LayoutTopLine(L, 标题段)` 取该标题落在第几页，再用 `LayoutRangeW` 与 `LayoutCharWEx` 反算点线要填多少个，逐段 `QDocRowSetText` + `QDocApplyStyOne` 写回。
+- 重排目录是整体删了重建：新增 `QDocInsPara/QDocDelPara`（会同步平移 `pos/anchor`，删到最后至少保留一段），所以标题改了、正文长度变了，点一次「更新目录」就重新算页码。
+- 导出 DOCX 时（`src/oodocx.c`）：段落按 `p->sty` 写 `<w:pStyle w:val="HeadingN"/>`，`styles.xml` 里补 Heading1–3（带 `w:outlineLvl`，Word 才当成大纲级别），目录块前后写 `fldChar begin` + `instrText TOC \o "1-3" \h \z \u` + `separate` … `end`。Word / WPS 打开是真目录，按 F9 能重排。原包自带 `styles.xml` 时只往 `</w:styles>` 前插我们的标题样式，不覆盖别人的整套定义。
+
+### 三、入口与自检
+
+- Windows（`src/main.c`）：开始页新增「样式」组（正文 / 标题 1 / 标题 2 / 标题 3），插入页新增「目录」组（插入目录 / 更新目录），图标为四档长短不同的横线加一份点线条目。
+- Linux（`src/platform/linux/main_linux.c`）：同一套按钮与图标；`Makefile.linux` 加 `qstyle.o`，`qdoc.o` 依赖补 `qstyle.h`。
+- `tests/test32.c`：31 项，覆盖六种样式默认值、套用后字号/加粗真的落到字符格式、插目录得到 3 条且带点线与 `tocSrc`、`QROF 6` 存读后 `sty/tocSrc/tocPar/tocN/tocLv` 都在、DOCX 导出里有 `pStyle`、`Heading1/3`、`outlineLvl`、TOC 域标记且 `styles.xml` 只闭合一次。Windows 与 Linux 两端都 `ALL OK`。
+- 无头自检通道：`--toc-demo --printpdf <出.pdf>`（两端都有）。造一份带标题 1/2/3 的长文档并插目录再出 PDF。Linux（Xvfb）出 145,419 B / 3 页，`pdftotext` 抽出「目录」标题、5 条带点线的条目（Quiddre Officer 3.1、一、段落样式表、1.1、1.2、二、目录）与页码；Windows 出 127,541 B PDF。
+
+## 3.0 — 公式引擎带值类型 + .xlsx/.xls 写活公式 + 三个视图都能打印（同版号）
 
 3.0 按定好的两条主线走：表格公式引擎，打印直出。
 
@@ -647,7 +672,7 @@ Quiddre 的办公格式统一是 **Q + 三字母**，前两位固定 **QR**，�
 纯文本、UTF-8、行式：
 
 ```
-QROF 3
+QROF 6
 font=宋体
 
 HDR Quiddre Officer 0.8.0 · 第 {P} 页
@@ -668,6 +693,12 @@ T QROF\a自有格式\a纯文本行式，可读写往返
 ```
 
 `\\` 转义反斜杠，`\a` 是表格单元格分隔符（`U+0007`，纯文本里等价于制表符）。图片本体是 base64，每行 78 列、行首 `D `，`E` 收尾；`w`/`h` 是显示尺寸（像素），原图尺寸由解码器自己给。`TB` 行声明表格的列数与每列宽度，紧跟其后的连续 `P ... tbl= row=` 段落就是这张表的各行。人能用记事本看，机器能稳定往返。
+
+3.1 起文件头是 `QROF 6`，多了两类行：
+
+- `STY <i> size= b= i= f= al= ln= ind= sb= sa= c= name=<样式名>`：六行，`i` 0–5 对应正文 / 标题 1 / 标题 2 / 标题 3 / 目录标题 / 目录条目。老文件没有这六行时按内置默认值补。
+- `TOC par=<占位段号> n=<条目数> lv=<抓几级标题>`：一行，只在有目录时出现。
+- 段落行的 `P ...` 行尾可能多一个 ` sty=<样式号>`，缺省即 0（正文）。
 
 ## 图标体系（自有规则）
 
