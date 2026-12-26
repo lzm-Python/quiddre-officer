@@ -17,7 +17,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
-#include <stdlib.h>
+
+#ifdef _WIN32
+#define CFBP(wp, u8) (wp)
+#else
+#define CFBP(wp, u8) (u8)
+#endif
 
 static void P(QDoc *d, const wchar_t *t)
 {
@@ -38,22 +43,61 @@ static void U16(const wchar_t *t, unsigned char *out, int *len)
     *len = n * 2;
 }
 
+static void JoinW(wchar_t *out, int cap, const wchar_t *dir, const wchar_t *name)
+{
+    int i = 0;
+    while (dir[i] && i < cap - 2) { out[i] = dir[i]; i++; }
+    out[i++] = L'/';
+    for (int j = 0; name[j] && i < cap - 1; j++) out[i++] = name[j];
+    out[i] = 0;
+}
+
+static void W2U8c(const wchar_t *w, char *out, int cap)
+{
+    int k = 0;
+    for (; *w && k < cap - 4; w++)
+    {
+        unsigned c = (unsigned)*w;
+        if (c < 0x80) out[k++] = (char)c;
+        else if (c < 0x800)
+        {
+            out[k++] = (char)(0xC0 | (c >> 6));
+            out[k++] = (char)(0x80 | (c & 0x3F));
+        }
+        else
+        {
+            out[k++] = (char)(0xE0 | (c >> 12));
+            out[k++] = (char)(0x80 | ((c >> 6) & 0x3F));
+            out[k++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    out[k] = 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: mk29 <dir>\n"); return 2; }
-    const char *dir = argv[1];
-    char path[1200];
+    wchar_t wdir[1200];
+    {
+        const char *d = argv[1];
+        int i = 0;
+        while (d[i] && i < 1190) { wdir[i] = (wchar_t)(unsigned char)d[i]; i++; }
+        wdir[i] = 0;
+    }
+    wchar_t wp[1200];
+    char u8[1600];
+    FILE *f = NULL;
 
     /* 1) w1.wps：Word 97 老二进制 */
-    FILE *f = NULL;
     {
         QDoc d;
         QDocInit(&d);
         P(&d, L"WPS 老二进制样例");
         P(&d, L"第二段：A&B 与 中文，验证段落与实体");
         P(&d, L"第三段：结尾");
-        snprintf(path, sizeof(path), "%s/w1.wps", dir);
-        int ok = DocWrite(&d, path);
+        JoinW(wp, 1200, wdir, L"w1.wps");
+        W2U8c(wp, u8, 1600);
+        int ok = DocWrite(&d, CFBP(wp, u8));
         printf("w1.wps doc-bin %s\n", ok ? "ok" : "FAIL");
         QDocFree(&d);
     }
@@ -64,8 +108,9 @@ int main(int argc, char **argv)
         QDocInit(&d);
         P(&d, L"WPS 里其实是 DOCX");
         P(&d, L"第二段：ZIP 壳要按 word/document.xml 认");
-        snprintf(path, sizeof(path), "%s/w2.wps", dir);
-        int ok = OODocxExport(&d, path, NULL);
+        JoinW(wp, 1200, wdir, L"w2.wps");
+        W2U8c(wp, u8, 1600);
+        int ok = OODocxExport(&d, u8, NULL);
         printf("w2.wps docx-shell %s\n", ok ? "ok" : "FAIL");
         QDocFree(&d);
     }
@@ -76,22 +121,20 @@ int main(int argc, char **argv)
         QDocInit(&d);
         P(&d, L"WPS 里其实是 RTF");
         P(&d, L"第二段：花括号开头");
-        snprintf(path, sizeof(path), "%s/w3.wps", dir);
-        wchar_t wpath[1200];
-        mbstowcs(wpath, path, 1200);
-        int ok = RtfSave(&d, wpath);
+        JoinW(wp, 1200, wdir, L"w3.wps");
+        int ok = RtfSave(&d, wp);
         printf("w3.wps rtf %s\n", ok ? "ok" : "FAIL");
         QDocFree(&d);
     }
 
     /* 4) w4.wps：纯文本（UTF-8） */
     {
-        snprintf(path, sizeof(path), "%s/w4.wps", dir);
-        f = fopen(path, "wb");
+        JoinW(wp, 1200, wdir, L"w4.wps");
+        W2U8c(wp, u8, 1600);
+        f = fopen(u8, "wb");
         const char *txt = "WPS 里其实是纯文本\n第二行：中文直接落盘\n";
-        fwrite(txt, 1, strlen(txt), f);
-        fclose(f);
-        printf("w4.wps text ok\n");
+        if (f) { fwrite(txt, 1, strlen(txt), f); fclose(f); printf("w4.wps text ok\n"); }
+        else printf("w4.wps text FAIL\n");
     }
 
     /* 5) w5.wps：私有二进制（OLE2 + 自建 WpsText 流，UTF-16LE） */
@@ -106,8 +149,9 @@ int main(int argc, char **argv)
         CfbW *w = CfbWNew();
         CfbWAdd(w, L"WpsText", buf, bl);
         CfbWAdd(w, L"Data", junk, 256);
-        snprintf(path, sizeof(path), "%s/w5.wps", dir);
-        int ok = CfbWSave(w, path);
+        JoinW(wp, 1200, wdir, L"w5.wps");
+        W2U8c(wp, u8, 1600);
+        int ok = CfbWSave(w, CFBP(wp, u8));
         printf("w5.wps private %s\n", ok ? "ok" : "FAIL");
         CfbWFree(w);
     }
@@ -118,10 +162,8 @@ int main(int argc, char **argv)
         QDocInit(&d);
         P(&d, L"WPS 里其实是网页");
         P(&d, L"第二段：<html> 开头");
-        snprintf(path, sizeof(path), "%s/w6.wps", dir);
-        wchar_t wpath[1200];
-        mbstowcs(wpath, path, 1200);
-        int ok = HtmlSave(&d, wpath);
+        JoinW(wp, 1200, wdir, L"w6.wps");
+        int ok = HtmlSave(&d, wp);
         printf("w6.wps html %s\n", ok ? "ok" : "FAIL");
         QDocFree(&d);
     }
@@ -135,8 +177,9 @@ int main(int argc, char **argv)
         QRefSetCell(&s, 0, 1, L"数量");
         QRefSetCell(&s, 1, 0, L"键盘");
         QRefSetCell(&s, 1, 1, L"12");
-        snprintf(path, sizeof(path), "%s/s1.et", dir);
-        int ok = XlsWrite(&s, path);
+        JoinW(wp, 1200, wdir, L"s1.et");
+        W2U8c(wp, u8, 1600);
+        int ok = XlsWrite(&s, CFBP(wp, u8));
         printf("s1.et xls-bin %s\n", ok ? "ok" : "FAIL");
         QRefFree(&s);
     }
@@ -150,8 +193,9 @@ int main(int argc, char **argv)
         U16(t, buf, &bl);
         CfbW *w = CfbWNew();
         CfbWAdd(w, L"SheetText", buf, bl);
-        snprintf(path, sizeof(path), "%s/s2.et", dir);
-        int ok = CfbWSave(w, path);
+        JoinW(wp, 1200, wdir, L"s2.et");
+        W2U8c(wp, u8, 1600);
+        int ok = CfbWSave(w, CFBP(wp, u8));
         printf("s2.et private %s\n", ok ? "ok" : "FAIL");
         CfbWFree(w);
     }
@@ -165,8 +209,9 @@ int main(int argc, char **argv)
         QRefSetCell(&s, 0, 1, L"数量");
         QRefSetCell(&s, 1, 0, L"鼠标");
         QRefSetCell(&s, 1, 1, L"7");
-        snprintf(path, sizeof(path), "%s/s3.et", dir);
-        int ok = OOXlsxExport(&s, path, NULL);
+        JoinW(wp, 1200, wdir, L"s3.et");
+        W2U8c(wp, u8, 1600);
+        int ok = OOXlsxExport(&s, u8, NULL);
         printf("s3.et xlsx-shell %s\n", ok ? "ok" : "FAIL");
         QRefFree(&s);
     }
@@ -183,8 +228,9 @@ int main(int argc, char **argv)
             QSlSetText(&d, p1, 0, L"第二页标题");
             QSlSetText(&d, p1, 1, L"第二页正文");
         }
-        snprintf(path, sizeof(path), "%s/p1.dps", dir);
-        int ok = PptWrite(&d, path);
+        JoinW(wp, 1200, wdir, L"p1.dps");
+        W2U8c(wp, u8, 1600);
+        int ok = PptWrite(&d, CFBP(wp, u8));
         printf("p1.dps ppt-bin %s\n", ok ? "ok" : "FAIL");
         QSlFree(&d);
     }

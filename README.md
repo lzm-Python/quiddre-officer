@@ -28,7 +28,9 @@
 
 接线：`main.c` 的 `LoadAny` 与文档 / 表格 / 演示三个保存分支、`slwin.h` 的 `SlideSave`、Linux 壳的 `DoOpenPath / QrefOpenPath / QslOpenPath` 与 `DoSavePath / QrefSavePath / QslSavePath` 都加了 WPS 分支；两端 `APP_VER` 升 `2.9`。
 
-验证：`tests/mk29.c` 造十份样本（五种壳各一份，Word / Excel / PPT 二进制一份，私有二进制两份），`tests/test29.c` 逐个打开：十份全认出；`w1.wps`（Word 二进制）读→存→再读段落 4、字 39 一致；`w2.wps`（DOCX 壳）存回后仍是 ZIP 壳、段落 3 一致；`w5.wps`（私有二进制）读出 3 段中文、存回按约定失败。
+端上自检：`--save` 通道不再绕开 WPS 分支，直接走和界面保存同一套分派（`.wps/.et/.dps` 交给 `wps.c`，其余仍回老路径），私有二进制在自检里同样拒绝保存、退出码 2；Windows 与 Linux 各跑一遍，`.wps/.et` 的失败提示改成「私有二进制只读，请另存为」而不是笼统的「无法写入文件」。
+
+验证：`tests/mk29.c` 造十份样本（五种壳各一份，Word / Excel / PPT 二进制一份，私有二进制两份），`tests/test29.c` 逐个打开（两端共用同一份 `mk29.c`，靠 `CFBP()` 宏在 Windows 拿宽路径、Linux 拿 UTF-8）：十份全认出；`w1.wps`（Word 二进制）读→存→再读段落 4、字 39 一致；`w2.wps`（DOCX 壳）存回后仍是 ZIP 壳、段落 3 一致；`w5.wps`（私有二进制）读出 3 段中文、存回按约定失败。
 
 **2.8 — 国产 UOF 流式文档（标文通）文字处理读写（Windows / Linux 同一版号）**
 
