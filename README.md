@@ -6,6 +6,38 @@
 
 ## 当前状态
 
+**3.0 — 公式引擎带值类型 + .xlsx/.xls 写活公式 + 三个视图都能打印（Windows / Linux 同一版号）**
+
+3.0 按定好的两条主线走：表格公式引擎，打印直出。
+
+### 一、公式引擎（`src/qcalc.c` 整篇重写）
+
+- 值类型从"只有 double"扩成 `数字 / 文本 / 布尔 / 错误` 四类，错误码 `#DIV/0! #VALUE! #NAME? #REF! #NUM! #N/A #CIRC!` 逐格向上传播。
+- 函数补齐：`SUM AVERAGE AVG MIN MAX COUNT ABS INT ROUND SQRT IF AND OR NOT MOD MID LEN LEFT TRIM COUNTIF SUMIF VLOOKUP INDEX MATCH IFERROR`，比较运算给布尔值，`&` 拼文本，`%` 取百分。
+- 修掉老实现的硬伤：循环引用判定原来用 `s_visit[4096]`、下标 `r*QREF_MAXCOL+c`，行数一过 128 就越界并把环形判定搞错；现在按 `rows*cols` 在堆上开访问状态，环路里所有格一起标 `#CIRC!`。
+- 单格引用在标量上下文返回该格的值（原来恒给 0，`IFERROR(A1,…)` 永远走不到备用值）。
+
+### 二、写出去的是活公式
+
+- `.xlsx`（`src/ooxlsx.c`）：公式格写 `<c r=".."><f>公式</f><v>缓存值</v></c>`，普通数字格写 `<v>`，并在 `workbook.xml` 加 `<calcPr calcId="0" fullCalcOnLoad="1"/>`——Excel / WPS 打开是真公式，不是一串文本。
+- `.xls`（`src/xlspg.c` 新建 + `src/xlsw.c`）：新增公式文本 → BIFF8 `ptg` 翻译器，认得数字、文本、引用/区域、`+ - * / ^ &`、比较、正负号、百分号，以及 `COUNT IF SUM AVERAGE MIN MAX SQRT ABS INT ROUND MID LEN AND OR NOT MOD`，统一用 `ptgFuncVar` 带参数个数；翻得动就写 `FORMULA (0x0006)` 记录（带缓存结果），跨表引用和冷门函数翻不动就退成"只写数值"，文本结果写字符串。
+- 顺手修了 `.xlsx` 读取端一个老 bug：`<c>` 属性解析没有限定在本格范围内，`A1` 这种没写 `t=` 的数字格会被后面格子的 `t="inlineStr"` 顶掉，公式格的 `<f>` 还被当文本读。现在每格先切出本格 XML 段再取属性。
+
+### 三、打印直出（三个视图各一套分页）
+
+- 文档沿用原来的 `PrintPages`：按版心把排版结果映射到打印机 DC，矢量字。
+- 表格（`PrintSheetPages`）：自己分页——先按可用宽度切列组、再按可用高度切行组，每页带列标、行号、格线、右对齐数字，页脚写文件名与"第 N / M 页"。逻辑页按纸张方向取 A4（纵向 794×1123、横向 1123×794 @96dpi），再等比映射到整张可打印区，不会被裁掉。
+- 幻灯片（`PrintSlidePages`）：一页幻灯一页纸，按长边缩放进版心，框、形状、图片、文字都走矢量绘制。
+- 这两个新绘制同时被「导出 PDF」复用：表格和幻灯片在各自视图里导出 PDF 得到的就是打印那份页面，`.xlsx/.qrsl` 不用先转文档。
+- Linux（`src/platform/linux/main_linux.c`）：文档仍走 cairo PDF 后端；表格 `PrintSheetPdf`、幻灯 `PrintDeckPdf` 各写一份 cairo PDF，再 `lp` 交系统打印、没装打印机时 `xdg-open` 打开预览。打印文字必须给 PDF 的 cr 单独建 PangoLayout（屏幕那个 `g_uiLay` 绑在 `g_cr` 上，拿去画 PDF 会崩），并补了漏掉的 `<cairo/cairo-pdf.h>`。
+
+验证：
+- `tests/test30.c` 引擎自检 24 项 `ALL OK`（含 SUM/AVERAGE/COUNTIF/SUMIF/VLOOKUP/INDEX/MATCH/MID/LEN/LEFT/TRIM/错误传播/IFERROR/循环引用/缓存数值）。
+- `tests/test31.c` 落盘自检：`.qref` 存读后公式还在、值还对；`.xlsx` 解包确认 `<f>`/`<v>` 都在且读回 `SUM=6 / SUM*2=12 / IF=便宜`；`.xls` 字节流里确有 `0x0006` FORMULA 记录且 `XlsLoad` 读回值一致。Windows 与 Linux 两端都 `ALL OK`。
+- `--printpdf <出.pdf>` 自检通道（两端都有）：Windows 用「Microsoft Print to PDF」静默出页，表格 2 页、幻灯 2 页；Linux 在 Xvfb 下出表 67,956 B、幻灯 122,985 B，`pdftotext` 能抽出格内容与页码。
+
+已知边界：合并单元格在打印里按普通格画（字在左上格、格线照旧穿过）；`.xlsb` 尚未写公式记录；跨表引用在 `.xls` 里只保数值。
+
 **2.9.5 — 另存为下拉直接能选 WPS 模板后缀（Windows / Linux 同一版号）**
 
 2.9 解决了"打开 .wps/.wpt/.et/.ett/.dps/.dpt 时按容器认路"，但另存为只能选 QROF/QREF/QRSL 或 Office 壳，想把当前文档存成 WPS 模板得手打后缀。本版把模板后缀进过滤器。

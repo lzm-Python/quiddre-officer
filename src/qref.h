@@ -31,6 +31,9 @@ typedef struct {
     int      flen, fcap;
     wchar_t *v;      /* 公式求值结果缓存 */
     int      vlen, vcap;
+    double   vnum;   /* 3.0：公式结果的数值缓存（写回 xls/xlsx 用） */
+    unsigned char vkind;  /* 0 数字 1 文本 2 布尔 3 错误 */
+    unsigned char verr;   /* vkind==3 时的错误码 */
     unsigned char fmt;   /* 数字格式：0 常规 1 两位小数 2 千分位 3 百分比 4 货币 5 整数 */
 } QRefCellT;
 
@@ -126,6 +129,7 @@ void QRefFormatNum(const QRef *s, int r, int c, double v, wchar_t *out, int cap)
 void QRefSetFmt(QRef *s, int r, int c, int fmt);
 int  QRefCellFmt(const QRef *s, int r, int c);
 double QCalcEvalExpr(QRef *s, const wchar_t *expr, int *ok);
+double QRefCellResult(const QRef *s, int r, int c, int *kind);   /* 3.0：公式格的缓存结果 */
 
 /* ---- 2.4：冻结 / 排序 / 筛选 ---- */
 void QRefSetFreeze(QRef *s, int rows, int cols);

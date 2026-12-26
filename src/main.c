@@ -54,7 +54,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"2.9.5"
+#define APP_VER L"3.0"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -4816,6 +4816,239 @@ static void DoTableHeader(void)
     AfterEdit();
 }
 
+/* ---------- 3.0：表格 / 幻灯片的打印直出 ----------
+   文档走 PrintPages（按版心映射）；表格和幻灯片在 3.0 之前按「打印」是打不出东西的，
+   因为 g_lay 只有文档的排版结果。这里各给一份自己分页的绘制，逻辑页坐标按纸张方向
+   取 A4（纵向 794 × 1123、横向 1123 × 794 @96dpi），再等比映射到整张可打印区域，
+   字仍然是矢量。 */
+
+#define PR_A4W 794
+#define PR_A4H 1123
+#define PR_MG 42
+
+/* 定逻辑页尺寸并建立映射：窗口坐标 = 逻辑页，视口坐标 = 整张可打印区 */
+static void PrSetupPage(HDC dc, int *pw, int *ph)
+{
+    int land = (GetDeviceCaps(dc, DC_ORIENTATION) == DMORIENT_LANDSCAPE);
+    *pw = land ? PR_A4H : PR_A4W;
+    *ph = land ? PR_A4W : PR_A4H;
+    SetMapMode(dc, MM_ANISOTROPIC);
+    SetWindowExtEx(dc, *pw, *ph, NULL);
+    SetViewportExtEx(dc, GetDeviceCaps(dc, HORZRES), GetDeviceCaps(dc, VERTRES), NULL);
+    SetViewportOrgEx(dc, 0, 0, NULL);
+}
+
+static int g_prDbgPages = 0;   /* --printpdf 自检用：算出多少页 */
+
+static BOOL PrStartDoc(HDC dc, const wchar_t *name, const wchar_t *out)
+{
+    DOCINFOW di;
+    ZeroMemory(&di, sizeof(di));
+    di.cbSize = sizeof(di);
+    di.lpszDocName = name;
+    di.lpszOutput = out;
+    return StartDocW(dc, &di) > 0;
+}
+
+/* 表格：先按可用宽度切列组，再按可用高度切行组，逐个组合出一页 */
+static BOOL PrintSheetPages(HDC dc, const wchar_t *out)
+{
+    const int HDRW = 34, HDRH = 18, FOOT = 16;
+    int PGW = 0, PGH = 0;
+    PrSetupPage(dc, &PGW, &PGH);
+    int uw = PGW - PR_MG * 2 - HDRW;
+    int uh = PGH - PR_MG * 2 - HDRH - FOOT;
+
+    static int cFrom[64], cTo[64];
+    static int rIdx[4096];
+    int ncg = 0, nvis = 0;
+
+    for (int c = 0; c < g_sheet.cols && ncg < 64;)
+    {
+        int c0 = c, w = 0;
+        while (c < g_sheet.cols && w + ShColW(c) <= uw) w += ShColW(c), c++;
+        if (c == c0) c++;                       /* 单列就超宽，也得占一列 */
+        cFrom[ncg] = c0;
+        cTo[ncg] = c;
+        ncg++;
+    }
+
+    for (int r = 0; r < g_sheet.rows && nvis < 4096; r++)
+        if (!QRefRowHidden(&g_sheet, r)) rIdx[nvis++] = r;
+
+    /* 行分组：按可见行的实际高度累加 */
+    static int rgFrom[512], rgTo[512];
+    int nrg = 0;
+    {
+        int i = 0;
+        while (i < nvis && nrg < 512)
+        {
+            int i0 = i, h = 0;
+            while (i < nvis && h + QRefRowH(&g_sheet, rIdx[i]) <= uh)
+                h += QRefRowH(&g_sheet, rIdx[i]), i++;
+            if (i == i0) i++;
+            rgFrom[nrg] = i0;
+            rgTo[nrg] = i;
+            nrg++;
+        }
+    }
+    if (ncg < 1 || nrg < 1) return FALSE;
+
+    if (!PrStartDoc(dc, L"Quiddre Officer 表格", out)) return FALSE;
+
+    int pageNo = 0, pages = ncg * nrg;
+    g_prDbgPages = pages;
+    for (int g = 0; g < nrg; g++)
+    {
+        for (int cg = 0; cg < ncg; cg++)
+        {
+            if (StartPage(dc) <= 0) { EndDoc(dc); return FALSE; }
+            pageNo++;
+
+            FillBox(dc, 0, 0, PGW, PGH, RGB(255, 255, 255));
+
+            int x0 = PR_MG + HDRW, y0 = PR_MG + HDRH;
+            int y = y0;
+
+            /* 列标 + 行号：浅灰，只在页首一列 / 页左一列 */
+            for (int c = cFrom[cg]; c < cTo[cg]; c++)
+            {
+                int w = ShColW(c);
+                wchar_t nm[8];
+                ShColName(c, nm);
+                int xx = x0;
+                for (int k = cFrom[cg]; k < c; k++) xx += ShColW(k);
+                FillBox(dc, xx, PR_MG, w, HDRH, RGB(240, 237, 229));
+                DrawLabel(dc, g_fontTiny, RGB(110, 110, 105), nm, xx, PR_MG, w, HDRH,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+
+            for (int i = rgFrom[g]; i < rgTo[g]; i++)
+            {
+                int r = rIdx[i];
+                int rh = QRefRowH(&g_sheet, r);
+                wchar_t nm[16];
+                wsprintfW(nm, L"%d", r + 1);
+                FillBox(dc, PR_MG, y, HDRW, rh, RGB(240, 237, 229));
+                DrawLabel(dc, g_fontTiny, RGB(110, 110, 105), nm, PR_MG, y, HDRW - 6, rh,
+                          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+                int x = x0;
+                for (int c = cFrom[cg]; c < cTo[cg]; c++)
+                {
+                    int w = ShColW(c);
+                    wchar_t db[256];
+                    const wchar_t *t = QRefDisp(&g_sheet, r, c, db, 256);
+                    if (t[0])
+                    {
+                        int num = (t[0] >= L'0' && t[0] <= L'9') || t[0] == L'-' ||
+                                  t[0] == L'+' || t[0] == L'.';
+                        int sv = SaveDC(dc);
+                        IntersectClipRect(dc, x + 1, y, x + w - 1, y + rh);
+                        DrawLabel(dc, g_fontDoc, RGB(30, 30, 30), t, x + 5, y, w - 8, rh,
+                                  (num ? DT_RIGHT : DT_LEFT) | DT_VCENTER | DT_SINGLELINE);
+                        RestoreDC(dc, sv);
+                    }
+                    FillBox(dc, x, y, 1, rh, RGB(210, 206, 198));
+                    x += w;
+                }
+                x = x0;
+                for (int c = cFrom[cg]; c < cTo[cg]; c++) x += ShColW(c);
+                FillBox(dc, x0, y, x - x0, 1, RGB(210, 206, 198));
+                y += rh;
+            }
+            FillBox(dc, x0, y, PGW - PR_MG - x0, 1, RGB(210, 206, 198));
+
+            wchar_t ft[128];
+            wsprintfW(ft, L"%s    第 %d / %d 页", g_sheetFile[0] ? g_sheetFile : L"未命名.qref",
+                      pageNo, pages);
+            DrawLabel(dc, g_fontTiny, RGB(120, 120, 115), ft, PR_MG, PGH - PR_MG - FOOT,
+                      PGW - PR_MG * 2, FOOT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+            EndPage(dc);
+        }
+    }
+    return EndDoc(dc) > 0;
+}
+
+/* 幻灯片：一页幻灯片出一页纸，按长边缩放进版心，矢量绘制 */
+static BOOL PrintSlidePages(HDC dc, const wchar_t *out)
+{
+    if (!g_deckInit || g_deck.np < 1) return FALSE;
+
+    int PGW = 0, PGH = 0;
+    PrSetupPage(dc, &PGW, &PGH);
+
+    int cw = PGW - PR_MG * 2, ch = PGH - PR_MG * 2;
+    double sc = (double)cw / g_deck.w;
+    double sy = (double)ch / g_deck.h;
+    if (sy < sc) sc = sy;
+
+    if (!PrStartDoc(dc, L"Quiddre Officer 幻灯片", out)) return FALSE;
+
+    int pw = (int)(g_deck.w * sc), ph = (int)(g_deck.h * sc);
+    int ox = (PGW - pw) / 2, oy = (PGH - ph) / 2;
+    int pad = (int)(10 * sc), pad2 = (int)(8 * sc);
+
+    for (int i = 0; i < g_deck.np; i++)
+    {
+        if (StartPage(dc) <= 0) { EndDoc(dc); return FALSE; }
+        FillBox(dc, 0, 0, PGW, PGH, RGB(255, 255, 255));
+        FillBox(dc, ox, oy, pw, ph, RGB(255, 255, 255));
+
+        const QSlPage *pg = &g_deck.p[i];
+        for (int k = 0; k < pg->nb; k++)
+        {
+            const QSlBox *b = &pg->b[k];
+            int bx = ox + (int)(b->x * sc), by = oy + (int)(b->y * sc);
+            int bw = (int)(b->w * sc), bh = (int)(b->h * sc);
+            if (bw < 1) bw = 1;
+            if (bh < 1) bh = 1;
+
+            if (b->kind == 1)
+            {
+                SlDrawPic(dc, b, bx, by, bw, bh);
+                continue;
+            }
+            if (b->kind >= 2 && b->kind <= 6) SlDrawShapeW(dc, bx, by, bw, bh, b->kind, b->fill, b->ln);
+            if (b->len < 1) continue;
+
+            int px = (int)SlFpx(b->pt) > 0 ? (int)(SlFpx(b->pt) * sc / (g_slScale > 0 ? g_slScale : 1)) : 6;
+            if (px < 6) px = 6;
+            int lh = (int)(px * 1.32);
+            HFONT hf = SlFont(px, b->bold);
+            int nl = QSlLineCount(b->t, b->len);
+            int sv = SaveDC(dc);
+            IntersectClipRect(dc, bx, by, bx + bw, by + bh);
+            for (int ln = 0; ln < nl; ln++)
+            {
+                int s = 0, e = 0;
+                QSlLineRange(b->t, b->len, ln, &s, &e);
+                if (e <= s) continue;
+                wchar_t tmp[1024];
+                int m = e - s;
+                if (m > 1000) m = 1000;
+                memcpy(tmp, b->t + s, (size_t)m * sizeof(wchar_t));
+                tmp[m] = 0;
+                UINT fl = DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
+                fl |= (b->align == 1) ? DT_CENTER : (b->align == 2) ? DT_RIGHT : DT_LEFT;
+                DrawLabel(dc, hf, RGB(20, 20, 20), tmp, bx + pad, by + pad2 + ln * lh,
+                          bw - pad * 2, lh + (px * 3) / 5, fl);
+            }
+            RestoreDC(dc, sv);
+        }
+
+        wchar_t ft[96];
+        wsprintfW(ft, L"%s    第 %d / %d 页", g_deckFile[0] ? g_deckFile : L"未命名.qrsl",
+                  i + 1, g_deck.np);
+        DrawLabel(dc, g_fontTiny, RGB(120, 120, 115), ft, PR_MG, PGH - PR_MG - 16,
+                  PGW - PR_MG * 2, 16, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        EndPage(dc);
+    }
+    return EndDoc(dc) > 0;
+}
+
 /* 打印与导出 PDF：同一份正文按页面坐标映射到打印机 DC，出来是矢量字 */
 static BOOL PrintPages(HDC dc)
 {
@@ -4850,6 +5083,14 @@ static BOOL ExportPdfFile(const wchar_t *path)
 {
     HDC dc = CreateDCW(L"WINSPOOL", L"Microsoft Print to PDF", NULL, NULL);
     if (!dc) return FALSE;
+
+    /* 3.0：表格、幻灯片也能出 PDF —— 直接走各自的打印绘制 */
+    if (g_pageTab == 1 || g_pageTab == 2)
+    {
+        BOOL ok2 = (g_pageTab == 1) ? PrintSheetPages(dc, path) : PrintSlidePages(dc, path);
+        DeleteDC(dc);
+        return ok2;
+    }
 
     DOCINFOW di;
     ZeroMemory(&di, sizeof(di));
@@ -4898,7 +5139,10 @@ static void DoPrint(void)
     if (!PrintDlgW(&pd)) return;
     if (!pd.hDC) return;
 
-    if (!PrintPages(pd.hDC))
+    BOOL ok = (g_pageTab == 1) ? PrintSheetPages(pd.hDC, NULL)
+             : (g_pageTab == 2) ? PrintSlidePages(pd.hDC, NULL)
+             : PrintPages(pd.hDC);
+    if (!ok)
         MessageBoxW(g_main, L"打印没发出去，检查打印机是不是离线。", APP_NAME, MB_ICONERROR);
 
     DeleteDC(pd.hDC);
@@ -6137,6 +6381,39 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         path[j] = 0;
         if (j > 0 && path[0] != L'-' && !LoadAny(path))
             MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
+    }
+
+    /* 内部自检用：--printpdf <出.pdf> 把当前视图（文档 / 表格 / 幻灯片）直接印成 PDF */
+    {
+        const wchar_t *pp = cmdline ? wcsstr(cmdline, L"--printpdf") : NULL;
+        if (pp)
+        {
+            wchar_t out[MAX_PATH] = L"print-test.pdf";
+            pp += 10;
+            while (*pp == L' ' || *pp == L'\t') pp++;
+            if (*pp)
+            {
+                int j = 0;
+                if (*pp == L'"')
+                {
+                    pp++;
+                    while (*pp && *pp != L'"' && j < MAX_PATH - 1) out[j++] = *pp++;
+                }
+                else
+                {
+                    while (*pp && *pp != L' ' && *pp != L'\t' && j < MAX_PATH - 1) out[j++] = *pp++;
+                }
+                out[j] = 0;
+            }
+            int okp = ExportPdfFile(out);
+            FILE *f = _wfopen(L"print-test.log", L"w");
+            if (f)
+            {
+                fprintf(f, "view=%d ok=%d pages=%d out=%ls\n", g_pageTab, okp, g_prDbgPages, out);
+                fclose(f);
+            }
+            return okp ? 0 : 1;
+        }
     }
 
     /* 内部自检用：--picktest 验「另存为」过滤器索引和后缀的对应关系，然后退出 */

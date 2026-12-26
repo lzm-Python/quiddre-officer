@@ -16,6 +16,7 @@
 #include <wchar.h>
 #include "xlsw.h"
 #include "cfbw.h"
+#include "xlspg.h"
 
 /* ---- 字节缓冲 ---- */
 typedef struct {
@@ -264,10 +265,12 @@ static int FmtOf(unsigned char fmt)
 
 /* 每格的中间结果 */
 typedef struct {
-    int kind;      /* 0 空 1 数字 2 字符串 */
-    double num;
+    int kind;      /* 0 空 1 数字 2 字符串 3 公式 */
+    double num;    /* kind 1 是值，kind 3 是公式的缓存结果 */
     int sst;
     int ixfmt;     /* cell XF 下标 */
+    unsigned char *ptg;   /* 3.0：kind==3 时的 RPN 记号 */
+    int ptgn;
 } CI;
 
 int XlsWrite(QRef *s, XLSW_PATH path)
@@ -326,6 +329,42 @@ int XlsWrite(QRef *s, XLSW_PATH path)
                 QRefCellT *t = &s->c[r * s->cols + c];
                 CI *o = &ci[i][r * cols[i] + c];
                 if (!t->t || t->len <= 0) { o->kind = 0; continue; }
+                if (t->t[0] == L'=')
+                {
+                    /* 3.0：公式 → FORMULA 记录（真公式 + 缓存结果） */
+                    unsigned char pb[1024];
+                    int pn = XlsPtg(t->t, pb, (int)sizeof(pb));
+                    int kind = 0;
+                    double v = QRefCellResult(s, r, c, &kind);
+                    if (pn > 0 && kind == 0)
+                    {
+                        o->ptg = (unsigned char *)malloc((size_t)pn);
+                        if (o->ptg)
+                        {
+                            memcpy(o->ptg, pb, (size_t)pn);
+                            o->ptgn = pn;
+                            o->kind = 3;
+                            o->num = v;
+                            o->ixfmt = XfIdx(&xt, FmtOf(t->fmt));
+                            continue;
+                        }
+                    }
+                    if (kind == 0)   /* 翻不动 ptg：至少把算好的数写对 */
+                    {
+                        o->kind = 1;
+                        o->num = v;
+                        o->ixfmt = XfIdx(&xt, FmtOf(t->fmt));
+                        continue;
+                    }
+                    {
+                        wchar_t db[256];
+                        const wchar_t *d2 = QRefDisp(s, r, c, db, 256);
+                        o->kind = 2;
+                        o->sst = SstAdd(&sst, d2, (int)wcslen(d2));
+                        o->ixfmt = XfIdx(&xt, FmtOf(t->fmt));
+                        continue;
+                    }
+                }
                 double v;
                 if (AsNum(t->t, t->len, &v)) { o->kind = 1; o->num = v; }
                 else { o->kind = 2; o->sst = SstAdd(&sst, t->t, t->len); }
@@ -451,7 +490,20 @@ int XlsWrite(QRef *s, XLSW_PATH path)
                 CI *o = &ci[i][r * cols[i] + c];
                 if (o->kind == 0) continue;
                 int ix = 16 + o->ixfmt;
-                if (o->kind == 1)
+                if (o->kind == 3)
+                {
+                    int n = RecBegin(&sh, 0x0006);      /* FORMULA */
+                    B16(&sh, (unsigned)r);
+                    B16(&sh, (unsigned)c);
+                    B16(&sh, (unsigned)ix);
+                    BF8(&sh, o->num);                  /* 缓存结果 */
+                    B16(&sh, 0);                       /* grbit */
+                    B32(&sh, 0);                       /* chn */
+                    B16(&sh, (unsigned)o->ptgn);
+                    BMem(&sh, o->ptg, o->ptgn);
+                    RecEnd(&sh, n);
+                }
+                else if (o->kind == 1)
                 {
                     int n = RecBegin(&sh, 0x0203);
                     B16(&sh, (unsigned)r);
@@ -520,6 +572,11 @@ out:
     {
         for (int i = 0; i < nsheet; i++)
         {
+            if (ci[i])
+            {
+                int nn = rows && i < nsheet ? rows[i] * cols[i] : 0;
+                for (int k = 0; k < nn; k++) free(ci[i][k].ptg);
+            }
             free(ci[i]);
             free(mg[i]);
         }

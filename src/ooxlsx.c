@@ -430,22 +430,32 @@ int OOXlsxImport(QRef *s, const char *path){
 
         for (const char *c = p; (c = strstr(c, "<c ")) != NULL && c < rowEnd; c += 3)
         {
+            /* 3.0 修：属性 / 子标签一律只在本格范围内找。
+               原来直接 AttrS(c,...) 会一路搜到后面格子，A1 这种没写 t= 的
+               数字格会被误认成 B1 的 inlineStr，公式格的 <f> 又被当成文本读。 */
+            const char *cellEnd = strstr(c, "</c>");
+            if (!cellEnd || cellEnd > rowEnd) cellEnd = rowEnd;
+
+            char seg[4096];
+            int sn = (int)(cellEnd - c);
+            if (sn > (int)sizeof(seg) - 1) sn = (int)sizeof(seg) - 1;
+            memcpy(seg, c, (size_t)sn);
+            seg[sn] = 0;
+
             char ref[32], type[16];
-            AttrS(c, "r=", ref, sizeof(ref));
-            AttrS(c, "t=", type, sizeof(type));
+            type[0] = 0;
+            AttrS(seg, "r=", ref, sizeof(ref));
+            AttrS(seg, "t=", type, sizeof(type));
             int ci = ColOfRef(ref);
             if (ci < 0 || ci >= s->cols) continue;
-
-            const char *cellEnd = strstr(c, "</c>");
-            if (!cellEnd) cellEnd = rowEnd;
 
             char text[2048];
             text[0] = 0;
 
             if (strcmp(type, "s") == 0)
             {
-                const char *v = strstr(c, "<v>");
-                if (v && v < cellEnd)
+                char *v = strstr(seg, "<v>");
+                if (v)
                 {
                     int idx = atoi(v + 3);
                     if (idx >= 0 && idx < nshared) snprintf(text, sizeof(text), "%s", shared[idx]);
@@ -453,41 +463,30 @@ int OOXlsxImport(QRef *s, const char *path){
             }
             else if (strcmp(type, "inlineStr") == 0)
             {
-                const char *t = strstr(c, "<t");
-                if (t && t < cellEnd)
+                char *t = strstr(seg, "<t");
+                if (t)
                 {
-                    const char *gt = strchr(t, '>');
-                    if (gt && gt < cellEnd)
+                    char *gt = strchr(t, '>');
+                    if (gt)
                     {
-                        const char *te = strstr(gt + 1, "</t>");
-                        if (te && te <= cellEnd) TextBetween(gt + 1, te, text, sizeof(text));
+                        char *te = strstr(gt + 1, "</t>");
+                        if (te) TextBetween(gt + 1, te, text, sizeof(text));
                     }
-                }
-            }
-            else if (strcmp(type, "str") == 0)
-            {
-                const char *v = strstr(c, "<v>");
-                if (v && v < cellEnd)
-                {
-                    const char *ve = strstr(v + 3, "</v>");
-                    if (ve) TextBetween(v + 3, ve, text, sizeof(text));
                 }
             }
             else
             {
-                const char *v = strstr(c, "<v>");
-                if (v && v < cellEnd)
+                /* str / b / e / 无 t（数字、公式缓存值）都从 <v> 取 */
+                char *v = strstr(seg, "<v>");
+                if (v)
                 {
-                    const char *ve = strstr(v + 3, "</v>");
+                    char *ve = strstr(v + 3, "</v>");
                     if (ve) TextBetween(v + 3, ve, text, sizeof(text));
                 }
             }
 
             if (text[0])
             {
-                /* 单元格内换行在 QRef 里用 \n 表示 */
-                for (char *q = text; *q; q++)
-                    if (*q == '\n') *q = '\n';
                 U8ToW(text, wbuf, 1024);
                 QRefSetCell(s, r - 1, ci, wbuf);
             }
@@ -521,7 +520,7 @@ int OOXlsxImport(QRef *s, const char *path){
             QRefAddMerge(s, r1 - 1, c1, r2 - 1, c2);
     }
 
-    XlsxReadImages(s, &z, sheetName);
+            XlsxReadImages(s, &z, sheetName);
 
     OOZipFree(&z);
     return 1;
@@ -661,6 +660,7 @@ static const char *WB_XML =
     "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
     " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
     "<sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>"
+    "<calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/>"   /* 3.0：带公式的文件打开即重算 */
     "</workbook>";
 
 static const char *WB_RELS =
@@ -733,6 +733,43 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing)
             char ref[40], cn[8];
             ColName(c, cn);
             snprintf(ref, sizeof(ref), "%s%d", cn, r + 1);
+            if (t[0] == L'=')
+            {
+                /* 3.0：公式写成真公式 <f>，缓存结果放 <v>，打开就是能算的活公式 */
+                int kind = 0;
+                double v = QRefCellResult(s, r, c, &kind);
+                if (kind == 0)
+                {
+                    SXf(x, "<c r=\"%s\"><f>", ref);
+                    SXwEscX(x, t + 1, -1);
+                    SXf(x, "</f><v>%.15g</v></c>", v);
+                    continue;
+                }
+                if (kind == 2)
+                {
+                    SXf(x, "<c r=\"%s\" t=\"b\"><f>", ref);
+                    SXwEscX(x, t + 1, -1);
+                    SXf(x, "</f><v>%d</v></c>", v != 0 ? 1 : 0);
+                    continue;
+                }
+                /* 文本 / 错误结果：照显示值写文本，别让 Excel 里冒出怪数 */
+                wchar_t db[256];
+                const wchar_t *d = QRefDisp(s, r, c, db, 256);
+                SXf(x, "<c r=\"%s\" t=\"inlineStr\"><is><t xml:space=\"preserve\">", ref);
+                SXwEscX(x, d, -1);
+                SXs(x, "</t></is></c>");
+                continue;
+            }
+            {
+                /* 3.0：能读成数字的写真数字，Excel / WPS 里才能直接参与计算 */
+                wchar_t *end = NULL;
+                double dv = wcstod(t, &end);
+                if (end && end != t && *end == 0)
+                {
+                    SXf(x, "<c r=\"%s\"><v>%.15g</v></c>", ref, dv);
+                    continue;
+                }
+            }
             SXf(x, "<c r=\"%s\" t=\"inlineStr\"><is><t xml:space=\"preserve\">", ref);
             SXwEscX(x, t, -1);
             SXs(x, "</t></is></c>");
