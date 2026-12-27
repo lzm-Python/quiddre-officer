@@ -722,7 +722,6 @@ static const char *CT_XLSX =
     "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
     "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
     "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
-    "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
     "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
     "</Types>";
 
@@ -746,6 +745,28 @@ static const char *WB_RELS =
     "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
     "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
     "</Relationships>";
+
+/* 3.3：把某一张表的数据当成一个独立 QRef 视图，多表导出时逐张生成 */
+static void AsSheet(const QRef *s, int i, QRef *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (i == s->cur)
+    {
+        memcpy(out, s, sizeof(QRef));
+        out->cmts = s->cmts;
+        out->ncmt = s->ncmt;
+        out->track = s->track;
+        return;
+    }
+    const QRefSheet *sh = &s->slots[i];
+    out->rows = sh->rows; out->cols = sh->cols; out->c = sh->c; out->rh = sh->rh;
+    memcpy(out->cw, sh->cw, sizeof(out->cw));
+    memcpy(out->mg, sh->mg, sizeof(out->mg));
+    out->nmg = sh->nmg; out->frzR = sh->frzR; out->frzC = sh->frzC;
+    out->hid = sh->hid;
+    out->cmts = sh->cmts; out->ncmt = sh->ncmt; out->cacmt = sh->cacmt;
+    out->track = sh->track;
+}
 
 static const char *STYLES_X =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
@@ -917,8 +938,8 @@ static void ImgSize(const unsigned char *b, int n, int *w, int *h)
     }
 }
 
-/* 生成 xl/drawings/drawing1.xml 与 rels，并把 media 塞进包里；返回放了几张图 */
-static int BuildDrawing(OOZip *z, const QRef *s)
+/* 生成 xl/drawings/drawingN.xml 与 rels，并把 media 塞进包里；返回放了几张图 */
+static int BuildDrawing(OOZip *z, const QRef *s, int sheetNo)
 {
     int nimg = 0;
     for (int r = 0; r < s->rows; r++)
@@ -981,7 +1002,7 @@ static int BuildDrawing(OOZip *z, const QRef *s)
             }
             else
             {
-                snprintf(media, sizeof(media), "qimg%d.%s", idx, BytesExt(x->img, x->imgLen));
+                snprintf(media, sizeof(media), "qimg%d_%d.%s", sheetNo, idx, BytesExt(x->img, x->imgLen));
                 SXf(&rel, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\""
                           " Target=\"../media/%s\"/>", idx, media);
                 char part[64];
@@ -998,35 +1019,43 @@ static int BuildDrawing(OOZip *z, const QRef *s)
     SXs(&d, "</xdr:wsDr>");
     SXs(&rel, "</Relationships>");
 
-    OOZipSet(z, "xl/drawings/drawing1.xml", d.p, d.n);
-    OOZipSet(z, "xl/drawings/_rels/drawing1.xml.rels", rel.p, rel.n);
+    char part[64], rpart[80], rels[96];
+    snprintf(part, sizeof(part), "xl/drawings/drawing%d.xml", sheetNo);
+    snprintf(rpart, sizeof(rpart), "xl/drawings/_rels/drawing%d.xml.rels", sheetNo);
+    OOZipSet(z, part, d.p, d.n);
+    OOZipSet(z, rpart, rel.p, rel.n);
     SXFree(&d);
     SXFree(&rel);
 
-    CTXAddOverride(z, "/xl/drawings/drawing1.xml",
+    char ctPart[80];
+    snprintf(ctPart, sizeof(ctPart), "/xl/drawings/drawing%d.xml", sheetNo);
+    CTXAddOverride(z, ctPart,
                    "application/vnd.openxmlformats-officedocument.drawing+xml");
-    RelsUpsert(z, "xl/worksheets/_rels/sheet1.xml.rels", "rId100",
+    snprintf(rels, sizeof(rels), "xl/worksheets/_rels/sheet%d.xml.rels", sheetNo);
+    char tgt[64];
+    snprintf(tgt, sizeof(tgt), "../drawings/drawing%d.xml", sheetNo);
+    RelsUpsert(z, rels, "rId100",
                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
-               "../drawings/drawing1.xml");
+               tgt);
     return nimg;
 }
 
 
-/* 3.2：批注 —— 写 xl/comments1.xml + vmlDrawing1.vml */
-static int CmtAuthorId(const QRef *s, int i, wchar_t list[][24], int *n)
+/* 3.2：批注 —— 写 xl/commentsN.xml + vmlDrawingN.vml（3.3 一格多条合并成一条批注） */
+static int CmtAuthorId(const QRef *s, int i, wchar_t list[][32], int *n)
 {
     const wchar_t *a = s->cmts[i].author;
     for (int k = 0; k < *n; k++)
         if (wcscmp(list[k], a) == 0) return k;
     if (*n >= 16) return 0;
-    wcsncpy(list[*n], a, 23);
-    list[*n][23] = 0;
+    wcsncpy(list[*n], a, 31);
+    list[*n][31] = 0;
     return (*n)++;
 }
 
 static void BuildComments(const QRef *s, SX *x)
 {
-    wchar_t authors[16][24];
+    wchar_t authors[16][32];
     int na = 0;
     int ids[512];
     int ncm = s->ncmt > 512 ? 512 : s->ncmt;
@@ -1034,7 +1063,11 @@ static void BuildComments(const QRef *s, SX *x)
     SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
     SXs(x, "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
     SXs(x, "<authors>");
-    for (int i = 0; i < ncm; i++) ids[i] = CmtAuthorId(s, i, authors, &na);
+    for (int i = 0; i < ncm; i++)
+    {
+        if (QRefCmtAt(s, s->cmts[i].r, s->cmts[i].c) != i) { ids[i] = 0; continue; }
+        ids[i] = CmtAuthorId(s, i, authors, &na);
+    }
     for (int k = 0; k < na; k++)
     {
         SXs(x, "<author>");
@@ -1044,13 +1077,21 @@ static void BuildComments(const QRef *s, SX *x)
     SXs(x, "</authors><commentList>");
     for (int i = 0; i < ncm; i++)
     {
-        char cn[8], pref[200];
+        if (QRefCmtAt(s, s->cmts[i].r, s->cmts[i].c) != i) continue;
+        char cn[8], pref[240];
         ColName(s->cmts[i].c, cn);
         snprintf(pref, sizeof(pref), "<comment ref=\"%s%d\" authorId=\"%d\" shapeId=\"0\"><text>"
                  "<r><rPr><sz val=\"9\"/><rFont val=\"Tahoma\"/></rPr><t>", cn, s->cmts[i].r + 1, ids[i]);
         SXs(x, pref);
-        if (s->cmts[i].solved) SXs(x, "[已处理] ");
-        SXwEscX(x, s->cmts[i].text, -1);
+        int first = 1;
+        for (int k = i; k < ncm; k++)
+        {
+            if (s->cmts[k].r != s->cmts[i].r || s->cmts[k].c != s->cmts[i].c) continue;
+            if (!first) SXwEscX(x, L"\n", 1);
+            if (s->cmts[k].solved) SXs(x, "[已处理] ");
+            SXwEscX(x, s->cmts[k].text, -1);
+            first = 0;
+        }
         SXs(x, "</t></r></text></comment>");
     }
     SXs(x, "</commentList></comments>");
@@ -1065,9 +1106,12 @@ static void BuildVml(const QRef *s, SX *x)
     SXs(x, "<v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\""
             " path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/>"
             "<v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>");
+    int idx = 0;
     for (int i = 0; i < s->ncmt && i < 512; i++)
     {
+        if (QRefCmtAt(s, s->cmts[i].r, s->cmts[i].c) != i) continue;
         int r = s->cmts[i].r, c = s->cmts[i].c;
+        idx++;
         SXf(x, "<v:shape id=\"_x0000_s%d\" type=\"#_x0000_t202\""
                " style=\"position:absolute;margin-left:60pt;margin-top:2pt;width:108pt;"
                "height:59.25pt;z-index:%d;visibility:hidden\" fillcolor=\"#ffffe1\""
@@ -1078,7 +1122,7 @@ static void BuildVml(const QRef *s, SX *x)
                "<x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/>"
                "<x:Anchor>%d, 15, %d, 2, %d, 47, %d, 14</x:Anchor>"
                "<x:AutoFill>False</x:AutoFill><x:Row>%d</x:Row><x:Column>%d</x:Column>"
-               "</x:ClientData></v:shape>", 1025 + i, i + 1,
+               "</x:ClientData></v:shape>", 1024 + idx, idx,
                c + 1, r, c + 3, r + 3, r, c);
     }
     SXs(x, "</xml>");
@@ -1102,54 +1146,107 @@ int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
         baseN = base->n;
     }
 
-    SX sheet;
-    SXInit(&sheet);
-    int nimg = 0;
-    for (int r = 0; r < s->rows; r++)
-        for (int c = 0; c < s->cols; c++)
-        {
-            const QRefCellT *x = &s->c[(size_t)r * s->cols + c];
-            if (x->img && x->imgLen > 0) nimg++;
-        }
-    int ncmt = s->ncmt > 512 ? 512 : s->ncmt;
-    BuildSheet(s, &sheet, nimg > 0, ncmt > 0);
-    OOZipSet(&z, "xl/worksheets/sheet1.xml", sheet.p, sheet.n);
-    SXFree(&sheet);
+    int nsheet = (s->nslots > 0 && s->slots) ? s->nslots : 1;
+    if (nsheet > QREF_MAXSHEET) nsheet = QREF_MAXSHEET;
 
-    if (nimg > 0) BuildDrawing(&z, s);
+    if (OOZipFind(&z, "xl/styles.xml") < 0)
+        OOZipSet(&z, "xl/styles.xml", (unsigned char *)STYLES_X, (int)strlen(STYLES_X));
+    if (OOZipFind(&z, "[Content_Types].xml") < 0)
+        OOZipSet(&z, "[Content_Types].xml", (unsigned char *)CT_XLSX, (int)strlen(CT_XLSX));
+    if (OOZipFind(&z, "_rels/.rels") < 0)
+        OOZipSet(&z, "_rels/.rels", (unsigned char *)RELS_ROOT_X, (int)strlen(RELS_ROOT_X));
 
-    if (ncmt > 0)
+    SX wb, wr;
+    SXInit(&wb);
+    SXInit(&wr);
+    SXs(&wb, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+             "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+             " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+             "<sheets>");
+    SXs(&wr, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+
+    for (int i = 0; i < nsheet; i++)
     {
-        SX cm, vm;
-        SXInit(&cm);
-        SXInit(&vm);
-        BuildComments(s, &cm);
-        BuildVml(s, &vm);
-        OOZipSet(&z, "xl/comments1.xml", cm.p, cm.n);
-        OOZipSet(&z, "xl/drawings/vmlDrawing1.vml", vm.p, vm.n);
-        SXFree(&cm);
-        SXFree(&vm);
-        CTXAddOverride(&z, "/xl/comments1.xml",
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml");
-        CTXAddDefault(&z, "vml", "application/vnd.openxmlformats-officedocument.vmlDrawing");
-        RelsUpsert(&z, "xl/worksheets/_rels/sheet1.xml.rels", "rId101",
-                   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
-                   "../comments1.xml");
-        RelsUpsert(&z, "xl/worksheets/_rels/sheet1.xml.rels", "rId102",
-                   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing",
-                   "../drawings/vmlDrawing1.vml");
+        QRef tmp;
+        AsSheet(s, i, &tmp);
+
+        int nimg = 0;
+        for (int r = 0; r < tmp.rows; r++)
+            for (int c = 0; c < tmp.cols; c++)
+            {
+                const QRefCellT *x = &tmp.c[(size_t)r * tmp.cols + c];
+                if (x->img && x->imgLen > 0) nimg++;
+            }
+        int ncmt = tmp.ncmt > 512 ? 512 : tmp.ncmt;
+
+        SX sheet;
+        SXInit(&sheet);
+        BuildSheet(&tmp, &sheet, nimg > 0, ncmt > 0);
+        char part[64];
+        snprintf(part, sizeof(part), "xl/worksheets/sheet%d.xml", i + 1);
+        OOZipSet(&z, part, sheet.p, sheet.n);
+        SXFree(&sheet);
+
+        char ctPart[80];
+        snprintf(ctPart, sizeof(ctPart), "/xl/worksheets/sheet%d.xml", i + 1);
+        CTXAddOverride(&z, ctPart,
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+
+        if (nimg > 0) BuildDrawing(&z, &tmp, i + 1);
+
+        if (ncmt > 0)
+        {
+            SX cm, vm;
+            SXInit(&cm);
+            SXInit(&vm);
+            BuildComments(&tmp, &cm);
+            BuildVml(&tmp, &vm);
+            char cmPart[64], vmPart[80];
+            snprintf(cmPart, sizeof(cmPart), "xl/comments%d.xml", i + 1);
+            snprintf(vmPart, sizeof(vmPart), "xl/drawings/vmlDrawing%d.vml", i + 1);
+            OOZipSet(&z, cmPart, cm.p, cm.n);
+            OOZipSet(&z, vmPart, vm.p, vm.n);
+            SXFree(&cm);
+            SXFree(&vm);
+
+            char ctCmt[80];
+            snprintf(ctCmt, sizeof(ctCmt), "/xl/comments%d.xml", i + 1);
+            CTXAddOverride(&z, ctCmt,
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml");
+            CTXAddDefault(&z, "vml", "application/vnd.openxmlformats-officedocument.vmlDrawing");
+
+            char rels[96], tgt[64];
+            snprintf(rels, sizeof(rels), "xl/worksheets/_rels/sheet%d.xml.rels", i + 1);
+            snprintf(tgt, sizeof(tgt), "../comments%d.xml", i + 1);
+            RelsUpsert(&z, rels, "rId101",
+                       "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments", tgt);
+            snprintf(tgt, sizeof(tgt), "../drawings/vmlDrawing%d.vml", i + 1);
+            RelsUpsert(&z, rels, "rId102",
+                       "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing", tgt);
+        }
+
+        const wchar_t *nm = QRefSheetName(s, i);
+        wchar_t defnm[32];
+        if (!nm || !nm[0])
+        {
+            swprintf(defnm, 32, L"Sheet%d", i + 1);
+            nm = defnm;
+        }
+        SXs(&wb, "<sheet name=\"");
+        SXwEscX(&wb, nm, -1);
+        SXf(&wb, "\" sheetId=\"%d\" r:id=\"rId%d\"/>", i + 1, i + 1);
+        SXf(&wr, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\""
+                 " Target=\"worksheets/sheet%d.xml\"/>", i + 1, i + 1);
     }
 
-    if (OOZipFind(&z, "xl/workbook.xml") < 0)
-        OOZipSet(&z, "xl/workbook.xml", WB_XML, (int)strlen(WB_XML));
-    if (OOZipFind(&z, "xl/_rels/workbook.xml.rels") < 0)
-        OOZipSet(&z, "xl/_rels/workbook.xml.rels", WB_RELS, (int)strlen(WB_RELS));
-    if (OOZipFind(&z, "xl/styles.xml") < 0)
-        OOZipSet(&z, "xl/styles.xml", STYLES_X, (int)strlen(STYLES_X));
-    if (OOZipFind(&z, "[Content_Types].xml") < 0)
-        OOZipSet(&z, "[Content_Types].xml", CT_XLSX, (int)strlen(CT_XLSX));
-    if (OOZipFind(&z, "_rels/.rels") < 0)
-        OOZipSet(&z, "_rels/.rels", RELS_ROOT_X, (int)strlen(RELS_ROOT_X));
+    SXs(&wb, "</sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>");
+    SXf(&wr, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\""
+             " Target=\"styles.xml\"/></Relationships>", nsheet + 1);
+    OOZipSet(&z, "xl/workbook.xml", wb.p, wb.n);
+    OOZipSet(&z, "xl/_rels/workbook.xml.rels", wr.p, wr.n);
+    SXFree(&wb);
+    SXFree(&wr);
 
     int ok = OOZipWrite(&z, path);
     for (int i = baseN; i < z.n; i++) { free(z.e[i].name); free(z.e[i].data); }

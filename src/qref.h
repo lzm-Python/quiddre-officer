@@ -35,18 +35,19 @@ typedef struct {
     unsigned char vkind;  /* 0 数字 1 文本 2 布尔 3 错误 */
     unsigned char verr;   /* vkind==3 时的错误码 */
     unsigned char fmt;   /* 数字格式：0 常规 1 两位小数 2 千分位 3 百分比 4 货币 5 整数 */
+    unsigned char rev;   /* 3.3：修订标记 0 无 1 新增 2 删除 */
 } QRefCellT;
 
 typedef struct {
     int r1, c1, r2, c2;   /* 合并区左上 / 右下（含端点，0 基） */
 } QRefMerge;
 
-/* 3.2：单元格批注（一个格子一条） */
+/* 3.2：单元格批注（3.3 起一格可挂多条，正文上限 511 字） */
 typedef struct {
     int r, c;             /* 所在格子（0 基） */
     int solved;           /* 1 = 已处理 */
-    wchar_t author[24];
-    wchar_t text[256];
+    wchar_t author[32];
+    wchar_t text[512];
 } QRefCmt;
 
 #define QREF_MAXMERGE 64
@@ -65,6 +66,7 @@ typedef struct {
     unsigned char *hid;          /* 2.4：被筛选隐藏的行（rows 长，1 = 隐藏） */
     QRefCmt *cmts;               /* 3.2：这张表的批注 */
     int ncmt, cacmt;
+    int track;                   /* 3.3：这张表的修订开关 */
 } QRefSheet;
 
 typedef struct {
@@ -83,6 +85,7 @@ typedef struct {
     int cur;
     QRefCmt *cmts;               /* 3.2：当前表的批注 */
     int ncmt, cacmt;
+    int track;                   /* 3.3：当前表的修订开关（0 关 1 开） */
 } QRef;
 
 /* ---- 生命周期 ---- */
@@ -104,13 +107,25 @@ const unsigned char *QRefCellImagePtr(const QRef *s, int r, int c, int *len);
 void QRefClearCellImage(QRef *s, int r, int c);
 
 /* ---- 3.2 批注 ---- */
-int  QRefCmtAdd(QRef *s, int r, int c, const wchar_t *author, const wchar_t *text);
+int  QRefCmtAdd(QRef *s, int r, int c, const wchar_t *author, const wchar_t *text); /* 追加一条，返回该表批注总数 */
 int  QRefCmtCount(const QRef *s);
 const QRefCmt *QRefCmtRef(const QRef *s, int i);
-int  QRefCmtAt(const QRef *s, int r, int c);
+int  QRefCmtAt(const QRef *s, int r, int c);          /* 该格第一条的全局下标，无则 -1 */
+int  QRefCmtCountAt(const QRef *s, int r, int c);     /* 3.3：这一格挂了几条 */
+int  QRefCmtIdxAt(const QRef *s, int r, int c, int k);/* 3.3：这一格第 k 条（0 基）的全局下标 */
 int  QRefCmtDel(QRef *s, int i);
+int  QRefCmtDelLast(QRef *s, int r, int c);           /* 3.3：删这一格最后一条 */
 int  QRefCmtSolve(QRef *s, int i);
 void QRefCmtClear(QRef *s);
+
+/* ---- 3.3 表格修订 ---- */
+int  QRefRevCount(const QRef *s);                     /* 带上修订标记的格子数 */
+int  QRefCellRev(const QRef *s, int r, int c);        /* 0 无 1 新增 2 删除 */
+int  QRefRevMark(QRef *s, int r, int c, int kind);    /* 打标记，kind=0 清除 */
+int  QRefRevAcceptAll(QRef *s);                       /* 接受：新增转正、删除真删，返回处理格数 */
+int  QRefRevRejectAll(QRef *s);                       /* 拒绝：新增撤掉、删除复原，返回处理格数 */
+void QRefSetTrack(QRef *s, int on);
+int  QRefTrack(const QRef *s);
 
 /* ---- 行高（格里放图片时行会长高） ---- */
 int  QRefRowH(const QRef *s, int r);
@@ -163,7 +178,7 @@ int  QRefHiddenCount(const QRef *s);
 void QCalcNumStr(double v, wchar_t *out, int cap);
 
 /* ---- 存储 ---- */
-int  QRefSave(const QRef *s, const QREF_PATH *path);   /* QREF 4，UTF-8（读兼容 1/2/3） */
+int  QRefSave(const QRef *s, const QREF_PATH *path);   /* QREF 7，UTF-8（读兼容 1/2/3/4/5/6） */
 int  QRefLoad(QRef *s, const QREF_PATH *path);
 int  QRefTxtSave(const QRef *s, const QREF_PATH *path);/* TSV，给 Excel/WPS 吃 */
 

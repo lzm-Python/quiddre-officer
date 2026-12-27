@@ -36,6 +36,14 @@ static void Chk(const char *name, int ok)
     else { printf("  FAIL %s\n", name); fails++; }
 }
 
+static int CountSub(const char *s, const char *pat)
+{
+    int n = 0;
+    const char *p = s;
+    while ((p = strstr(p, pat)) != NULL) { n++; p += strlen(pat); }
+    return n;
+}
+
 static void ToPath(const char *u8, WPATH *out, int cap)
 {
     int n = (int)strlen(u8);
@@ -199,7 +207,7 @@ int main(int argc, char **argv)
         QDocFree(&b);
     }
 
-    /* ---- 7. 表格批注：QREF 6 往返 + XLSX comments1.xml ---- */
+    /* ---- 7. 表格批注：QREF / XLSX 往返 ---- */
     {
         QRef t;
         QRefInit(&t);
@@ -219,10 +227,10 @@ int main(int argc, char **argv)
 #else
         const char *pqp = pq;
 #endif
-        Chk("QREF 6 存盘", QRefSave(&t, pqp) == 1);
+        Chk("QREF 存盘", QRefSave(&t, pqp) == 1);
         QRef r2;
         QRefInit(&r2);
-        Chk("QREF 6 读回", QRefLoad(&r2, pqp) == 1);
+        Chk("QREF 读回", QRefLoad(&r2, pqp) == 1);
         Chk("读回批注数", QRefCmtCount(&r2) == 1);
         Chk("读回批注位置", r2.ncmt == 1 && r2.cmts[0].r == 1 && r2.cmts[0].c == 1);
         Chk("读回批注正文", r2.ncmt == 1 && wcscmp(r2.cmts[0].text, L"这个价含屏保吗") == 0);
@@ -257,6 +265,113 @@ int main(int argc, char **argv)
         Chk("批注已处理标记", r3.cmts[0].solved == 1);
         Chk("删批注", QRefCmtDel(&r3, 0) == 1 && QRefCmtCount(&r3) == 0);
         QRefFree(&r3);
+        QRefFree(&t);
+    }
+
+    /* ---- 8. 3.3：一格多条批注 / 长正文 / 表格修订 / 多表 xlsx ---- */
+    {
+        QRef t;
+        QRefInit(&t);
+        QRefSetCell(&t, 0, 0, L"品名");
+        QRefCmtAdd(&t, 0, 1, L"我", L"第一条");
+        QRefCmtAdd(&t, 0, 1, L"店长", L"第二条");
+        Chk("一格挂两条批注", QRefCmtCount(&t) == 2);
+        Chk("这一格计数两条", QRefCmtCountAt(&t, 0, 1) == 2);
+        Chk("按序号取下标", QRefCmtIdxAt(&t, 0, 1, 0) == 0 && QRefCmtIdxAt(&t, 0, 1, 1) == 1);
+        Chk("越界取第三条给 -1", QRefCmtIdxAt(&t, 0, 1, 2) == -1);
+        {
+            QRef td;
+            QRefInit(&td);
+            QRefCmtAdd(&td, 0, 1, L"我", L"甲");
+            QRefCmtAdd(&td, 0, 1, L"店长", L"乙");
+            Chk("删这一格最后一条", QRefCmtDelLast(&td, 0, 1) == 1 && QRefCmtCount(&td) == 1);
+            Chk("再删到空", QRefCmtDelLast(&td, 0, 1) == 1 && QRefCmtCount(&td) == 0);
+            Chk("空后再删返回 0", QRefCmtDelLast(&td, 0, 1) == 0);
+            QRefFree(&td);
+        }
+
+        wchar_t longT[400];
+        for (int k = 0; k < 300; k++) longT[k] = (wchar_t)(L'甲' + (k % 5));
+        longT[300] = 0;
+        QRefCmtAdd(&t, 1, 2, L"店长", longT);
+        Chk("300 字批注存进来了", QRefCmtCount(&t) == 3 && QRefCmtRef(&t, 2) &&
+            wcslen(QRefCmtRef(&t, 2)->text) == 300);
+
+        QRefSetTrack(&t, 1);
+        QRefRevMark(&t, 1, 1, 1);
+        QRefSetCell(&t, 1, 1, L"新增格");
+        QRefRevMark(&t, 2, 1, 2);
+        QRefSetCell(&t, 2, 1, L"待删格");
+        Chk("修订开关记到", QRefTrack(&t) == 1);
+        Chk("两个格子带标记", QRefRevCount(&t) == 2);
+        Chk("标记类型读得对", QRefCellRev(&t, 1, 1) == 1 && QRefCellRev(&t, 2, 1) == 2);
+
+        char pq2[512];
+        snprintf(pq2, sizeof(pq2), "%s/t33b.qref", dir);
+        wchar_t wq2[600];
+        ToWide(pq2, wq2, 600);
+#ifdef _WIN32
+        const wchar_t *pqp2 = wq2;
+#else
+        const char *pqp2 = pq2;
+#endif
+        Chk("QREF 7 存", QRefSave(&t, pqp2) == 1);
+        {
+            FILE *f = fopen(pq2, "rb");
+            char hd[8] = "";
+            int ok2 = 0;
+            if (f) { ok2 = fread(hd, 1, 6, f) == 6; fclose(f); }
+            Chk("文件头是 QREF 7", ok2 && !strncmp(hd, "QREF 7", 6));
+        }
+        QRef l1;
+        QRefInit(&l1);
+        Chk("QREF 7 读", QRefLoad(&l1, pqp2) == 1);
+        Chk("读回多条批注", QRefCmtCount(&l1) == 3 && QRefCmtCountAt(&l1, 0, 1) == 2);
+        Chk("读回 300 字长批注", l1.ncmt == 3 && QRefCmtRef(&l1, 2) &&
+            wcslen(QRefCmtRef(&l1, 2)->text) == 300);
+        Chk("读回修订开关", QRefTrack(&l1) == 1);
+        Chk("读回两个修订标记", QRefRevCount(&l1) == 2 &&
+            QRefCellRev(&l1, 1, 1) == 1 && QRefCellRev(&l1, 2, 1) == 2);
+        Chk("接受全部处理两格", QRefRevAcceptAll(&l1) == 2);
+        Chk("接受后删除格清空、新增格保留", QRefCellLen(&l1, 2, 1) == 0 &&
+            QRefCellLen(&l1, 1, 1) > 0 && QRefRevCount(&l1) == 0);
+        QRefFree(&l1);
+
+        QRef l2;
+        QRefInit(&l2);
+        Chk("再读一遍给拒绝", QRefLoad(&l2, pqp2) == 1);
+        Chk("拒绝全部处理两格", QRefRevRejectAll(&l2) == 2);
+        Chk("拒绝后新增格清空、删除格复原", QRefCellLen(&l2, 1, 1) == 0 &&
+            wcscmp(QRefCell(&l2, 2, 1), L"待删格") == 0 && QRefRevCount(&l2) == 0);
+        QRefFree(&l2);
+
+        /* 多工作表：每张表各带批注，导出后各有 commentsN.xml */
+        QRefCmtAdd(&t, 0, 1, L"店长", L"另一条并列批注");
+        QRefSheetAdd(&t, L"第二表");
+        QRefSetCell(&t, 0, 0, L"分店");
+        QRefCmtAdd(&t, 0, 0, L"店长", L"第二表的批注");
+        char px2[512];
+        snprintf(px2, sizeof(px2), "%s/t33b.xlsx", dir);
+        Chk("多表 XLSX 导出", OOXlsxExport(&t, px2, NULL) == 1);
+        {
+            OOZip zz;
+            int okz = OOZipRead(&zz, px2);
+            Chk("xlsx 能当 zip 读", okz == 1);
+            if (okz)
+            {
+                int n = 0;
+                const char *wbx = OOZipText(&zz, "xl/workbook.xml", &n);
+                Chk("workbook 列了两张表", wbx && strstr(wbx, "第二表") && strstr(wbx, "r:id=\"rId2\""));
+                Chk("包里有 sheet2.xml", OOZipFind(&zz, "xl/worksheets/sheet2.xml") >= 0);
+                Chk("包里有 comments2.xml", OOZipFind(&zz, "xl/comments2.xml") >= 0);
+                const char *c1 = OOZipText(&zz, "xl/comments1.xml", &n);
+                const char *c2 = OOZipText(&zz, "xl/comments2.xml", &n);
+                Chk("第一表批注合并在同一格", c1 && CountSub(c1, "ref=\"B1\"") == 1 &&
+                    strstr(c1, "第一条") && strstr(c1, "另一条并列批注"));
+                Chk("第二表批注在自己那份里", c2 && strstr(c2, "第二表的批注") != NULL);
+                OOZipFree(&zz);
+            }
+        }
         QRefFree(&t);
     }
 
