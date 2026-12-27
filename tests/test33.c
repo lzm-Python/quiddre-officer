@@ -372,6 +372,23 @@ int main(int argc, char **argv)
                 OOZipFree(&zz);
             }
         }
+
+        /* 3.4：同一包读回 —— 两张表、第二表内容与批注、第一表的修订与开关都要回来 */
+        {
+            QRef rd;
+            Chk("xlsx 多表读回", OOXlsxImport(&rd, px2) == 1);
+            Chk("读回两张表", QRefSheetCount(&rd) == 2);
+            Chk("第二张表名带回来", wcscmp(QRefSheetName(&rd, 1), L"第二表") == 0);
+            Chk("第一张表是当前表", QRefSheetCur(&rd) == 0);
+            Chk("修订开关带回来", QRefTrack(&rd) == 1);
+            Chk("修订格数带回来", QRefRevCount(&rd) == 2);
+            Chk("新增格还原", QRefCellRev(&rd, 1, 1) == 1);
+            Chk("删除格还原", QRefCellRev(&rd, 2, 1) == 2 && QRefCellLen(&rd, 2, 1) > 0);
+            Chk("切到第二表内容还在", QRefSheetSelect(&rd, 1) == 1 &&
+                wcscmp(QRefCell(&rd, 0, 0), L"分店") == 0);
+            Chk("第二表批注带回来", QRefCmtCountAt(&rd, 0, 0) == 1);
+            QRefFree(&rd);
+        }
         QRefFree(&t);
     }
 

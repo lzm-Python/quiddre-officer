@@ -6,6 +6,34 @@
 
 ## 当前状态
 
+**3.4 — 收掉 3.3 剩下的两处（Windows / Linux 同一版号）**
+
+3.3 交付时留了两处没做透：xlsx 只读第一个工作表、表格修订只活在 QREF 和界面里。3.4 把这两处一起补上。
+
+### 一、xlsx 读入全部工作表
+
+- 新增 `LoadSheetList`：从 `xl/workbook.xml` 的 `<sheet name= r:id=>` 取表名，再去 `xl/_rels/workbook.xml.rels` 把 rId 换成部件路径（相对 `xl/` 解析），最多 `QREF_MAXSHEET` 张。
+- 新增 `ReadOneSheet`：把原来只处理 sheet1 的那套（量行列、列宽、行高、合并、格内图片、批注）收成一个函数，按表逐个读进 `QRef` 的工作表槽；读完 `QRefSheetRename` 保留原表名，最后 `QRefSheetSelect(0)` 回到第一张。
+- 批注改成按表读：`XlsxReadComments` 不再扫全包第一个 `comments*.xml`，而是从当前 sheet 的 rels 找它自己的 `comments` 关系，多表各挂各的。
+- 读不到 `workbook.xml` 时退回原来的 `PickSheet`（sheet1 或第一个工作表），老包照旧能读。
+
+### 二、表格修订写进 xlsx
+
+- Excel 没有单元格级的修订模型，硬造 `w:ins` 那套没有对应物，所以走私有扩展：`BuildSheet` 在工作表末尾写 `<extLst><ext uri="{7D1A3C64-…}" xmlns:qr="https://quiddre.dev/ns/rev"><qr:revs>r,c,k;…</qr:revs><qr:track>0/1</qr:track></ext></extLst>`。
+- 读入时 `XlsxReadRevs` 认这段，`QRefRevMark` 逐格还原、`QRefSetTrack` 还原修订开关。往返测试里两张表的包读回来，修订开关、两格修订、表名、第二表内容与批注全部对得上。
+- 口径说明：这段是 Quiddre 私有扩展，Excel / WPS 打开时忽略、不影响显示，但它们重新保存后可能把这段删掉；要长久保留修订，存 `.qref`（`QREF 7`）或 `.xlsx` 后别再让 Excel 另存。
+- 顺手修了多表导出时每张表都写 `tabSelected="1"` 的小毛病，现在只有第一张表带选中标记，其余是普通 `sheetView`。
+
+### 三、自检
+
+- `tests/test33.c`：98 项，双端 `ALL OK`。新增十项：多表 xlsx 读回、读回两张表、第二张表名、当前表是第一张、修订开关、修订格数、新增格还原、删除格还原、切到第二表内容还在、第二表批注带回来。
+- 无头 `--sheet-demo` 现在会多造一张「第二表」（A1=分店、A2=南山、A1 一条批注），打 `sheet-demo cmt=2 cell2=2 rev=2 track=1 sheet=2`；`--sheet2` 启动即停在第二张表，方便截图。
+- 截图 `ui34.png`（1360×940，切到「第二表」后的表格视图，A1 带批注红三角，上方仍是表格页命令组）。
+
+**上一版 3.3 记录如下。**
+
+## 当前状态
+
 **3.3 — 修 3.2 的四个边界（Windows / Linux 同一版号）**
 
 3.2 交付时自己列了四处「还没做透」的边界，3.3 按那张清单收干净，不添新功能。

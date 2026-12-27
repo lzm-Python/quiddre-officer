@@ -1,7 +1,7 @@
 /*
  * ooxlsx.c - XLSX ↔ QRef 双向
  *
- *   读：xl/worksheets/sheet1.xml（或第一个 sheet）+ sharedStrings，行列、列宽、行高搬进 QRef。
+ *   读：workbook.xml 里的全部 worksheet + sharedStrings，行列、列宽、行高搬进 QRef 的工作表槽。
  *   写：QRef 写回 sheet1.xml（inlineStr，避免共享字符串表）；
  *       base 非空时保留原包其它部件，只换工作表。
  *   不支持：公式、样式、图表、合并单元格、单元格图片（本版只搬文字/数字/宽高）。
@@ -135,6 +135,75 @@ static const char *PickSheet(const OOZip *z)
             strstr(z->e[i].name, ".xml") && strstr(z->e[i].name, "_rels") == NULL)
             return z->e[i].name;
     return NULL;
+}
+
+static void ResolvePart(const char *baseDir, const char *target, char *out, int cap);
+
+/* 3.4：属性值反转义（TextBetween 会解 &amp; 一类实体） */
+static void UnAttr(const char *seg, const char *name, char *buf, int cap)
+{
+    char raw[600];
+    raw[0] = 0;
+    AttrS(seg, name, raw, sizeof(raw));
+    buf[0] = 0;
+    if (raw[0]) TextBetween(raw, raw + strlen(raw), buf, cap);
+}
+
+typedef struct { char nm[80]; char part[400]; } WSheetT;
+
+/* 3.4：从 workbook.xml + 它的 rels 取全部工作表的「名字 → 部件路径」 */
+static int LoadSheetList(const OOZip *z, WSheetT *out, int cap)
+{
+    int wn = 0, rn = 0;
+    const char *wb = OOZipText(z, "xl/workbook.xml", &wn);
+    if (!wb || wn <= 0) return 0;
+    const char *rels = OOZipText(z, "xl/_rels/workbook.xml.rels", &rn);
+
+    int n = 0;
+    const char *p = wb;
+    while (n < cap && (p = strstr(p, "<sheet ")) != NULL)
+    {
+        const char *e = strstr(p, "/>");
+        if (!e) break;
+        char seg[700];
+        int sl = (int)(e - p);
+        if (sl <= 0 || sl >= (int)sizeof(seg)) { p = e + 2; continue; }
+        memcpy(seg, p, (size_t)sl);
+        seg[sl] = 0;
+
+        char nm[160], rid[64], tgt[400];
+        nm[0] = rid[0] = tgt[0] = 0;
+        UnAttr(seg, "name=", nm, sizeof(nm));
+        AttrS(seg, "r:id=", rid, sizeof(rid));
+
+        if (nm[0] && rels && rid[0])
+        {
+            for (const char *q = rels; (q = strstr(q, "<Relationship ")) != NULL; q += 14)
+            {
+                const char *qe = strstr(q, "/>");
+                if (!qe) break;
+                char b[900];
+                int bl = (int)(qe - q);
+                if (bl <= 0 || bl >= (int)sizeof(b)) continue;
+                memcpy(b, q, (size_t)bl);
+                b[bl] = 0;
+                char id[64], t[300];
+                id[0] = t[0] = 0;
+                AttrS(b, "Id=", id, sizeof(id));
+                AttrS(b, "Target=", t, sizeof(t));
+                if (strcmp(id, rid) != 0 || !t[0]) continue;
+                ResolvePart("xl", t, tgt, sizeof(tgt));
+                break;
+            }
+        }
+        if (!nm[0]) { p = e + 2; continue; }
+        snprintf(out[n].nm, sizeof(out[n].nm), "%s", nm);
+        if (tgt[0]) snprintf(out[n].part, sizeof(out[n].part), "%s", tgt);
+        else snprintf(out[n].part, sizeof(out[n].part), "xl/worksheets/sheet%d.xml", n + 1);
+        n++;
+        p = e + 2;
+    }
+    return n;
 }
 
 /* sharedStrings：把每个 <si> 的 <t> 文本收进数组 */
@@ -356,17 +425,47 @@ static void XlsxReadImages(QRef *s, const OOZip *z, const char *sheetName)
 }
 
 
-/* 3.2：批注 —— 读 xl/comments*.xml */
-static void XlsxReadComments(QRef *s, const OOZip *z)
+/* 3.4：批注按工作表走 —— 从 sheet 的 rels 找它自己的 comments 部件 */
+static void XlsxReadComments(QRef *s, const OOZip *z, const char *sheetPart)
 {
+    if (!sheetPart || !*sheetPart) return;
+
+    char dir[200];
+    snprintf(dir, sizeof(dir), "%s", sheetPart);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return;
+    *slash = 0;
+    const char *leaf = slash + 1;
+
+    char relPath[400];
+    snprintf(relPath, sizeof(relPath), "%s/_rels/%s.rels", dir, leaf);
+    int rn = 0;
+    const char *rels = OOZipText(z, relPath, &rn);
+    if (!rels) return;
+
+    char partBuf[400];
     const char *part = NULL;
-    for (int i = 0; i < z->n; i++)
+    for (const char *p = rels; (p = strstr(p, "<Relationship ")) != NULL; p += 14)
     {
-        const char *nm = z->e[i].name;
-        if (nm && strncmp(nm, "xl/comments", 11) == 0 && strstr(nm, ".xml"))
-        { part = nm; break; }
+        const char *e = strstr(p, "/>");
+        if (!e) break;
+        char body[900];
+        int bl = (int)(e - p);
+        if (bl <= 0 || bl >= (int)sizeof(body)) continue;
+        memcpy(body, p, (size_t)bl);
+        body[bl] = 0;
+        char typ[400], tgt[300];
+        typ[0] = tgt[0] = 0;
+        AttrS(body, "Type=", typ, sizeof(typ));
+        AttrS(body, "Target=", tgt, sizeof(tgt));
+        const char *tail = strrchr(typ, '/');
+        if (!tail || strcmp(tail + 1, "comments") != 0 || !tgt[0]) continue;
+        ResolvePart(dir, tgt, partBuf, sizeof(partBuf));
+        part = partBuf;
+        break;
     }
     if (!part) return;
+
     int n = 0;
     const char *raw = OOZipText(z, part, &n);
     if (!raw || n <= 0) return;
@@ -430,22 +529,41 @@ static void XlsxReadComments(QRef *s, const OOZip *z)
     free(x);
 }
 
-int OOXlsxImport(QRef *s, const char *path){
-
-    OOZip z;
-    if (!OOZipRead(&z, path)) return 0;
-
-    const char *sheetName = PickSheet(&z);
-    int xn = 0;
-    const char *xml = sheetName ? OOZipText(&z, sheetName, &xn) : NULL;
-    if (!xml)
+/* 3.4：修订随 xlsx 走 —— 本程序写出的表在 worksheet 的 extLst 里带一份 qr:revs */
+static void XlsxReadRevs(QRef *s, const char *xml)
+{
+    const char *p = strstr(xml, "<qr:revs>");
+    if (p)
     {
-        OOZipFree(&z);
-        return 0;
+        const char *e = strstr(p, "</qr:revs>");
+        if (e)
+        {
+            const char *q = p + 9;
+            while (q < e)
+            {
+                int r = 0, c = 0, k = 0;
+                if (sscanf(q, "%d,%d,%d;", &r, &c, &k) != 3) break;
+                if (k > 0) QRefRevMark(s, r, c, k);
+                const char *semi = strchr(q, ';');
+                if (!semi || semi >= e) break;
+                q = semi + 1;
+            }
+        }
     }
+    const char *t = strstr(xml, "<qr:track>");
+    if (t)
+    {
+        const char *gt = strchr(t, '>');
+        if (gt) QRefSetTrack(s, atoi(gt + 1));
+    }
+}
 
-    char **shared = NULL;
-    int nshared = LoadShared(&z, &shared);
+/* 3.4：单个 worksheet 部件读进当前表 */
+static int ReadOneSheet(QRef *s, const OOZip *z, const char *part, char **shared, int nshared)
+{
+    int xn = 0;
+    const char *xml = OOZipText(z, part, &xn);
+    if (!xml) return 0;
 
     /* 先量尺寸：最大行号、最大列号 */
     int maxRow = 0, maxCol = 0;
@@ -453,7 +571,9 @@ int OOXlsxImport(QRef *s, const char *path){
     {
         int r = 0;
         if (AttrI(p, "r=", &r) && r > maxRow) maxRow = r;
-        for (const char *c = p; (c = strstr(c, "<c ")) != NULL && c < strstr(p, "</row>"); c += 3)
+        const char *rowEnd = strstr(p, "</row>");
+        if (!rowEnd) rowEnd = p + strlen(p);
+        for (const char *c = p; (c = strstr(c, "<c ")) != NULL && c < rowEnd; c += 3)
         {
             char ref[32];
             AttrS(c, "r=", ref, sizeof(ref));
@@ -467,7 +587,6 @@ int OOXlsxImport(QRef *s, const char *path){
     if (maxCol >= QREF_MAXCOL) maxCol = QREF_MAXCOL - 1;
     if (maxCol < QREF_MINCOL - 1) maxCol = QREF_MINCOL - 1;
 
-    QRefInit(s);
     QRefReset(s, maxRow, maxCol + 1);
     for (int c = 0; c <= maxCol; c++) s->cw[c] = QREF_DEFCOLW;
 
@@ -506,9 +625,6 @@ int OOXlsxImport(QRef *s, const char *path){
 
         for (const char *c = p; (c = strstr(c, "<c ")) != NULL && c < rowEnd; c += 3)
         {
-            /* 3.0 修：属性 / 子标签一律只在本格范围内找。
-               原来直接 AttrS(c,...) 会一路搜到后面格子，A1 这种没写 t= 的
-               数字格会被误认成 B1 的 inlineStr，公式格的 <f> 又被当成文本读。 */
             const char *cellEnd = strstr(c, "</c>");
             if (!cellEnd || cellEnd > rowEnd) cellEnd = rowEnd;
 
@@ -552,7 +668,6 @@ int OOXlsxImport(QRef *s, const char *path){
             }
             else
             {
-                /* str / b / e / 无 t（数字、公式缓存值）都从 <v> 取 */
                 char *v = strstr(seg, "<v>");
                 if (v)
                 {
@@ -569,10 +684,7 @@ int OOXlsxImport(QRef *s, const char *path){
         }
     }
 
-    for (int i = 0; i < nshared; i++) free(shared[i]);
-    free(shared);
-
-    /* 合并单元格：<mergeCells><mergeCell ref="A1:B2"/>… */
+    /* 合并单元格 */
     for (const char *p = xml; (p = strstr(p, "<mergeCell ")) != NULL; p += 11)
     {
         char ref[40];
@@ -596,9 +708,59 @@ int OOXlsxImport(QRef *s, const char *path){
             QRefAddMerge(s, r1 - 1, c1, r2 - 1, c2);
     }
 
-            XlsxReadImages(s, &z, sheetName);
-    XlsxReadComments(s, &z);
+    XlsxReadImages(s, z, part);
+    XlsxReadComments(s, z, part);
+    XlsxReadRevs(s, xml);
+    return 1;
+}
 
+int OOXlsxImport(QRef *s, const char *path){
+
+    OOZip z;
+    if (!OOZipRead(&z, path)) return 0;
+
+    WSheetT sheets[QREF_MAXSHEET];
+    int nsheet = LoadSheetList(&z, sheets, QREF_MAXSHEET);
+    if (nsheet <= 0)
+    {
+        const char *one = PickSheet(&z);
+        if (!one) { OOZipFree(&z); return 0; }
+        snprintf(sheets[0].nm, sizeof(sheets[0].nm), "%s", "工作表1");
+        snprintf(sheets[0].part, sizeof(sheets[0].part), "%s", one);
+        nsheet = 1;
+    }
+    if (nsheet > QREF_MAXSHEET) nsheet = QREF_MAXSHEET;
+
+    char **shared = NULL;
+    int nshared = LoadShared(&z, &shared);
+
+    QRefInit(s);
+    int got = 0;
+    for (int i = 0; i < nsheet; i++)
+    {
+        wchar_t nm[80];
+        U8ToW(sheets[i].nm, nm, 80);
+        if (i > 0 && QRefSheetAdd(s, nm) < 0) break;
+        if (!ReadOneSheet(s, &z, sheets[i].part, shared, nshared))
+        {
+            if (i == 0)
+            {
+                for (int k = 0; k < nshared; k++) free(shared[k]);
+                free(shared);
+                QRefFree(s);
+                OOZipFree(&z);
+                return 0;
+            }
+            break;
+        }
+        QRefSheetRename(s, s->cur, nm);
+        got++;
+    }
+
+    if (got > 1 && s->cur != 0) QRefSheetSelect(s, 0);
+
+    for (int i = 0; i < nshared; i++) free(shared[i]);
+    free(shared);
     OOZipFree(&z);
     return 1;
 }
@@ -794,7 +956,7 @@ static void ColName(int c, char *out)
     out[n] = 0;
 }
 
-static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt)
+static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt, int isFirst)
 {
     SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
     SXs(x, "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
@@ -803,9 +965,14 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt)
     ColName(0, c1);
     ColName(s->cols - 1, c2);
     SXf(x, "<dimension ref=\"%s1:%s%d\"/>", c1, c2, s->rows);
-    SXs(x, "<sheetViews><sheetView workbookViewId=\"0\" tabSelected=\"1\">"
-            "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>"
-            "</sheetView></sheetViews>");
+    if (isFirst)
+        SXs(x, "<sheetViews><sheetView workbookViewId=\"0\" tabSelected=\"1\">"
+                "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>"
+                "</sheetView></sheetViews>");
+    else
+        SXs(x, "<sheetViews><sheetView workbookViewId=\"0\">"
+                "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>"
+                "</sheetView></sheetViews>");
     SXs(x, "<sheetFormatPr defaultRowHeight=\"15\"/>");
 
     /* 列宽 */
@@ -891,6 +1058,23 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt)
     }
     if (hasDrawing) SXs(x, "<drawing r:id=\"rId100\"/>");
     if (hasCmt) SXs(x, "<legacyDrawing r:id=\"rId102\"/>");
+
+    /* 3.4：单元格修订随表走 —— 放进 extLst，Excel 打开时忽略，本程序读回时还原 */
+    int nrev = QRefRevCount(s);
+    if (nrev > 0)
+    {
+        SXs(x, "<extLst><ext uri=\"{7D1A3C64-5E1B-4B2A-9C11-51F0A0B1C2D3}\""
+                " xmlns:qr=\"https://quiddre.dev/ns/rev\"><qr:revs>");
+        for (int r = 0; r < s->rows; r++)
+            for (int c = 0; c < s->cols; c++)
+            {
+                int k = QRefCellRev(s, r, c);
+                if (k > 0) SXf(x, "%d,%d,%d;", r, c, k);
+            }
+        SXs(x, "</qr:revs>");
+        SXf(x, "<qr:track>%d</qr:track>", QRefTrack(s));
+        SXs(x, "</ext></extLst>");
+    }
     SXs(x, "</worksheet>");
 }
 
@@ -1182,7 +1366,7 @@ int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
 
         SX sheet;
         SXInit(&sheet);
-        BuildSheet(&tmp, &sheet, nimg > 0, ncmt > 0);
+        BuildSheet(&tmp, &sheet, nimg > 0, ncmt > 0, i == 0);
         char part[64];
         snprintf(part, sizeof(part), "xl/worksheets/sheet%d.xml", i + 1);
         OOZipSet(&z, part, sheet.p, sheet.n);

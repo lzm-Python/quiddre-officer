@@ -6900,14 +6900,23 @@ int main(int argc, char **argv)
             QRefSetTrack(&g_sheet, 1);
             QRefRevMark(&g_sheet, 3, 3, 1);
             QRefRevMark(&g_sheet, 4, 2, 2);
+            /* 3.4：再放一张表，验证多表读写与切换 */
+            QRefSheetAdd(&g_sheet, L"第二表");
+            QRefSetCell(&g_sheet, 0, 0, L"分店");
+            QRefSetCell(&g_sheet, 1, 0, L"南山");
+            QRefCmtAdd(&g_sheet, 0, 0, L"店长", L"第二表的批注");
+            QRefSheetSelect(&g_sheet, 0);
+            for (int a2 = 1; a2 < argc; a2++) if (!strcmp(argv[a2], "--sheet2")) QRefSheetSelect(&g_sheet, 1);
+
             g_sheet.cr = 2;
             g_sheet.cc = 1;
             g_sheet.ce = 0;
             g_sheet.dirty = 1;
             g_tab = TAB_REVIEW;
-            fprintf(stderr, "sheet-demo cmt=%d cell2=%d rev=%d track=%d\n",
+            fprintf(stderr, "sheet-demo cmt=%d cell2=%d rev=%d track=%d sheet=%d\n",
                     g_sheet.ncmt, QRefCmtCountAt(&g_sheet, 1, 3),
-                    QRefRevCount(&g_sheet), QRefTrack(&g_sheet));
+                    QRefRevCount(&g_sheet), QRefTrack(&g_sheet),
+                    QRefSheetCount(&g_sheet));
         }
         else if (!strcmp(argv[i], "--demo"))
         {

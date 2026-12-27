@@ -55,7 +55,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.2"
+#define APP_VER L"3.4"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -292,6 +292,12 @@ static wchar_t g_sheetFile[MAX_PATH] = L"";
 static int     g_sheetScroll  = 0;        /* 纵向滚动 px */
 static int     g_sheetScrollX = 0;        /* 横向滚动 px */
 static int     g_sheetInited  = 0;
+
+/* 3.3：修订开关分文档与表格两套，按当前页确定读哪一套 */
+static int TrackOn(void)
+{
+    return g_pageTab == 1 ? QRefTrack(&g_sheet) : g_doc.track;
+}
 
 /* QRSL 幻灯片状态 */
 static QSl     g_deck;
@@ -1362,7 +1368,8 @@ static const wchar_t *MRG_NAME[3] = { L"常规 96 · 96", L"窄 48 · 48", L"宽
 
 static BOOL TabEnabled(int i)
 {
-    if (g_pageTab == 1 || g_pageTab == 2) return (i == TAB_FILE || i == TAB_TBL || i == TAB_VIEW);
+    if (g_pageTab == 1) return (i == TAB_FILE || i == TAB_TBL || i == TAB_VIEW || i == TAB_REVIEW);
+    if (g_pageTab == 2) return (i == TAB_FILE || i == TAB_TBL || i == TAB_VIEW);
     return TRUE;
 }
 
@@ -1529,7 +1536,7 @@ static void LayoutRibbon(void)
         RibGroup(TAB_REVIEW, s, x - 6, L"批注");
 
         x += 8; s = x;
-        swprintf(g_trackLabel, 24, L"修订：%s", g_doc.track ? L"开" : L"关");
+        swprintf(g_trackLabel, 24, L"修订：%s", TrackOn() ? L"开" : L"关");
         RibBig(TAB_REVIEW, &x, yb, IC_TRACK, g_trackLabel, ID_TRACK);
         RibGroup(TAB_REVIEW, s, x - 6, L"修订模式");
 
@@ -1595,7 +1602,25 @@ static void LayoutRibbon(void)
         RibBig(TAB_TBL, &x, yb, IC_MERGE_R, L"合并右",   ID_SH_MRGR);
         RibBig(TAB_TBL, &x, yb, IC_MERGE_D, L"合并下",   ID_SH_MRGD);
         RibBig(TAB_TBL, &x, yb, IC_BORDER,  L"拆开合并", ID_SH_UNMGR);
-        RibGroup(TAB_TBL, s, x - 6, L"图表与合并");    }
+        RibGroup(TAB_TBL, s, x - 6, L"图表与合并");
+
+        /* 3.3：表格也进审阅页，批注与单元格修订在同一处 */
+        x = 12; s = x;
+        RibBig(TAB_REVIEW, &x, yb, IC_CMT,     L"插入批注", ID_CMT_ADD);
+        RibBig(TAB_REVIEW, &x, yb, IC_CMT_LST, L"批注列表", ID_CMT_LST);
+        RibBig(TAB_REVIEW, &x, yb, IC_CMT_DEL, L"删除批注", ID_CMT_DEL);
+        RibGroup(TAB_REVIEW, s, x - 6, L"批注");
+        x += 8; s = x;
+        swprintf(g_trackLabel, 24, L"修订：%s", TrackOn() ? L"开" : L"关");
+        RibBig(TAB_REVIEW, &x, yb, IC_TRACK, g_trackLabel, ID_TRACK);
+        RibGroup(TAB_REVIEW, s, x - 6, L"修订模式");
+        x += 8; s = x;
+        RibStack(TAB_REVIEW, x, yb, 100, 2, (const MDef[]){
+            { IC_REV_ACC, L"接受全部", ID_REV_ACC },
+            { IC_REV_REJ, L"拒绝全部", ID_REV_REJ } });
+        x += 106;
+        RibGroup(TAB_REVIEW, s, x - 6, L"修订处理");
+    }
     else
     {
         RibBig(TAB_TBL, &x, yb, IC_PAGE,   L"加一页",   ID_SL_ADD);
@@ -2356,6 +2381,9 @@ static void ShCellDraw(HDC dc, int r, int c, int x, int y, int w, int rh)
 {
     int cur = (r == g_sheet.cr && c == g_sheet.cc);
     FillBox(dc, x, y, w, rh, cur ? C_WASH : C_WHITE);
+    int rv = QRefCellRev(&g_sheet, r, c);
+    if (rv == 1) FillBox(dc, x, y, w, rh, RGB(233, 247, 236));
+    else if (rv == 2) FillBox(dc, x, y, w, rh, RGB(252, 240, 239));
     if (QRefCmtAt(&g_sheet, r, c) >= 0)
     {
         /* 3.2：有批注的格子右上角一个小红三角 */
@@ -2377,10 +2405,24 @@ static void ShCellDraw(HDC dc, int r, int c, int x, int y, int w, int rh)
     const wchar_t *t = QRefDisp(&g_sheet, r, c, dbuf, 256);
     if (t[0])
     {
+        int tw = 0;
         int s2 = SaveDC(dc);
         IntersectClipRect(dc, x + 1, y, x + w - 1, y + rh);
-        DrawLabel(dc, g_fontDoc, C_INK, t, x + 5, y, w - 8, rh,
+        DrawLabel(dc, g_fontDoc, rv == 2 ? RGB(152, 148, 144) : C_INK, t, x + 5, y, w - 8, rh,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (rv == 2)
+        {
+            RECT rcT;
+            SetRect(&rcT, x + 4, y, x + w - 6, y + rh);
+            tw = DrawTextW(dc, t, -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_CALCRECT);
+            if (tw > w - 10) tw = w - 10;
+            HPEN pn = CreatePen(PS_SOLID, 1, RGB(176, 60, 60));
+            HGDIOBJ op = SelectObject(dc, pn);
+            MoveToEx(dc, x + 5, y + rh / 2, NULL);
+            LineTo(dc, x + 5 + tw, y + rh / 2);
+            SelectObject(dc, op);
+            DeleteObject(pn);
+        }
         RestoreDC(dc, s2);
     }
     int il = 0;
@@ -3043,11 +3085,20 @@ static void ShPaste(void)
     ShAfterEdit();
 }
 
+/* 3.3：修订开时，动过的格子打「新增」标记 */
+static void ShTouch(void)
+{
+    if (!QRefTrack(&g_sheet)) return;
+    if (QRefCellRev(&g_sheet, g_sheet.cr, g_sheet.cc) == 2) return;
+    QRefRevMark(&g_sheet, g_sheet.cr, g_sheet.cc, 1);
+}
+
 static void ShChar(wchar_t ch)
 {
     wchar_t s[2] = { ch, 0 };
     QRefInsert(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce, s, 1);
     g_sheet.ce++;
+    ShTouch();
     g_caretOn = 1;
     ShAfterEdit();
 }
@@ -3058,6 +3109,7 @@ static void ShBackspace(void)
     {
         QRefErase(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce - 1, 1);
         g_sheet.ce--;
+        ShTouch();
         ShAfterEdit();
     }
     else if (g_sheet.cc > 0 || g_sheet.cr > 0)
@@ -3073,6 +3125,7 @@ static void ShDelete(void)
     if (g_sheet.ce < QRefCellLen(&g_sheet, g_sheet.cr, g_sheet.cc))
     {
         QRefErase(&g_sheet, g_sheet.cr, g_sheet.cc, g_sheet.ce, 1);
+        ShTouch();
         ShAfterEdit();
     }
 }
@@ -4858,25 +4911,31 @@ static void DoCmtList(void)
                         APP_NAME, MB_ICONINFORMATION);
             return;
         }
-        int cap = 200 * g_sheet.ncmt + 32;
+        int cap = 64;
+        for (int i = 0; i < g_sheet.ncmt; i++)
+            cap += (int)wcslen(g_sheet.cmts[i].text) + 80;
         wchar_t *b2 = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)cap);
         if (!b2) return;
         int kk = 0;
-        for (int i = 0; i < g_sheet.ncmt && kk < cap - 220; i++)
+        for (int i = 0; i < g_sheet.ncmt && kk < cap - 8; i++)
         {
             const QRefCmt *c2 = &g_sheet.cmts[i];
+            int nt = QRefCmtCountAt(&g_sheet, c2->r, c2->c);
+            int kth = 1;
+            for (int q = QRefCmtAt(&g_sheet, c2->r, c2->c); q >= 0 && q < i; q++)
+                if (g_sheet.cmts[q].r == c2->r && g_sheet.cmts[q].c == c2->c) kth++;
             wchar_t cn[8];
             int cv = c2->c + 1, cn2 = 0;
             while (cv > 0) { int m2 = (cv - 1) % 26; cn[cn2++] = (wchar_t)(L'A' + m2); cv = (cv - 1) / 26; }
             wchar_t cr[8];
             for (int q2 = 0; q2 < cn2; q2++) cr[q2] = cn[cn2 - 1 - q2];
             cr[cn2] = 0;
-            wchar_t txt[96];
-            int tn = 0;
-            for (; c2->text[tn] && tn < 95; tn++) txt[tn] = c2->text[tn];
-            txt[tn] = 0;
-            kk += wsprintfW(b2 + kk, L"%d. %s%d · %s：%s%s\r\n", i + 1, cr, c2->r + 1,
-                            c2->author, txt, c2->text[tn] ? L"…" : L"");
+            if (nt > 1)
+                kk += wsprintfW(b2 + kk, L"%d. %s%d · %s（第%d/%d条）：%s%s\r\n", i + 1, cr, c2->r + 1,
+                                c2->author, kth, nt, c2->text, c2->solved ? L"（已处理）" : L"");
+            else
+                kk += wsprintfW(b2 + kk, L"%d. %s%d · %s：%s%s\r\n", i + 1, cr, c2->r + 1,
+                                c2->author, c2->text, c2->solved ? L"（已处理）" : L"");
         }
         MessageBoxW(g_main, b2, L"格子批注", MB_ICONINFORMATION);
         free(b2);
@@ -4888,21 +4947,17 @@ static void DoCmtList(void)
                     APP_NAME, MB_ICONINFORMATION);
         return;
     }
-    int cap = 192 * g_doc.ncmt + 32;
+    int cap = 64;
+    for (int i = 0; i < g_doc.ncmt; i++) cap += (int)wcslen(g_doc.cmts[i].text) + 80;
     wchar_t *buf = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)cap);
     if (!buf) return;
-    int k = 0, used = 0;
-    for (int i = 0; i < g_doc.ncmt && k < cap - 200; i++)
+    int k = 0;
+    for (int i = 0; i < g_doc.ncmt && k < cap - 8; i++)
     {
         const QCmt *c = &g_doc.cmts[i];
-        wchar_t txt[96];
-        int tn = 0;
-        for (; c->text[tn] && tn < 95; tn++) txt[tn] = c->text[tn];
-        txt[tn] = 0;
         k += wsprintfW(buf + k, L"%d. 第 %d 段 · %s：%s%s\r\n",
-                       i + 1, c->par + 1, c->author, txt,
-                       c->text[tn] ? L"…" : L"");
-        used++;
+                       i + 1, c->par + 1, c->author, c->text,
+                       c->solved ? L"（已处理）" : L"");
     }
     MessageBoxW(g_main, buf, L"批注列表", MB_ICONINFORMATION);
     free(buf);
@@ -4918,8 +4973,15 @@ static void DoCmtDel(void)
             MessageBoxW(g_main, L"当前这一格没有批注。", APP_NAME, MB_ICONINFORMATION);
             return;
         }
-        QRefCmtDel(&g_sheet, si);
+        int nt = QRefCmtCountAt(&g_sheet, g_sheet.cr, g_sheet.cc);
+        QRefCmtDelLast(&g_sheet, g_sheet.cr, g_sheet.cc);
         g_sheet.dirty = 1;
+        if (nt > 1)
+        {
+            wchar_t m[96];
+            swprintf(m, 96, L"删掉这一格最后一条批注，还剩 %d 条。", nt - 1);
+            MessageBoxW(g_main, m, APP_NAME, MB_ICONINFORMATION);
+        }
         InvalidateRect(g_main, NULL, FALSE);
         return;
     }
@@ -4939,6 +5001,13 @@ static void DoCmtDel(void)
 
 static void DoTrack(void)
 {
+    if (g_pageTab == 1)
+    {
+        QRefSetTrack(&g_sheet, QRefTrack(&g_sheet) ? 0 : 1);
+        swprintf(g_trackLabel, 24, L"修订：%s", QRefTrack(&g_sheet) ? L"开" : L"关");
+        InvalidateRect(g_main, NULL, FALSE);
+        return;
+    }
     g_doc.track = g_doc.track ? 0 : 1;
     swprintf(g_trackLabel, 24, L"修订：%s", g_doc.track ? L"开" : L"关");
     Relayout();
@@ -4947,6 +5016,22 @@ static void DoTrack(void)
 
 static void DoRevApply(int accept)
 {
+    if (g_pageTab == 1)
+    {
+        if (QRefRevCount(&g_sheet) <= 0)
+        {
+            MessageBoxW(g_main, L"这张表现在没有待处理的修订。打开「修订：开」再改格子才会记。",
+                        APP_NAME, MB_ICONINFORMATION);
+            return;
+        }
+        int n = accept ? QRefRevAcceptAll(&g_sheet) : QRefRevRejectAll(&g_sheet);
+        g_sheet.dirty = 1;
+        InvalidateRect(g_main, NULL, FALSE);
+        wchar_t m[96];
+        swprintf(m, 96, accept ? L"已接受 %d 个格子的修订。" : L"已拒绝 %d 个格子的修订。", n);
+        MessageBoxW(g_main, m, APP_NAME, MB_ICONINFORMATION);
+        return;
+    }
     if (QDocRevCount(&g_doc) <= 0)
     {
         MessageBoxW(g_main, L"现在没有待处理的修订。", APP_NAME, MB_ICONINFORMATION);
@@ -6746,6 +6831,45 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             if (wcsstr(cmdline, L"--review-tab")) { g_activeTab = TAB_REVIEW; LayoutRibbon(); }
         }
 
+        /* 3.3 自检：表格修订与一格多条批注 */
+        wchar_t *psd = wcsstr(cmdline, L"--sheet-demo");
+        if (psd)
+        {
+            static const wchar_t *sd[5][4] = {
+                { L"型号", L"数量", L"单价", L"备注" },
+                { L"S24", L"12", L"2680", L"华强南" },
+                { L"Fold6", L"3", L"7999", L"国行" },
+                { L"iPad A1489", L"8", L"420", L"翻新" },
+                { L"合计", L"38", L"—", L"待盘点" } };
+            SheetMode(1);
+            for (int r = 0; r < 5; r++)
+                for (int c = 0; c < 4; c++)
+                    QRefSetCell(&g_sheet, r, c, sd[r][c]);
+            QRefCmtAdd(&g_sheet, 1, 3, L"我", L"这台电池健康度 82%，按换电算");
+            QRefCmtAdd(&g_sheet, 1, 3, L"店长", L"复核：换电报价按 2680 折 200，含拆机费。这条故意写长，用来看批注列表是不是全文显示，不再在 96 字处截断加省略号。");
+            QRefSetTrack(&g_sheet, 1);
+            QRefRevMark(&g_sheet, 3, 3, 1);
+            QRefRevMark(&g_sheet, 4, 2, 2);
+            /* 3.4：再放一张表，验证多表读写与切换 */
+            QRefSheetAdd(&g_sheet, L"第二表");
+            QRefSetCell(&g_sheet, 0, 0, L"分店");
+            QRefSetCell(&g_sheet, 1, 0, L"南山");
+            QRefCmtAdd(&g_sheet, 0, 0, L"店长", L"第二表的批注");
+            QRefSheetSelect(&g_sheet, 0);
+            if (wcsstr(cmdline, L"--sheet2")) QRefSheetSelect(&g_sheet, 1);
+            g_sheet.cr = 2; g_sheet.cc = 1; g_sheet.ce = 0;
+            g_sheet.dirty = 1;
+            {
+                wchar_t mb[160];
+                wsprintfW(mb, L"[sheet-demo] cmt=%d cell2cmt=%d rev=%d track=%d sheet=%d",
+                          g_sheet.ncmt, QRefCmtCountAt(&g_sheet, 1, 3),
+                          QRefRevCount(&g_sheet), QRefTrack(&g_sheet),
+                          QRefSheetCount(&g_sheet));
+                OutputDebugStringW(mb);
+            }
+            if (wcsstr(cmdline, L"--review-tab")) { g_activeTab = TAB_REVIEW; LayoutRibbon(); }
+        }
+
         wchar_t *pd2 = wcsstr(cmdline, L"--demo");
         if (pd2 && wcsncmp(pd2, L"--demo-sl", 9) == 0) pd2 = NULL;   /* 别和幻灯片样例抢 */
         if (pd2)
@@ -6763,9 +6887,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                     QRefSetCell(&g_sheet, r, c, demo[r][c]);
             g_sheet.cr = 1; g_sheet.cc = 2; g_sheet.ce = 0;
             QRefCmtAdd(&g_sheet, 1, 3, L"我", L"这台电池健康度 82%，按换电算");
+            QRefCmtAdd(&g_sheet, 1, 3, L"店长", L"复核后按换电 2480 结算");
             g_sheet.dirty = 1;
         }
-        if (pt2 || pp2 || ps2 || pd2 || psl || pds) { LayoutRibbon(); InvalidateRect(g_main, NULL, FALSE); }
+        if (pt2 || pp2 || ps2 || pd2 || psl || pds || psd) { LayoutRibbon(); InvalidateRect(g_main, NULL, FALSE); }
 
         /* 自检用：往当前页 / 当前格塞一张图，路径跟在后面 */
         wchar_t *ppi = wcsstr(cmdline, L"--sl-pic ");
@@ -6895,5 +7020,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     return 0;
 }
+
+
+
 
 
