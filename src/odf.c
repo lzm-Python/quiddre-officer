@@ -1042,6 +1042,8 @@ static void XmlHead(Buf *x)
           " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
           " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\""
           " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\""
+          " xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
+          " xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\""
           " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
           " office:version=\"1.2\">");
 }
@@ -1261,10 +1263,12 @@ typedef struct {
     wchar_t *t;
     int spanC, spanR, rep;
     int numeric;
+    wchar_t *a;      /* 3.6：这格的批注正文（office:annotation） */
+    wchar_t *au;     /* 3.6：批注作者 */
 } OdsCell;
 
 /* 拆开：.ods 与 .fods（flat，整份 XML 一个文件）共用这份解析 */
-int OdsLoadBody(QRef *s, const char *xml, int len)
+static int OdsTableInto(QRef *s, const char *xml, int len)
 {
     OdsCell *cells = (OdsCell *)calloc((size_t)ODS_MAXROW * ODS_MAXCOL, sizeof(OdsCell));
     if (!cells) return 0;
@@ -1275,9 +1279,12 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
     int maxRow = 0, maxCol = 0;
     int cellActive = 0;
     int numLock = 0, tpSeen = 0;
-    int curSpanC = 1, curSpanR = 1, curNum = 0;
-    Buf ctext;
+    int curSpanC = 1, curSpanR = 1, curNum = 0, curRep = 1, curRowRep = 1;
+    Buf ctext, abuf, aubuf;
     memset(&ctext, 0, sizeof(ctext));
+    memset(&abuf, 0, sizeof(abuf));
+    memset(&aubuf, 0, sizeof(aubuf));
+    int anno = 0, creator = 0;
 
     while (p < end && !done)
     {
@@ -1285,7 +1292,7 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
         if (!lt) break;
 
         /* 文字：只收当前格里 */
-        if (lt > p && cellActive && !numLock && row >= 0 && col < ODS_MAXCOL &&
+        if (lt > p && cellActive && (!numLock || anno) && row >= 0 && col < ODS_MAXCOL &&
             !XmlPad(p, (int)(lt - p)))
         {
             wchar_t *w = U8ToW(p, (int)(lt - p), NULL);
@@ -1293,7 +1300,7 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
             {
                 char u8[4096];
                 int k = WideCharToMultiByte(CP_UTF8, 0, w, (int)wcslen(w), u8, 4095, NULL, NULL);
-                if (k > 0) B(&ctext, u8, k);
+                if (k > 0) B(anno ? (creator ? &aubuf : &abuf) : &ctext, u8, k);
                 free(w);
             }
         }
@@ -1305,13 +1312,24 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
         {
             const char *te = TagEnd(lt, end);
             if (!te) break;
+            if (!strncmp(lt + 2, "office:annotation", 17))
+            {
+                anno = 0;
+                creator = 0;
+                p = te;
+                continue;
+            }
+            if (creator && (!strncmp(lt + 2, "dc:creator", 10) || !strncmp(lt + 2, "meta:creator", 12)))
+            {
+                creator = 0;
+                p = te;
+                continue;
+            }
             if (!strncmp(lt + 2, "table:table-cell", 16) || !strncmp(lt + 2, "table:covered-table-cell", 24))
             {
                 if (cellActive && row >= 0 && col < ODS_MAXCOL && row < ODS_MAXROW)
                 {
-                    int rep = AttrInt(lt, te, "table:number-columns-repeated=", 1);
-                    if (rep < 1) rep = 1;
-                    if (rep > 64) rep = 64;
+                    int rep = curRep;
                     int wn = 0;
                     wchar_t *w = U8ToW(ctext.b ? ctext.b : "", ctext.len, &wn);
                     for (int k = 0; k < rep && col + k < ODS_MAXCOL; k++)
@@ -1327,6 +1345,23 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
                         }
                     }
                     free(w);
+                    if (abuf.len > 0 && row >= 0 && col < ODS_MAXCOL && row < ODS_MAXROW)
+                    {
+                        int ai = row * ODS_MAXCOL + col;
+                        int an = 0;
+                        wchar_t *aw = U8ToW(abuf.b ? abuf.b : "", abuf.len, &an);
+                        if (aw) cells[ai].a = aw;
+                        if (aubuf.len > 0)
+                        {
+                            int un = 0;
+                            wchar_t *uw = U8ToW(aubuf.b ? aubuf.b : "", aubuf.len, &un);
+                            if (uw) cells[ai].au = uw;
+                        }
+                        abuf.len = 0;
+                        if (abuf.b) abuf.b[0] = 0;
+                        aubuf.len = 0;
+                        if (aubuf.b) aubuf.b[0] = 0;
+                    }
                     col += rep;
                     if (col > maxCol) maxCol = col;
                 }
@@ -1337,6 +1372,12 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
             else if (!strncmp(lt + 2, "table:table-row", 15))
             {
                 col = 0;   /* 行号在开标签时已经加过 */
+                if (curRowRep > 1)   /* 3.6：number-rows-repeated 的空行要按重复数跳过 */
+                {
+                    row += curRowRep - 1;
+                    if (row > maxRow) maxRow = row;
+                    curRowRep = 1;
+                }
             }
             else if (!strncmp(lt + 2, "table:table", 11))
             {
@@ -1363,9 +1404,27 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
                 row++;
                 col = 0;
                 if (row > maxRow) maxRow = row;
-                int rep = AttrInt(lt, te, "table:number-rows-repeated=", 1);
-                (void)rep;
+                curRowRep = AttrInt(lt, te, "table:number-rows-repeated=", 1);
+                if (curRowRep < 1) curRowRep = 1;
+                if (curRowRep > 128) curRowRep = 128;
             }
+            p = te;
+            continue;
+        }
+        if (!strncmp(lt, "<office:annotation", 18))
+        {
+            anno = 1;
+            creator = 0;
+            abuf.len = 0;
+            if (abuf.b) abuf.b[0] = 0;
+            aubuf.len = 0;
+            if (aubuf.b) aubuf.b[0] = 0;
+            p = te;
+            continue;
+        }
+        if (anno && (!strncmp(lt, "<dc:creator", 11) || !strncmp(lt, "<meta:creator", 13)))
+        {
+            creator = 1;
             p = te;
             continue;
         }
@@ -1379,6 +1438,9 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
             if (ctext.b) ctext.b[0] = 0;
             curSpanC = AttrInt(lt, te, "table:number-columns-spanned=", 1);
             curSpanR = AttrInt(lt, te, "table:number-rows-spanned=", 1);
+            curRep = AttrInt(lt, te, "table:number-columns-repeated=", 1);
+            if (curRep < 1) curRep = 1;
+            if (curRep > 64) curRep = 64;
             if (curSpanC < 1) curSpanC = 1;
             if (curSpanR < 1) curSpanR = 1;
             int nl2 = 0;
@@ -1408,9 +1470,7 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
             /* 自闭合的格（<table:covered-table-cell/>）当场结算 */
             if (te - lt >= 2 && te[-2] == '/' && cellActive && row >= 0 && col < ODS_MAXCOL && row < ODS_MAXROW)
             {
-                int rep2 = AttrInt(lt, te, "table:number-columns-repeated=", 1);
-                if (rep2 < 1) rep2 = 1;
-                if (rep2 > 64) rep2 = 64;
+                int rep2 = curRep;
                 int wn2 = 0;
                 wchar_t *w2 = U8ToW(ctext.b ? ctext.b : "", ctext.len, &wn2);
                 for (int k2 = 0; k2 < rep2 && col + k2 < ODS_MAXCOL; k2++)
@@ -1447,7 +1507,7 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
 
     /* 尾部全空的行列裁掉：ODS 常把 1024 列/上千行声明在标签里，不裁会显示成大片空白 */
     if (maxCol > ODS_MAXCOL) maxCol = ODS_MAXCOL;
-#define OdsBlank(cc) (!(cc)->t || !(cc)->t[0] || WOnlyWs((cc)->t))
+#define OdsBlank(cc) ((!(cc)->t || !(cc)->t[0] || WOnlyWs((cc)->t)) && !(cc)->a)
     while (maxCol > 1)
     {
         int c = maxCol - 1, empty = 1;
@@ -1485,11 +1545,133 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
             if (cc->t && cc->t[0]) { TrimW(cc->t); if (cc->t[0]) QRefSetCell(s, r, c, cc->t); }
             if (cc->spanC > 1 || cc->spanR > 1)
                 QRefAddMerge(s, r, c, r + cc->spanR - 1, c + cc->spanC - 1);
+            if (cc->a)
+            {
+                wchar_t at[512];
+                wcsncpy(at, cc->a, 511);
+                at[511] = 0;
+                QRefCmtAdd(s, r, c, cc->au ? cc->au : L"批注", at);
+            }
         }
 
-    for (int i = 0; i < ODS_MAXROW * ODS_MAXCOL; i++) free(cells[i].t);
+    for (int i = 0; i < ODS_MAXROW * ODS_MAXCOL; i++) { free(cells[i].t); free(cells[i].a); free(cells[i].au); }
     free(cells);
     free(ctext.b);
+    free(abuf.b);
+    free(aubuf.b);
+    return 1;
+}
+
+/* 3.6：账本表还原，口径与 xlsx 侧一致 */
+static void OdsApplyLedger(QRef *s, const QRef *lg, int nsheet)
+{
+    int curSheet = -1, prevS = -1, prevR = -1, prevC = -1;
+#define OdsLI(w) ((w) ? (int)wcstol(w, NULL, 10) : 0)
+    for (int r = 0; r < lg->rows; r++)
+    {
+        const wchar_t *t = QRefCell(lg, r, 0);
+        if (!t || (t[0] != L'T' && t[0] != L'R' && t[0] != L'C')) continue;
+        int sidx = OdsLI(QRefCell(lg, r, 1)) - 1;
+        if (sidx < 0 || sidx >= nsheet) continue;
+        if (sidx != curSheet)
+        {
+            if (!QRefSheetSelect(s, sidx)) continue;
+            curSheet = sidx;
+        }
+        if (t[0] == L'T') { QRefSetTrack(s, OdsLI(QRefCell(lg, r, 4))); continue; }
+        int rr = OdsLI(QRefCell(lg, r, 2)), cc = OdsLI(QRefCell(lg, r, 3));
+        if (rr <= 0 || cc <= 0) continue;
+        rr--;
+        cc--;
+        if (!QRefEnsure(s, rr + 1, cc + 1)) continue;
+        if (t[0] == L'R') { QRefRevMark(s, rr, cc, OdsLI(QRefCell(lg, r, 4))); continue; }
+        if (sidx != prevS || rr != prevR || cc != prevC)
+        {
+            while (QRefCmtDelLast(s, rr, cc) > 0) { }
+            prevS = sidx;
+            prevR = rr;
+            prevC = cc;
+        }
+        const wchar_t *wa = QRefCell(lg, r, 4), *wv = QRefCell(lg, r, 5), *wt = QRefCell(lg, r, 6);
+        int k = QRefCmtAdd(s, rr, cc, wa && wa[0] ? wa : L"批注", wt ? wt : L"");
+        if (k > 0 && OdsLI(wv)) QRefCmtSolve(s, k - 1);
+    }
+#undef OdsLI
+}
+
+/* 3.6：ODS 一个包里可以有多张表，逐段解析；末位 _qrev 是账本，不占用户表位 */
+int OdsLoadBody(QRef *s, const char *xml, int len)
+{
+    const char *p = xml, *end = xml + len;
+    const char *led = NULL;
+    int ledLen = 0, got = 0;
+
+    while (p + 12 <= end)
+    {
+        const char *o = NULL;
+        for (const char *q = p; q + 13 <= end; q++)
+            if (!strncmp(q, "<table:table", 12) && (q[12] == ' ' || q[12] == '>')) { o = q; break; }
+        if (!o) break;
+        const char *c = NULL;
+        for (const char *q = o; q + 14 <= end; q++)
+            if (!memcmp(q, "</table:table>", 14)) { c = q; break; }
+        if (!c) break;
+
+        int segLen = (int)(c - o) + 14;
+        char nm[80];
+        nm[0] = 0;
+        const char *te = TagEnd(o, c);
+        if (te)
+        {
+            int nl = 0;
+            const char *nv = Attr(o, te, "table:name=", &nl);
+            if (nv && nl > 0 && nl < 79) { memcpy(nm, nv, (size_t)nl); nm[nl] = 0; }
+        }
+
+        if (!strcmp(nm, "_qrev")) { led = o; ledLen = segLen; p = c + 14; continue; }
+
+        if (got == 0)
+        {
+            if (!OdsTableInto(s, o, segLen)) break;
+            if (nm[0])
+            {
+                int wn = 0;
+                wchar_t *w0 = U8ToW(nm, (int)strlen(nm), &wn);
+                if (w0) { QRefSheetRename(s, 0, w0); free(w0); }
+            }
+        }
+        else
+        {
+            int wn = 0;
+            wchar_t *w = U8ToW(nm[0] ? nm : "Sheet", (int)strlen(nm), &wn);
+            if (!w) break;
+            int okAdd = QRefSheetAdd(s, w) >= 0;
+            free(w);
+            if (!okAdd) break;
+            if (!OdsTableInto(s, o, segLen)) { QRefSheetDel(s, s->cur); break; }
+            w = U8ToW(nm[0] ? nm : "Sheet", (int)strlen(nm), &wn);
+            if (w) { QRefSheetRename(s, s->cur, w); free(w); }
+        }
+        got++;
+        p = c + 14;
+    }
+
+    if (got == 0) return 0;
+
+    if (led)
+    {
+        QRef t;
+        QRefInit(&t);
+        if (OdsTableInto(&t, led, ledLen))
+        {
+            const wchar_t *h0 = QRefCell(&t, 0, 0), *h6 = QRefCell(&t, 0, 6);
+            if (h0 && h6 && !wcscmp(h0, L"类型") && !wcscmp(h6, L"正文"))
+                OdsApplyLedger(s, &t, got);
+        }
+        QRefFree(&t);
+    }
+
+    if (got > 1 && s->cur != 0) QRefSheetSelect(s, 0);
     return 1;
 }
 
@@ -1511,6 +1693,175 @@ int OdsLoad(QRef *s, const wchar_t *path)
     return ok;
 }
 
+/* 3.6：取第 i 张表的只读视图（当前表直接复用，其余读槽） */
+static void OdsSheetOf(const QRef *s, int i, QRef *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (i == s->cur) { memcpy(out, s, sizeof(QRef)); return; }
+    const QRefSheet *sh = &s->slots[i];
+    out->rows = sh->rows;
+    out->cols = sh->cols;
+    out->c = sh->c;
+    out->rh = sh->rh;
+    memcpy(out->cw, sh->cw, sizeof(out->cw));
+    memcpy(out->mg, sh->mg, sizeof(out->mg));
+    out->nmg = sh->nmg;
+    out->frzR = sh->frzR;
+    out->frzC = sh->frzC;
+    out->hid = sh->hid;
+    out->cmts = sh->cmts;
+    out->ncmt = sh->ncmt;
+    out->cacmt = sh->cacmt;
+    out->track = sh->track;
+}
+
+static void OdsCellStr(Buf *c, const wchar_t *t)
+{
+    if (!t || !t[0]) { Bs(c, "<table:table-cell/>"); return; }
+    Bs(c, "<table:table-cell office:value-type=\"string\"><text:p>");
+    Bw(c, t, (int)wcslen(t), 1);
+    Bs(c, "</text:p></table:table-cell>");
+}
+
+/* 3.6：账本要写吗（口径同 xlsx：有修订、开关，或某格不止一条批注） */
+static int OdsLedgerNeeded(const QRef *s, int nsheet)
+{
+    for (int i = 0; i < nsheet; i++)
+    {
+        const wchar_t *nm = QRefSheetName(s, i);
+        if (nm && !wcscmp(nm, L"_qrev")) return 0;
+    }
+    for (int i = 0; i < nsheet; i++)
+    {
+        QRef one;
+        OdsSheetOf(s, i, &one);
+        if (QRefTrack(&one)) return 1;
+        int ncm = one.ncmt > 512 ? 512 : one.ncmt;
+        for (int k = 0; k < ncm; k++)
+            if (QRefCmtCountAt(&one, one.cmts[k].r, one.cmts[k].c) > 1) return 1;
+        for (int r = 0; r < one.rows; r++)
+            for (int c = 0; c < one.cols; c++)
+                if (QRefCellRev(&one, r, c) > 0) return 1;
+    }
+    return 0;
+}
+
+/* 3.6：隐藏账本表 —— table:visibility="collapse" 让它在 LibreOffice 里也是折叠的 */
+static void OdsLedgerTable(const QRef *s, int nsheet, Buf *c)
+{
+    static const wchar_t *hdr[7] = { L"类型", L"表", L"行", L"列", L"作者或类型", L"已处理", L"正文" };
+    Bs(c, "<table:table table:name=\"_qrev\" table:style-name=\"qrLed\" "
+          "table:visibility=\"collapse\" table:print=\"false\">");
+    for (int i = 0; i < 7; i++) Bs(c, "<table:table-column/>");
+
+    Bs(c, "<table:table-row>");
+    for (int i = 0; i < 7; i++) OdsCellStr(c, hdr[i]);
+    Bs(c, "</table:table-row>");
+
+    for (int i = 0; i < nsheet; i++)
+    {
+        QRef one;
+        OdsSheetOf(s, i, &one);
+        wchar_t wsheet[16], wtmp[16];
+        swprintf(wsheet, 16, L"%d", i + 1);
+
+        Bs(c, "<table:table-row>");
+        OdsCellStr(c, L"T");
+        OdsCellStr(c, wsheet);
+        OdsCellStr(c, L"");
+        OdsCellStr(c, L"");
+        swprintf(wtmp, 16, L"%d", QRefTrack(&one));
+        OdsCellStr(c, wtmp);
+        OdsCellStr(c, L"");
+        OdsCellStr(c, L"");
+        Bs(c, "</table:table-row>");
+
+        for (int r = 0; r < one.rows; r++)
+            for (int k = 0; k < one.cols; k++)
+            {
+                int rv = QRefCellRev(&one, r, k);
+                if (rv <= 0) continue;
+                wchar_t wr[16], wc[16], wk[16];
+                swprintf(wr, 16, L"%d", r + 1);
+                swprintf(wc, 16, L"%d", k + 1);
+                swprintf(wk, 16, L"%d", rv);
+                Bs(c, "<table:table-row>");
+                OdsCellStr(c, L"R");
+                OdsCellStr(c, wsheet);
+                OdsCellStr(c, wr);
+                OdsCellStr(c, wc);
+                OdsCellStr(c, wk);
+                OdsCellStr(c, L"");
+                OdsCellStr(c, L"");
+                Bs(c, "</table:table-row>");
+            }
+
+        int ncm = one.ncmt > 512 ? 512 : one.ncmt;
+        for (int k = 0; k < ncm; k++)
+        {
+            const QRefCmt *cm = QRefCmtRef(&one, k);
+            if (!cm || !cm->text[0]) continue;
+            wchar_t wr[16], wc[16], ws[8];
+            swprintf(wr, 16, L"%d", cm->r + 1);
+            swprintf(wc, 16, L"%d", cm->c + 1);
+            swprintf(ws, 8, L"%d", cm->solved ? 1 : 0);
+            Bs(c, "<table:table-row>");
+            OdsCellStr(c, L"C");
+            OdsCellStr(c, wsheet);
+            OdsCellStr(c, wr);
+            OdsCellStr(c, wc);
+            OdsCellStr(c, cm->author);
+            OdsCellStr(c, ws);
+            OdsCellStr(c, cm->text);
+            Bs(c, "</table:table-row>");
+        }
+    }
+    Bs(c, "</table:table>");
+}
+
+/* 3.6 自检：造一份「两表 + 一格两条批注 + 修订开关 + 新增/删除」的 ods，导出再读回，
+   把六个数字交给外壳打印。和 xlsx 的 --ledger-check 同一口径。 */
+int OdsSelfCheck(const wchar_t *path, int *oExp, int *oImp, int *oSheet, int *oCmt2, int *oTrack, int *oRev)
+{
+    if (oExp) *oExp = 0;
+    if (oImp) *oImp = 0;
+    if (oSheet) *oSheet = 0;
+    if (oCmt2) *oCmt2 = 0;
+    if (oTrack) *oTrack = 0;
+    if (oRev) *oRev = 0;
+    QRef g;
+    QRefInit(&g);
+    QRefSheetRename(&g, 0, L"主表");
+    QRefSetCell(&g, 0, 0, L"货");
+    QRefSetCell(&g, 1, 0, L"S24");
+    QRefSetCell(&g, 1, 1, L"12 台");
+    QRefCmtAdd(&g, 1, 1, L"李工", L"第一次报价");
+    QRefCmtAdd(&g, 1, 1, L"王工", L"第二次报价，含税");
+    QRefSetTrack(&g, 1);
+    QRefRevMark(&g, 2, 1, 1);
+    QRefRevMark(&g, 3, 1, 2);
+    QRefSheetAdd(&g, L"分店");
+    QRefSetCell(&g, 0, 0, L"南山");
+    QRefSheetSelect(&g, 0);
+
+    int e = OdsSave(&g, path);
+    if (oExp) *oExp = e;
+    QRef r;
+    QRefInit(&r);
+    int m = OdsLoad(&r, path);
+    if (oImp) *oImp = m;
+    if (!m) { QRefFree(&r); QRefFree(&g); return 0; }
+    if (oSheet) *oSheet = QRefSheetCount(&r);
+    if (oCmt2) *oCmt2 = QRefCmtCountAt(&r, 1, 1);
+    if (oTrack) *oTrack = QRefTrack(&r);
+    if (oRev) *oRev = (QRefCellRev(&r, 2, 1) == 1 && QRefCellRev(&r, 3, 1) == 2) ? 1 : 0;
+    int ok = (e && m && QRefSheetCount(&r) == 2 && QRefCmtCountAt(&r, 1, 1) == 2 &&
+              QRefTrack(&r) == 1 && QRefCellRev(&r, 2, 1) == 1 && QRefCellRev(&r, 3, 1) == 2);
+    QRefFree(&r);
+    QRefFree(&g);
+    return ok;
+}
+
 int OdsSave(const QRef *s, const wchar_t *path)
 {
     char p8[1024];
@@ -1520,79 +1871,178 @@ int OdsSave(const QRef *s, const wchar_t *path)
     memset(&sty, 0, sizeof(sty));
     g_styN = 0;
 
-    /* 列宽 / 行高样式 */
-    for (int c = 0; c < s->cols && c < QREF_MAXCOL; c++)
+    int nsheet = (s->nslots > 0 && s->slots) ? s->nslots : 1;
+    if (nsheet > QREF_MAXSHEET) nsheet = QREF_MAXSHEET;
+
+    /* 3.6：每张表自己的列宽 / 行高样式，名字带表号，互不串 */
+    for (int i = 0; i < nsheet; i++)
     {
-        char cm[32];
-        PxToCm(cm, sizeof(cm), (double)(s->cw[c] > 0 ? s->cw[c] : QREF_DEFCOLW));
-        Bf(&sty, "<style:style style:name=\"co%d\" style:family=\"table-column\">", c + 1);
-        Bf(&sty, "<style:table-column-properties style:column-width=\"%s\"/></style:style>", cm);
+        QRef one;
+        OdsSheetOf(s, i, &one);
+        for (int k = 0; k < one.cols && k < QREF_MAXCOL; k++)
+        {
+            int w = (one.cw[k] > 0) ? one.cw[k] : QREF_DEFCOLW;
+            char cm[32];
+            PxToCm(cm, sizeof(cm), (double)w);
+            Bf(&sty, "<style:style style:name=\"co%d_%d\" style:family=\"table-column\">", i + 1, k + 1);
+            Bf(&sty, "<style:table-column-properties style:column-width=\"%s\"/></style:style>", cm);
+        }
+        for (int r = 0; r < one.rows; r++)
+        {
+            int h = (one.rh && one.rh[r] > 0) ? one.rh[r] : 0;
+            if (h <= 0) continue;
+            char cm[32];
+            PxToCm(cm, sizeof(cm), (double)h);
+            Bf(&sty, "<style:style style:name=\"ro%d_%d\" style:family=\"table-row\">", i + 1, r + 1);
+            Bf(&sty, "<style:table-row-properties style:row-height=\"%s\"/></style:style>", cm);
+        }
     }
-    for (int r = 0; r < s->rows; r++)
-    {
-        int h = s->rh ? s->rh[r] : 0;
-        char cm[32];
-        PxToCm(cm, sizeof(cm), (double)(h > 0 ? h : QREF_ROWH));
-        Bf(&sty, "<style:style style:name=\"ro%d\" style:family=\"table-row\">", r + 1);
-        Bf(&sty, "<style:table-row-properties style:row-height=\"%s\"/></style:style>", cm);
-    }
+    /* 3.6：账本表的隐藏样式 —— ODF 的隐藏工作表就是 table:display="false"，LibreOffice 只认这个 */
+    Bs(&sty, "<style:style style:name=\"qrLed\" style:family=\"table\">"
+             "<style:table-properties table:display=\"false\" table:print=\"false\"/></style:style>");
+    /* 3.6：修订底色，和界面上一模一样的浅绿 / 浅红 */
+    Bs(&sty, "<style:style style:name=\"qrNew\" style:family=\"table-cell\">"
+             "<style:table-cell-properties fo:background-color=\"#E9F7EC\"/></style:style>");
+    Bs(&sty, "<style:style style:name=\"qrDel\" style:family=\"table-cell\">"
+             "<style:table-cell-properties fo:background-color=\"#FCF0EF\"/></style:style>");
 
     Buf c;
     memset(&c, 0, sizeof(c));
     XmlHead(&c);
     CommonStyles(&c, &sty);
     Bs(&c, "<office:body><office:spreadsheet>");
-    Bs(&c, "<table:table table:name=\"Sheet1\">");
-    for (int k = 0; k < s->cols && k < QREF_MAXCOL; k++)
-        Bf(&c, "<table:table-column table:style-name=\"co%d\"/>", k + 1);
 
-    for (int r = 0; r < s->rows; r++)
+    for (int i = 0; i < nsheet; i++)
     {
-        Bf(&c, "<table:table-row table:style-name=\"ro%d\">", r + 1);
-        for (int k = 0; k < s->cols && k < QREF_MAXCOL; k++)
-        {
-            int r1, c1, r2, c2;
-            int isMergeHead = 0;
-            if (QRefMergeAt(s, r, k, &r1, &c1, &r2, &c2) && r1 == r && c1 == k) isMergeHead = 1;
-            int covered = 0;
-            if (QRefMergeAt(s, r, k, &r1, &c1, &r2, &c2) && !(r1 == r && c1 == k)) covered = 1;
-            if (covered)
-            {
-                Bs(&c, "<table:covered-table-cell/>");
-                continue;
-            }
+        QRef one;
+        OdsSheetOf(s, i, &one);
+        const wchar_t *nm = QRefSheetName(s, i);
+        wchar_t defnm[32];
+        if (!nm || !nm[0]) { swprintf(defnm, 32, L"Sheet%d", i + 1); nm = defnm; }
 
-            const wchar_t *t = QRefCell(s, r, k);
-            int num = 0;
-            if (t && t[0])
+        /* 3.6：只写有内容的范围，别把整块 24 行空白也写进去（打印会多出空白页） */
+        int maxR = 0, maxC = 0;
+        for (int r = 0; r < one.rows; r++)
+            for (int k = 0; k < one.cols && k < QREF_MAXCOL; k++)
             {
-                num = 1;
-                for (const wchar_t *q = t; *q; q++)
-                {
-                    if (!((*q >= L'0' && *q <= L'9') || *q == L'.' || *q == L'-' || *q == L'+')) { num = 0; break; }
-                }
+                const wchar_t *tt = QRefCell(&one, r, k);
+                if ((tt && tt[0]) || QRefCellRev(&one, r, k) > 0) { if (r > maxR) maxR = r; if (k > maxC) maxC = k; }
             }
-            Bs(&c, "<table:table-cell");
-            if (isMergeHead)
-            {
-                Bf(&c, " table:number-columns-spanned=\"%d\"", c2 - c1 + 1);
-                if (r2 > r1) Bf(&c, " table:number-rows-spanned=\"%d\"", r2 - r1 + 1);
-            }
-            if (num)
-            {
-                char u8[256];
-                int k2 = WideCharToMultiByte(CP_UTF8, 0, t, -1, u8, 255, NULL, NULL);
-                if (k2 > 0) Bf(&c, " office:value-type=\"float\" office:value=\"%s\"", u8);
-                else Bs(&c, " office:value-type=\"string\"");
-            }
-            else Bs(&c, " office:value-type=\"string\"");
-            Bs(&c, "><text:p>");
-            if (t) Bw(&c, t, (int)wcslen(t), 1);
-            Bs(&c, "</text:p></table:table-cell>");
+        for (int k = 0; k < one.ncmt && k < 512; k++)
+        {
+            const QRefCmt *cm = QRefCmtRef(&one, k);
+            if (!cm) continue;
+            if (cm->r > maxR) maxR = cm->r;
+            if (cm->c > maxC) maxC = cm->c;
         }
-        Bs(&c, "</table:table-row>");
+        for (int k = 0; k < one.nmg && k < QREF_MAXMERGE; k++)
+        {
+            if (one.mg[k].r2 > maxR) maxR = one.mg[k].r2;
+            if (one.mg[k].c2 > maxC) maxC = one.mg[k].c2;
+        }
+        int nrow = maxR + 1, ncol = maxC + 1;
+        if (nrow > one.rows) nrow = one.rows;
+        if (ncol > one.cols) ncol = one.cols;
+        if (ncol > QREF_MAXCOL) ncol = QREF_MAXCOL;
+
+        Bs(&c, "<table:table table:name=\"");
+        Bw(&c, nm, (int)wcslen(nm), 1);
+        Bs(&c, "\">");
+        for (int k = 0; k < ncol; k++)
+            Bf(&c, "<table:table-column table:style-name=\"co%d_%d\"/>", i + 1, k + 1);
+
+        for (int r = 0; r < nrow; r++)
+        {
+            int rh = (one.rh && one.rh[r] > 0) ? one.rh[r] : 0;
+            if (rh > 0) Bf(&c, "<table:table-row table:style-name=\"ro%d_%d\">", i + 1, r + 1);
+            else Bs(&c, "<table:table-row>");
+            for (int k = 0; k < ncol; k++)
+            {
+                int r1, c1, r2, c2;
+                int isMergeHead = 0;
+                if (QRefMergeAt(&one, r, k, &r1, &c1, &r2, &c2) && r1 == r && c1 == k) isMergeHead = 1;
+                int covered = 0;
+                if (QRefMergeAt(&one, r, k, &r1, &c1, &r2, &c2) && !(r1 == r && c1 == k)) covered = 1;
+                if (covered)
+                {
+                    Bs(&c, "<table:covered-table-cell/>");
+                    continue;
+                }
+
+                const wchar_t *t = QRefCell(&one, r, k);
+                /* 3.6：只有整串真的是一个数才按数字写，否则一律字符串。
+                   以前把 "1-3" 这种当成数字写进 office:value，LibreOffice 会把它读成 1，数据直接丢 */
+                int num = 0;
+                double dv = 0;
+                char u8n[256];
+                if (t && t[0])
+                {
+                    int okc = 1;
+                    for (const wchar_t *q = t; *q; q++)
+                    {
+                        if (!((*q >= L'0' && *q <= L'9') || *q == L'.' || *q == L'-' || *q == L'+' || *q == L'e' || *q == L'E')) { okc = 0; break; }
+                    }
+                    if (okc)
+                    {
+                        int kn = WideCharToMultiByte(CP_UTF8, 0, t, -1, u8n, 255, NULL, NULL);
+                        if (kn > 1)
+                        {
+                            char *ep = NULL;
+                            dv = strtod(u8n, &ep);
+                            if (ep && *ep == 0 && ep != u8n) num = 1;
+                        }
+                    }
+                }
+                Bs(&c, "<table:table-cell");
+                if (isMergeHead)
+                {
+                    Bf(&c, " table:number-columns-spanned=\"%d\"", c2 - c1 + 1);
+                    if (r2 > r1) Bf(&c, " table:number-rows-spanned=\"%d\"", r2 - r1 + 1);
+                }
+                int rv = QRefCellRev(&one, r, k);
+                if (rv == 1) Bs(&c, " table:style-name=\"qrNew\"");
+                else if (rv == 2) Bs(&c, " table:style-name=\"qrDel\"");
+                if (num)
+                {
+                    char nv[64];
+                    snprintf(nv, sizeof(nv), "%.17g", dv);
+                    Bf(&c, " office:value-type=\"float\" office:value=\"%s\"", nv);
+                }
+                else Bs(&c, " office:value-type=\"string\"");
+                Bs(&c, ">");
+
+                /* 3.6：批注（ODS 一格一条，多条按换行合进去，明细另记在账本表） */
+                int nc = QRefCmtCountAt(&one, r, k);
+                if (nc > 0)
+                {
+                    const QRefCmt *cm0 = QRefCmtRef(&one, QRefCmtIdxAt(&one, r, k, 0));
+                    Bs(&c, "<office:annotation><dc:creator>");
+                    Bw(&c, cm0 && cm0->author[0] ? cm0->author : L"批注",
+                        (int)wcslen(cm0 && cm0->author[0] ? cm0->author : L"批注"), 1);
+                    Bs(&c, "</dc:creator><text:p>");
+                    for (int q = 0; q < nc; q++)
+                    {
+                        const QRefCmt *cm = QRefCmtRef(&one, QRefCmtIdxAt(&one, r, k, q));
+                        if (!cm) continue;
+                        if (q) Bs(&c, "<text:line-break/>");
+                        if (cm->solved) Bs(&c, "[已处理] ");
+                        Bw(&c, cm->text, (int)wcslen(cm->text), 1);
+                    }
+                    Bs(&c, "</text:p></office:annotation>");
+                }
+
+                Bs(&c, "<text:p>");
+                if (t) Bw(&c, t, (int)wcslen(t), 1);
+                Bs(&c, "</text:p></table:table-cell>");
+            }
+            Bs(&c, "</table:table-row>");
+        }
+        Bs(&c, "</table:table>");
     }
-    Bs(&c, "</table:table></office:spreadsheet></office:body></office:document-content>");
+
+    if (OdsLedgerNeeded(s, nsheet)) OdsLedgerTable(s, nsheet, &c);
+
+    Bs(&c, "</office:spreadsheet></office:body></office:document-content>");
 
     if (g_flatOut)
     {

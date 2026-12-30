@@ -122,6 +122,7 @@ void QRefCmtClear(QRef *s);
 int  QRefRevCount(const QRef *s);                     /* 带上修订标记的格子数 */
 int  QRefCellRev(const QRef *s, int r, int c);        /* 0 无 1 新增 2 删除 */
 int  QRefRevMark(QRef *s, int r, int c, int kind);    /* 打标记，kind=0 清除 */
+int  QRefEnsure(QRef *s, int rows, int cols);            /* 3.6：网格至少撑到 rows×cols */
 int  QRefRevAcceptAll(QRef *s);                       /* 接受：新增转正、删除真删，返回处理格数 */
 int  QRefRevRejectAll(QRef *s);                       /* 拒绝：新增撤掉、删除复原，返回处理格数 */
 void QRefSetTrack(QRef *s, int on);

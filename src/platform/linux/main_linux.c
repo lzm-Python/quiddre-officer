@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.5"
+#define APP_VER  "3.6"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -6964,7 +6964,10 @@ int main(int argc, char **argv)
                 QRefTrack(&r), QRefCellRev(&r, 1, 0));
         QRefFree(&r);
         QRefFree(&g);
-        return (okw && okr) ? 0 : 1;
+        int oe = 0, oi = 0, os = 0, oc = 0, ot = 0, ov = 0;
+        OdsSelfCheck(L"/tmp/qo-ledger-check.ods", &oe, &oi, &os, &oc, &ot, &ov);
+        fprintf(stderr, "ods-check export=%d import=%d sheet=%d cmt2=%d track=%d rev=%d\n", oe, oi, os, oc, ot, ov);
+        return (okw && okr && oe && oi) ? 0 : 1;
     }
 
     /* 3.0 自检：--printpdf <出.pdf> 把当前视图直接印成 PDF 就退出 */

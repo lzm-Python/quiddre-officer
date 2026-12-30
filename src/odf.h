@@ -28,6 +28,7 @@ int OdpLoadBody(QSl *d, const char *xml, int xmlLen, const void *zv); /* zv = OO
 
 int OdsLoad(QRef *s, const wchar_t *path);
 int OdsSave(const QRef *s, const wchar_t *path);
+int OdsSelfCheck(const wchar_t *path, int *oExp, int *oImp, int *oSheet, int *oCmt2, int *oTrack, int *oRev);  /* 3.6 */
 
 int OdpLoad(QSl *d, const wchar_t *path);
 int OdpSave(const QSl *d, const wchar_t *path);

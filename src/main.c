@@ -52,10 +52,11 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "legacy.h"
 #include "ofd.h"
 #include "oldbin.h"
+#include "odf.h"
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.5"
+#define APP_VER L"3.6"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -6897,16 +6898,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             wchar_t rp[MAX_PATH];
             wsprintfW(rp, L"%sqo-ledger-check.txt", tdir);
             FILE *fp = _wfopen(rp, L"wb");
+            /* 3.6：同一份样例再走一遍 ODS */
+            wchar_t wods[MAX_PATH];
+            wsprintfW(wods, L"%sqo-ledger-check.ods", tdir);
+            int oe = 0, oi = 0, os = 0, oc = 0, ot = 0, ov = 0;
+            OdsSelfCheck(wods, &oe, &oi, &os, &oc, &ot, &ov);
             if (fp)
             {
                 fprintf(fp, "export=%d import=%d sheet=%d cmt2=%d track=%d rev=%d\n",
                         okw, okr, QRefSheetCount(&rr), QRefCmtCountAt(&rr, 1, 0),
                         QRefTrack(&rr), QRefCellRev(&rr, 1, 0));
+                fprintf(fp, "ods-check export=%d import=%d sheet=%d cmt2=%d track=%d rev=%d\n",
+                        oe, oi, os, oc, ot, ov);
                 fclose(fp);
             }
             if (okr) QRefFree(&rr);
             QRefFree(&gg);
-            return (okw && okr) ? 0 : 1;
+            return (okw && okr && oe && oi) ? 0 : 1;
         }
 
         wchar_t *pd2 = wcsstr(cmdline, L"--demo");

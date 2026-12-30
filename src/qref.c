@@ -286,6 +286,41 @@ int QRefCellRev(const QRef *s, int r, int c)
     return s->c[(size_t)r * s->cols + c].rev;
 }
 
+/* 3.6：账本要回写「空格上的修订 / 批注」时，先把网格撑够，否则越界直接丢 */
+int QRefEnsure(QRef *s, int rows, int cols)
+{
+    if (!s) return 0;
+    if (cols > QREF_MAXCOL) cols = QREF_MAXCOL;
+    if (rows < 0) rows = 0;
+    if (rows <= s->rows && cols <= s->cols) return 1;
+    int nr = rows > s->rows ? rows : s->rows;
+    int nc = cols > s->cols ? cols : s->cols;
+    if (nr <= 0 || nc <= 0) return 0;
+    QRefCellT *n = (QRefCellT *)calloc((size_t)nr * (size_t)nc, sizeof(QRefCellT));
+    if (!n) return 0;
+    for (int r = 0; r < s->rows; r++)
+        for (int k = 0; k < s->cols; k++)
+            n[(size_t)r * nc + k] = s->c[(size_t)r * s->cols + k];
+    free(s->c);
+    s->c = n;
+    int oldRows = s->rows, oldCols = s->cols;
+    s->rows = nr;
+    s->cols = nc;
+    for (int k = oldCols; k < nc && k < QREF_MAXCOL; k++) s->cw[k] = QREF_DEFCOLW;
+    if (s->rh)
+    {
+        int *rh = (int *)realloc(s->rh, sizeof(int) * (size_t)nr);
+        if (rh) { for (int r = oldRows; r < nr; r++) rh[r] = 0; s->rh = rh; }
+    }
+    if (s->hid)
+    {
+        unsigned char *hd = (unsigned char *)realloc(s->hid, (size_t)nr);
+        if (hd) { memset(hd + oldRows, 0, (size_t)(nr - oldRows)); s->hid = hd; }
+    }
+    s->dirty = 1;
+    return 1;
+}
+
 int QRefRevMark(QRef *s, int r, int c, int kind)
 {
     QRefCellT *x = CellAtR(s, r, c);

@@ -16,6 +16,7 @@
 #include "../src/ooxml.h"
 #include "../src/ooxml.h"
 #include "../src/oozip.h"
+#include "../src/odf.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -459,6 +460,105 @@ int main(int argc, char **argv)
         }
         QRefFree(&t);
     }
+
+
+        /* 3.6：ODS 也得能带多表 / 批注 / 修订 —— 以前 .ods 是一次性全丢 */
+        {
+            QRef g;
+            QRefInit(&g);
+            QRefSheetRename(&g, 0, L"主表");
+            for (int r = 0; r < 5; r++)
+                for (int c = 0; c < 3; c++) { wchar_t bb[24]; swprintf(bb, 24, L"%d-%d", r, c); QRefSetCell(&g, r, c, bb); }
+            QRefSetCell(&g, 1, 0, L"1-3");
+            QRefCmtAdd(&g, 1, 2, L"李工", L"第一名");
+            QRefCmtAdd(&g, 1, 2, L"王工", L"第二名同一格");
+            QRefSetTrack(&g, 1);
+            QRefRevMark(&g, 2, 2, 1);
+            QRefRevMark(&g, 3, 1, 2);
+            QRefSheetAdd(&g, L"第二表");
+            QRefSetCell(&g, 0, 0, L"分店");
+            QRefSetCell(&g, 1, 0, L"南山");
+            QRefCmtAdd(&g, 0, 0, L"店长", L"第二表的批注");
+            QRefSheetSelect(&g, 0);
+
+            char px6[512];
+            snprintf(px6, sizeof(px6), "%s/t36.ods", dir);
+            wchar_t wp6[512];
+            mbstowcs(wp6, px6, 512);
+            Chk("3.6 ODS 导出", OdsSave(&g, wp6) == 1);
+
+            OOZip z6;
+            int ok6 = OOZipRead(&z6, px6);
+            Chk("3.6 ODS 包能读", ok6 == 1);
+            if (ok6)
+            {
+                int n = 0;
+                const char *cx = OOZipText(&z6, "content.xml", &n);
+                Chk("3.6 两张用户表都写出去了", cx && strstr(cx, "table:name=\"主表\"") && strstr(cx, "table:name=\"第二表\""));
+                Chk("3.6 账本表 _qrev 存在", cx && strstr(cx, "table:name=\"_qrev\""));
+                Chk("3.6 账本是折叠+不打印的", cx && strstr(cx, "table:visibility=\"collapse\"") && strstr(cx, "table:print=\"false\""));
+                Chk("3.6 账本表走 table:display=false（LibreOffice 认这个）",
+                    cx && strstr(cx, "style:name=\"qrLed\"") && strstr(cx, "table:display=\"false\""));
+                Chk("3.6 批注写成 office:annotation",
+                    cx && strstr(cx, "<office:annotation>") && strstr(cx, "第二名同一格"));
+                Chk("3.6 批注作者取这一格的第一条", cx && strstr(cx, "<dc:creator>李工</dc:creator>"));
+                Chk("3.6 第二格的作者单独落在账本里", cx && strstr(cx, ">王工</text:p>"));
+                Chk("3.6 修订底色样式在", cx && strstr(cx, "style:name=\"qrNew\"") && strstr(cx, "style:name=\"qrDel\""));
+                Chk("3.6 数字样子的文本没被当数写坏", cx && strstr(cx, "<text:p>1-3</text:p>"));
+                Chk("3.6 账本记了批注明细", cx && CountSub(cx, ">C</text:p>") >= 3);
+                Chk("3.6 账本记了修订行", cx && CountSub(cx, ">R</text:p>") >= 2);
+                Chk("3.6 只写有内容的范围（没有 24 行空白）", cx && CountSub(cx, "<table:table-row>") < 40);
+                OOZipFree(&z6);
+            }
+
+            QRef r6;
+            QRefInit(&r6);
+            Chk("3.6 ODS 读回", OdsLoad(&r6, wp6) == 1);
+            Chk("3.6 读回两张表", QRefSheetCount(&r6) == 2);
+            Chk("3.6 第一张表名带回来", wcscmp(QRefSheetName(&r6, 0), L"主表") == 0);
+            Chk("3.6 第二张表名带回来", wcscmp(QRefSheetName(&r6, 1), L"第二表") == 0);
+            Chk("3.6 一格两条批注带回来", QRefCmtCountAt(&r6, 1, 2) == 2);
+            Chk("3.6 第二条作者正文分开还原",
+                QRefCmtCountAt(&r6, 1, 2) == 2 &&
+                wcscmp(QRefCmtRef(&r6, QRefCmtIdxAt(&r6, 1, 2, 1))->author, L"王工") == 0 &&
+                wcscmp(QRefCmtRef(&r6, QRefCmtIdxAt(&r6, 1, 2, 1))->text, L"第二名同一格") == 0);
+            Chk("3.6 修订开关带回来", QRefTrack(&r6) == 1);
+            Chk("3.6 新增格还原", QRefCellRev(&r6, 2, 2) == 1);
+            Chk("3.6 删除格还原", QRefCellRev(&r6, 3, 1) == 2);
+            Chk("3.6 切到第二表内容还在", QRefSheetSelect(&r6, 1) == 1 &&
+                wcscmp(QRefCell(&r6, 0, 0), L"分店") == 0);
+            Chk("3.6 第二表批注带回来", QRefCmtCountAt(&r6, 0, 0) == 1);
+            QRefFree(&r6);
+            QRefFree(&g);
+        }
+
+        /* 3.6 回归：LibreOffice / Excel 会把连续同样的空格写成 number-columns-repeated，
+           以前只认开标签里的重复数，关标签路径读成 1，后面所有列整体左移 */
+        {
+            const char *xml =
+                "<office:body><office:spreadsheet>"
+                "<table:table table:name=\"A\"><table:table-column table:number-columns-repeated=\"4\"/>"
+                "<table:table-row>"
+                "<table:table-cell office:value-type=\"string\"><text:p>甲</text:p></table:table-cell>"
+                "<table:table-cell table:number-columns-repeated=\"2\" office:value-type=\"float\" office:value=\"4\">"
+                "<text:p>4</text:p></table:table-cell>"
+                "<table:table-cell office:value-type=\"string\"><text:p>丁</text:p></table:table-cell>"
+                "</table:table-row>"
+                "<table:table-row table:number-rows-repeated=\"3\">"
+                "<table:table-cell office:value-type=\"string\"><text:p>空行</text:p></table:table-cell>"
+                "</table:table-row>"
+                "<table:table-row>"
+                "<table:table-cell office:value-type=\"string\"><text:p>尾</text:p></table:table-cell>"
+                "</table:table-row>"
+                "</table:table>"
+                "</office:spreadsheet></office:body>";
+            QRef rp;
+            QRefInit(&rp);
+            Chk("3.6 重复列 / 重复行样例能读", OdsLoadBody(&rp, xml, (int)strlen(xml)) == 1);
+            Chk("3.6 重复列占位正确（丁落在第 4 列）", wcscmp(QRefCell(&rp, 0, 3), L"丁") == 0);
+            Chk("3.6 重复行占位正确（尾行落在第 5 行）", wcscmp(QRefCell(&rp, 4, 0), L"尾") == 0);
+            QRefFree(&rp);
+        }
 
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
