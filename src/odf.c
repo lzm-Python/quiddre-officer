@@ -1672,6 +1672,7 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
     }
 
     if (got > 1 && s->cur != 0) QRefSheetSelect(s, 0);
+    s->dirty = 0;   /* 3.7：刚打开的文件不该顶着「未保存」 */
     return 1;
 }
 

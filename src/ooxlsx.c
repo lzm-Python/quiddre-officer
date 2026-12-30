@@ -843,6 +843,7 @@ int OOXlsxImport(QRef *s, const char *path){
     }
 
     if (got > 1 && s->cur != 0) QRefSheetSelect(s, 0);
+    s->dirty = 0;   /* 3.7：刚打开的文件不该顶着「未保存」 */
 
     for (int i = 0; i < nshared; i++) free(shared[i]);
     free(shared);

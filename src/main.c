@@ -56,7 +56,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.6"
+#define APP_VER L"3.7"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3397,6 +3397,16 @@ static void SheetOpen(void)
     SheetMode(1);
 }
 
+/* 3.7：目标格式装不下修订 / 一格多条批注时，存完把话说清 */
+static BOOL ReviewAtRisk(void)
+{
+    if (QRefRevCount(&g_sheet) > 0) return TRUE;
+    int ncm = g_sheet.ncmt > 512 ? 512 : g_sheet.ncmt;
+    for (int i = 0; i < ncm; i++)
+        if (QRefCmtCountAt(&g_sheet, g_sheet.cmts[i].r, g_sheet.cmts[i].c) > 1) return TRUE;
+    return FALSE;
+}
+
 static void SheetSave(void)
 {
     wchar_t path[MAX_PATH];
@@ -3430,6 +3440,8 @@ static void SheetSave(void)
         g_sheet.dirty = 0;
         SetTitle();
         InvalidateRect(g_main, NULL, TRUE);
+        if (ReviewAtRisk())
+            MessageBoxW(g_main, L"已存回 .et（容器不变）。WPS 的二进制容器放不下修订和一格多条批注，只保住了内容；要留住审阅信息请存 .xlsx / .ods / .qref。", APP_NAME, MB_ICONINFORMATION);
         return;
     }
     if (EndsWithI(path, L".xls") || EndsWithI(path, L".xlt") || EndsWithI(path, L".xlsb"))
@@ -3442,6 +3454,11 @@ static void SheetSave(void)
         g_sheet.dirty = 0;
         SetTitle();
         InvalidateRect(g_main, NULL, TRUE);
+        if (ReviewAtRisk())
+            MessageBoxW(g_main, EndsWithI(path, L".xlsb")
+                ? L"已存回 .xlsb。这个格式放不下修订和一格多条批注，只保住了内容；要留住审阅信息请存 .xlsx / .ods / .qref。"
+                : L"已存回 .xls。这个老格式放不下修订和一格多条批注，只保住了内容；要留住审阅信息请存 .xlsx / .ods / .qref。",
+                APP_NAME, MB_ICONINFORMATION);
         return;
     }
     if (!OFSheetSave(&g_sheet, path))

@@ -532,6 +532,76 @@ int main(int argc, char **argv)
             QRefFree(&g);
         }
 
+        /* 3.7：.fods（flat ODS，整份 XML 一个文件）也要有同一套多表 / 批注 / 账本 */
+        {
+            QRef g;
+            QRefInit(&g);
+            QRefSheetRename(&g, 0, L"主表");
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 3; c++) { wchar_t bb[24]; swprintf(bb, 24, L"%d-%d", r, c); QRefSetCell(&g, r, c, bb); }
+            QRefCmtAdd(&g, 1, 2, L"李工", L"第一条");
+            QRefCmtAdd(&g, 1, 2, L"王工", L"第二条同一格");
+            QRefSetTrack(&g, 1);
+            QRefRevMark(&g, 2, 2, 1);
+            QRefRevMark(&g, 3, 1, 2);
+            QRefSheetAdd(&g, L"第二表");
+            QRefSetCell(&g, 0, 0, L"分店");
+            QRefCmtAdd(&g, 0, 0, L"店长", L"第二表批注");
+            QRefSheetSelect(&g, 0);
+
+            char pf[512];
+            snprintf(pf, sizeof(pf), "%s/t37.fods", dir);
+            wchar_t wpf[512];
+            mbstowcs(wpf, pf, 512);
+            Chk("3.7 fods 导出", OdsSaveFlat(&g, wpf) == 1);
+
+            long fn = 0;
+            char *fx = NULL;
+            {
+                FILE *fp = fopen(pf, "rb");
+                Chk("3.7 fods 文件能打开", fp != NULL);
+                if (fp) { fseek(fp, 0, SEEK_END); fn = ftell(fp); fseek(fp, 0, SEEK_SET); fx = (char *)malloc((size_t)fn + 1); fread(fx, 1, (size_t)fn, fp); fx[fn] = 0; fclose(fp); }
+            }
+            Chk("3.7 fods 是一个纯 XML（不是 zip）", fx && !strncmp(fx, "<?xml", 5));
+            Chk("3.7 fods 两根表都在", fx && strstr(fx, "table:name=\"主表\"") && strstr(fx, "table:name=\"第二表\""));
+            Chk("3.7 fods 带账本表", fx && strstr(fx, "table:name=\"_qrev\""));
+            Chk("3.7 fods 账本仍是隐藏表", fx && strstr(fx, "table:display=\"false\""));
+            Chk("3.7 fods 批注写成 annotation", fx && strstr(fx, "<office:annotation>") && strstr(fx, "第二条同一格"));
+            Chk("3.7 fods 修订底色在", fx && strstr(fx, "qrNew") && strstr(fx, "qrDel"));
+
+            QRef r7;
+            QRefInit(&r7);
+            Chk("3.7 fods 读回", fx && OdsLoadBody(&r7, fx, (int)fn) == 1);
+            Chk("3.7 fods 读回两张表", QRefSheetCount(&r7) == 2);
+            Chk("3.7 fods 读回主表名", wcscmp(QRefSheetName(&r7, 0), L"主表") == 0);
+            Chk("3.7 fods 读回一格两条批注", QRefCmtCountAt(&r7, 1, 2) == 2);
+            Chk("3.7 fods 读回开关", QRefTrack(&r7) == 1);
+            Chk("3.7 fods 读回新增 / 删除", QRefCellRev(&r7, 2, 2) == 1 && QRefCellRev(&r7, 3, 1) == 2);
+            Chk("3.7 fods 读回第二表", QRefSheetSelect(&r7, 1) == 1 && wcscmp(QRefCell(&r7, 0, 0), L"分店") == 0);
+            Chk("3.7 读入后不再是「未保存」", r7.dirty == 0);
+            QRefFree(&r7);
+            free(fx);
+            QRefFree(&g);
+        }
+
+        /* 3.7：打开 ods / xlsx 之后不该顶着「未保存」 */
+        {
+            QRef g;
+            QRefInit(&g);
+            QRefSetCell(&g, 0, 0, L"x");
+            char pd[512];
+            snprintf(pd, sizeof(pd), "%s/t37d.ods", dir);
+            wchar_t wpd[512];
+            mbstowcs(wpd, pd, 512);
+            OdsSave(&g, wpd);
+            QRef r;
+            QRefInit(&r);
+            Chk("3.7 ods 读入成功", OdsLoad(&r, wpd) == 1);
+            Chk("3.7 ods 读入后 dirty 归零", r.dirty == 0);
+            QRefFree(&r);
+            QRefFree(&g);
+        }
+
         /* 3.6 回归：LibreOffice / Excel 会把连续同样的空格写成 number-columns-repeated，
            以前只认开标签里的重复数，关标签路径读成 1，后面所有列整体左移 */
         {

@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.6"
+#define APP_VER  "3.7"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -1102,6 +1102,16 @@ static int g_qrefX, g_qrefY;   /* 旧的 Qref 占位卡按钮位置（0.9.2 起�
 static QRef g_sheet;
 
 /* 3.3：修订开关分文档与表格两套 */
+/* 3.7：目标格式装不下修订 / 一格多条批注时，存完把话说清，别让人以为存住了 */
+static int ReviewAtRisk(void)
+{
+    if (QRefRevCount(&g_sheet) > 0) return 1;
+    int ncm = g_sheet.ncmt > 512 ? 512 : g_sheet.ncmt;
+    for (int i = 0; i < ncm; i++)
+        if (QRefCmtCountAt(&g_sheet, g_sheet.cmts[i].r, g_sheet.cmts[i].c) > 1) return 1;
+    return 0;
+}
+
 static int TrackOnL(void) { return g_pageTab == 1 ? QRefTrack(&g_sheet) : g_doc.track; }
 static int  g_sheetInit;
 static char g_qrefPath[512];
@@ -3448,7 +3458,8 @@ static void QrefSavePath(const char *path0)
             }
             snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
             g_sheet.dirty = 0;
-            Say("已存回 WPS 表格（.et，容器不变）");
+            Say(ReviewAtRisk() ? "已存回 WPS 表格（.et，容器不变）；它的二进制容器放不下修订和一格多条批注，只保住了内容"
+                               : "已存回 WPS 表格（.et，容器不变）");
             return;
         }
     }
@@ -3476,7 +3487,8 @@ static void QrefSavePath(const char *path0)
         if (!XlsWrite(&g_sheet, path)) { Say("Excel 97 写不进去，看看路径"); return; }
         snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
         g_sheet.dirty = 0;
-        Say("已存回 Excel 97-2003（.xls）");
+        Say(ReviewAtRisk() ? "已存回 Excel 97-2003（.xls）；这个老格式放不下修订和一格多条批注，只保住了内容"
+                           : "已存回 Excel 97-2003（.xls）");
         return;
     }
     if (ExtIs(path, ".xlsb"))
@@ -3485,7 +3497,8 @@ static void QrefSavePath(const char *path0)
         if (!XlsbWrite(&g_sheet, path)) { Say("二进制工作簿写不进去，看看路径"); return; }
         snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
         g_sheet.dirty = 0;
-        Say("已存回二进制工作簿（.xlsb）");
+        Say(ReviewAtRisk() ? "已存回二进制工作簿（.xlsb）；这个格式放不下修订和一格多条批注，只保住了内容"
+                           : "已存回二进制工作簿（.xlsb）");
         return;
     }
     if (ExtIs(path, ".json"))
