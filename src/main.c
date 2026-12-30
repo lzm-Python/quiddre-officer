@@ -55,7 +55,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.4"
+#define APP_VER L"3.5"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -6868,6 +6868,45 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                 OutputDebugStringW(mb);
             }
             if (wcsstr(cmdline, L"--review-tab")) { g_activeTab = TAB_REVIEW; LayoutRibbon(); }
+        }
+
+        /* 3.5 自检：--ledger-check 写一份带隐藏账本表的 xlsx 再读回，结果落一个 txt 就退出 */
+        if (wcsstr(cmdline, L"--ledger-check"))
+        {
+            wchar_t tdir[MAX_PATH] = L"";
+            GetTempPathW(MAX_PATH, tdir);
+            wchar_t wpath[MAX_PATH];
+            wsprintfW(wpath, L"%sqo-ledger-check.xlsx", tdir);
+            char u8[MAX_PATH * 3] = "";
+            int ul = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, u8, (int)sizeof(u8), NULL, NULL);
+
+            QRef gg;
+            QRefInit(&gg);
+            QRefSheetRename(&gg, 0, L"主表");
+            QRefSetCell(&gg, 0, 0, L"货");
+            QRefSetCell(&gg, 1, 0, L"S24");
+            QRefCmtAdd(&gg, 1, 0, L"我", L"第一条");
+            QRefCmtAdd(&gg, 1, 0, L"店长", L"第二条");
+            QRefSetTrack(&gg, 1);
+            QRefRevMark(&gg, 1, 0, 1);
+            int okw = (ul > 0) ? OOXlsxExport(&gg, u8, NULL) : 0;
+
+            QRef rr;
+            int okr = (ul > 0) ? OOXlsxImport(&rr, u8) : 0;
+
+            wchar_t rp[MAX_PATH];
+            wsprintfW(rp, L"%sqo-ledger-check.txt", tdir);
+            FILE *fp = _wfopen(rp, L"wb");
+            if (fp)
+            {
+                fprintf(fp, "export=%d import=%d sheet=%d cmt2=%d track=%d rev=%d\n",
+                        okw, okr, QRefSheetCount(&rr), QRefCmtCountAt(&rr, 1, 0),
+                        QRefTrack(&rr), QRefCellRev(&rr, 1, 0));
+                fclose(fp);
+            }
+            if (okr) QRefFree(&rr);
+            QRefFree(&gg);
+            return (okw && okr) ? 0 : 1;
         }
 
         wchar_t *pd2 = wcsstr(cmdline, L"--demo");

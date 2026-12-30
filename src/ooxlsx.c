@@ -714,13 +714,82 @@ static int ReadOneSheet(QRef *s, const OOZip *z, const char *part, char **shared
     return 1;
 }
 
+/* 3.5：读回账本表，把修订、开关、批注明细还原到各自的表上 */
+static int ApplyLedger(QRef *s, const OOZip *z, const char *part, char **shared, int nshared,
+                       int nsheet)
+{
+    QRef lg;
+    QRefInit(&lg);
+    if (!ReadOneSheet(&lg, z, part, shared, nshared)) { QRefFree(&lg); return 0; }
+
+    /* 认表头，防同名用户表被误吞 */
+    const wchar_t *h0 = QRefCell(&lg, 0, 0), *h6 = QRefCell(&lg, 0, 6);
+    if (!h0 || !h6 || wcscmp(h0, L"类型") != 0 || wcscmp(h6, L"正文") != 0)
+    {
+        QRefFree(&lg);
+        return 0;
+    }
+    int applied = 0;
+
+    int curSheet = -1, prevS = -1, prevR = -1, prevC = -1;
+#define LedI(w) ((w) ? (int)wcstol(w, NULL, 10) : 0)
+    for (int r = 0; r < lg.rows; r++)
+    {
+        const wchar_t *t = QRefCell(&lg, r, 0);
+        if (!t || (t[0] != L'T' && t[0] != L'R' && t[0] != L'C')) continue;
+        const wchar_t *ws = QRefCell(&lg, r, 1);
+        int sidx = LedI(ws) - 1;
+        if (sidx < 0 || sidx >= nsheet) continue;
+        if (sidx != curSheet)
+        {
+            if (!QRefSheetSelect(s, sidx)) continue;
+            curSheet = sidx;
+        }
+        if (t[0] == L'T')
+        {
+            QRefSetTrack(s, LedI(QRefCell(&lg, r, 4)));
+            applied = 1;
+            continue;
+        }
+        const wchar_t *wr = QRefCell(&lg, r, 2);
+        const wchar_t *wc = QRefCell(&lg, r, 3);
+        int rr = LedI(wr);
+        int cc = LedI(wc);
+        if (rr <= 0 || cc <= 0) continue;
+        rr--; cc--;
+        if (rr >= s->rows || cc >= s->cols) continue;
+        if (t[0] == L'R')
+        {
+            QRefRevMark(s, rr, cc, LedI(QRefCell(&lg, r, 4)));
+            applied = 1;
+        }
+        else
+        {
+            if (sidx != prevS || rr != prevR || cc != prevC)
+            {
+                while (QRefCmtDelLast(s, rr, cc) > 0) { }
+                prevS = sidx; prevR = rr; prevC = cc;
+            }
+            const wchar_t *wa = QRefCell(&lg, r, 4);
+            const wchar_t *wv = QRefCell(&lg, r, 5);
+            const wchar_t *wt = QRefCell(&lg, r, 6);
+            int k = QRefCmtAdd(s, rr, cc, wa && wa[0] ? wa : L"Quiddre", wt ? wt : L"");
+            if (LedI(wv)) QRefCmtSolve(s, k - 1);
+            applied = 1;
+        }
+    }
+    QRefFree(&lg);
+#undef LedI
+    return applied;
+}
+
 int OOXlsxImport(QRef *s, const char *path){
 
     OOZip z;
     if (!OOZipRead(&z, path)) return 0;
 
-    WSheetT sheets[QREF_MAXSHEET];
-    int nsheet = LoadSheetList(&z, sheets, QREF_MAXSHEET);
+    WSheetT sheets[QREF_MAXSHEET + 1];
+    int nsheet = LoadSheetList(&z, sheets, QREF_MAXSHEET + 1);
     if (nsheet <= 0)
     {
         const char *one = PickSheet(&z);
@@ -729,7 +798,11 @@ int OOXlsxImport(QRef *s, const char *path){
         snprintf(sheets[0].part, sizeof(sheets[0].part), "%s", one);
         nsheet = 1;
     }
+    /* 3.5：末位那张 _qrev 是账本，不占用户表位 */
+    int ledIdx = -1;
+    if (nsheet > 1 && !strcmp(sheets[nsheet - 1].nm, "_qrev")) { ledIdx = nsheet - 1; nsheet = ledIdx; }
     if (nsheet > QREF_MAXSHEET) nsheet = QREF_MAXSHEET;
+    if (ledIdx > QREF_MAXSHEET) ledIdx = -1;
 
     char **shared = NULL;
     int nshared = LoadShared(&z, &shared);
@@ -755,6 +828,18 @@ int OOXlsxImport(QRef *s, const char *path){
         }
         QRefSheetRename(s, s->cur, nm);
         got++;
+    }
+
+    if (ledIdx >= 0 && got > 0 && !ApplyLedger(s, &z, sheets[ledIdx].part, shared, nshared, got))
+    {
+        /* 不是我们的账本，就当普通表装回去 */
+        wchar_t nm2[80];
+        U8ToW(sheets[ledIdx].nm, nm2, 80);
+        if (QRefSheetAdd(s, nm2) >= 0 && ReadOneSheet(s, &z, sheets[ledIdx].part, shared, nshared))
+        {
+            QRefSheetRename(s, s->cur, nm2);
+            got++;
+        }
     }
 
     if (got > 1 && s->cur != 0) QRefSheetSelect(s, 0);
@@ -1226,6 +1311,135 @@ static int BuildDrawing(OOZip *z, const QRef *s, int sheetNo)
 
 
 /* 3.2：批注 —— 写 xl/commentsN.xml + vmlDrawingN.vml（3.3 一格多条合并成一条批注） */
+/* ---------------- 3.5：隐藏账本表 _qrev ----------------
+   Excel 没有单元格级修订，也没有一格多条批注的槽位。extLst 里塞私有标签，
+   Excel 重新保存时有权把整段丢掉；所以把账记在 Excel 自己保留的地方：
+   一张 state="veryHidden" 的表，读回时据此还原，再把它从模型里丢掉。 */
+
+#define QREV_LEDGER L"_qrev"
+
+static int LedgerNeeded(const QRef *s)
+{
+    int ns = (s->nslots > 0 && s->slots) ? s->nslots : 1;
+    if (ns > QREF_MAXSHEET) ns = QREF_MAXSHEET;
+    /* 用户自己就有一张叫 _qrev 的表时，不写账本，免得撞名把文件写坏 */
+    for (int i = 0; i < ns; i++)
+    {
+        const wchar_t *nm = QRefSheetName(s, i);
+        if (nm && wcscmp(nm, QREV_LEDGER) == 0) return 0;
+    }
+    for (int i = 0; i < ns; i++)
+    {
+        QRef one;
+        AsSheet(s, i, &one);
+        if (QRefTrack(&one)) return 1;
+        int ncm = one.ncmt > 512 ? 512 : one.ncmt;
+        for (int k = 0; k < ncm; k++)
+            if (QRefCmtCountAt(&one, one.cmts[k].r, one.cmts[k].c) > 1) return 1;
+        for (int r = 0; r < one.rows; r++)
+            for (int c = 0; c < one.cols; c++)
+                if (QRefCellRev(&one, r, c) > 0) return 1;
+    }
+    return 0;
+}
+
+static void LedCell(SX *x, int r, int col, const wchar_t *t)
+{
+    if (!t) return;
+    char cn[8];
+    ColName(col, cn);
+    SXf(x, "<c r=\"%s%d\" t=\"inlineStr\"><is><t xml:space=\"preserve\">", cn, r + 1);
+    SXwEscX(x, t, -1);
+    SXs(x, "</t></is></c>");
+}
+
+static void BuildLedger(const QRef *s, SX *x)
+{
+    SXs(x, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n");
+    SXs(x, "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+            " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
+    SXs(x, "<dimension ref=\"A1:G4096\"/><sheetViews><sheetView workbookViewId=\"0\"/>"
+            "</sheetViews><sheetFormatPr defaultRowHeight=\"15\"/>");
+    SXs(x, "<cols><col min=\"1\" max=\"1\" width=\"8\" customWidth=\"1\"/>"
+            "<col min=\"2\" max=\"2\" width=\"6\" customWidth=\"1\"/>"
+            "<col min=\"3\" max=\"4\" width=\"7\" customWidth=\"1\"/>"
+            "<col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/>"
+            "<col min=\"6\" max=\"6\" width=\"7\" customWidth=\"1\"/>"
+            "<col min=\"7\" max=\"7\" width=\"48\" customWidth=\"1\"/></cols>");
+    SXs(x, "<sheetData>");
+
+    int row = 0;
+    static const wchar_t *hdr[7] = { L"类型", L"表", L"行", L"列", L"作者或类型", L"已处理", L"正文" };
+    SXf(x, "<row r=\"%d\">", row + 1);
+    for (int i = 0; i < 7; i++) LedCell(x, row, i, hdr[i]);
+    SXs(x, "</row>");
+    row++;
+
+    int ns = (s->nslots > 0 && s->slots) ? s->nslots : 1;
+    if (ns > QREF_MAXSHEET) ns = QREF_MAXSHEET;
+
+    for (int i = 0; i < ns; i++)
+    {
+        QRef one;
+        AsSheet(s, i, &one);
+        wchar_t wb[16];
+
+        /* 修订开关 */
+        swprintf(wb, 16, L"%d", QRefTrack(&one));
+        wchar_t sv[16];
+        swprintf(sv, 16, L"%d", i + 1);
+        SXf(x, "<row r=\"%d\">", row + 1);
+        LedCell(x, row, 0, L"T");
+        LedCell(x, row, 1, sv);
+        LedCell(x, row, 4, wb);
+        SXs(x, "</row>");
+        row++;
+
+        /* 每一格的修订类型 */
+        for (int r = 0; r < one.rows; r++)
+            for (int c = 0; c < one.cols; c++)
+            {
+                int k = QRefCellRev(&one, r, c);
+                if (k <= 0) continue;
+                wchar_t wr[16], wc[16], wk[16];
+                swprintf(wr, 16, L"%d", r + 1);
+                swprintf(wc, 16, L"%d", c + 1);
+                swprintf(wk, 16, L"%d", k);
+                SXf(x, "<row r=\"%d\">", row + 1);
+                LedCell(x, row, 0, L"R");
+                LedCell(x, row, 1, sv);
+                LedCell(x, row, 2, wr);
+                LedCell(x, row, 3, wc);
+                LedCell(x, row, 4, wk);
+                SXs(x, "</row>");
+                row++;
+            }
+
+        /* 批注明细：一条一行，顺序与内存里一致，已处理单独一列 */
+        int ncm = one.ncmt > 512 ? 512 : one.ncmt;
+        for (int k = 0; k < ncm; k++)
+        {
+            const QRefCmt *cm = QRefCmtRef(&one, k);
+            if (!cm || !cm->text[0]) continue;
+            wchar_t wr[16], wc[16], ws[8];
+            swprintf(wr, 16, L"%d", cm->r + 1);
+            swprintf(wc, 16, L"%d", cm->c + 1);
+            swprintf(ws, 8, L"%d", cm->solved ? 1 : 0);
+            SXf(x, "<row r=\"%d\">", row + 1);
+            LedCell(x, row, 0, L"C");
+            LedCell(x, row, 1, sv);
+            LedCell(x, row, 2, wr);
+            LedCell(x, row, 3, wc);
+            LedCell(x, row, 4, cm->author);
+            LedCell(x, row, 5, ws);
+            LedCell(x, row, 6, cm->text);
+            SXs(x, "</row>");
+            row++;
+        }
+    }
+    SXs(x, "</sheetData></worksheet>");
+}
+
 static int CmtAuthorId(const QRef *s, int i, wchar_t list[][32], int *n)
 {
     const wchar_t *a = s->cmts[i].author;
@@ -1424,9 +1638,34 @@ int OOXlsxExport(const QRef *s, const char *path, const OOZip *base)
                  " Target=\"worksheets/sheet%d.xml\"/>", i + 1, i + 1);
     }
 
+    /* 3.5：有修订或多条批注时，多挂一张 veryHidden 的账本表 */
+    int led = LedgerNeeded(s);
+    int ridStyles = nsheet + 1;
+    if (led)
+    {
+        SX lg;
+        SXInit(&lg);
+        BuildLedger(s, &lg);
+        char lgPart[64];
+        snprintf(lgPart, sizeof(lgPart), "xl/worksheets/sheet%d.xml", nsheet + 1);
+        OOZipSet(&z, lgPart, lg.p, lg.n);
+        SXFree(&lg);
+
+        char lgCt[80];
+        snprintf(lgCt, sizeof(lgCt), "/xl/worksheets/sheet%d.xml", nsheet + 1);
+        CTXAddOverride(&z, lgCt,
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+
+        SXf(&wb, "<sheet name=\"_qrev\" sheetId=\"%d\" state=\"veryHidden\" r:id=\"rId%d\"/>",
+             nsheet + 1, nsheet + 1);
+        SXf(&wr, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\""
+                 " Target=\"worksheets/sheet%d.xml\"/>", nsheet + 1, nsheet + 1);
+        ridStyles = nsheet + 2;
+    }
+
     SXs(&wb, "</sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>");
     SXf(&wr, "<Relationship Id=\"rId%d\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\""
-             " Target=\"styles.xml\"/></Relationships>", nsheet + 1);
+             " Target=\"styles.xml\"/></Relationships>", ridStyles);
     OOZipSet(&z, "xl/workbook.xml", wb.p, wb.n);
     OOZipSet(&z, "xl/_rels/workbook.xml.rels", wr.p, wr.n);
     SXFree(&wb);

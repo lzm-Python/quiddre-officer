@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.3"
+#define APP_VER  "3.5"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -6795,11 +6795,13 @@ int main(int argc, char **argv)
     Relayout();
 
     const char *printOut = NULL;
+    int ledgerCheck = 0;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--sheet")) SheetMode(1);
         else if (!strcmp(argv[i], "--slide")) SlideMode(1);
         else if (!strcmp(argv[i], "--printpdf") && i + 1 < argc) printOut = argv[++i];
+        else if (!strcmp(argv[i], "--ledger-check")) ledgerCheck = 1;
         else if (!strcmp(argv[i], "--demo-sl"))
         {
             QSlSetText(&g_deck, 0, 0, L"华强南 12 月盘点");
@@ -6938,6 +6940,31 @@ int main(int argc, char **argv)
             SheetMode(1);
         }
         else DoOpenPath(argv[i]);
+    }
+
+    /* 3.5 自检：--ledger-check 写一份带隐藏账本表的 xlsx 再读回，打印结果就退出 */
+    if (ledgerCheck)
+    {
+        QRef g;
+        QRefInit(&g);
+        QRefSheetRename(&g, 0, L"主表");
+        QRefSetCell(&g, 0, 0, L"货");
+        QRefSetCell(&g, 1, 0, L"S24");
+        QRefCmtAdd(&g, 1, 0, L"我", L"第一条");
+        QRefCmtAdd(&g, 1, 0, L"店长", L"第二条");
+        QRefSetTrack(&g, 1);
+        QRefRevMark(&g, 1, 0, 1);
+        const char *px = "/tmp/qo-ledger-check.xlsx";
+        int okw = OOXlsxExport(&g, px, NULL);
+        QRef r;
+        QRefInit(&r);
+        int okr = OOXlsxImport(&r, px);
+        fprintf(stderr, "ledger-check export=%d import=%d sheet=%d cmt2=%d track=%d rev=%d\n",
+                okw, okr, QRefSheetCount(&r), QRefCmtCountAt(&r, 1, 0),
+                QRefTrack(&r), QRefCellRev(&r, 1, 0));
+        QRefFree(&r);
+        QRefFree(&g);
+        return (okw && okr) ? 0 : 1;
     }
 
     /* 3.0 自检：--printpdf <出.pdf> 把当前视图直接印成 PDF 就退出 */

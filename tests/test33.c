@@ -389,6 +389,74 @@ int main(int argc, char **argv)
             Chk("第二表批注带回来", QRefCmtCountAt(&rd, 0, 0) == 1);
             QRefFree(&rd);
         }
+        /* 3.5：隐藏账本表 _qrev —— 一格两条批注 + 修订，Excel 抠掉私有 extLst 也能活 */
+        {
+            QRef g;
+            QRefInit(&g);
+            QRefSheetRename(&g, 0, L"主表");
+            for (int r = 0; r < 5; r++)
+                for (int c = 0; c < 3; c++) { wchar_t bb[24]; swprintf(bb, 24, L"%d-%d", r, c); QRefSetCell(&g, r, c, bb); }
+            QRefCmtAdd(&g, 1, 2, L"李工", L"第一名");
+            QRefCmtAdd(&g, 1, 2, L"王工", L"第二名同一格");
+            QRefSetTrack(&g, 1);
+            QRefRevMark(&g, 2, 2, 1);
+
+            char px3[512];
+            snprintf(px3, sizeof(px3), "%s/t35.xlsx", dir);
+            Chk("账本 XLSX 导出", OOXlsxExport(&g, px3, NULL) == 1);
+            OOZip zg;
+            int okz = OOZipRead(&zg, px3);
+            Chk("账本包能读", okz == 1);
+            if (okz)
+            {
+                int n = 0;
+                const char *wbx = OOZipText(&zg, "xl/workbook.xml", &n);
+                Chk("workbook 带 _qrev", wbx && strstr(wbx, "_qrev") != NULL);
+                Chk("_qrev 是 veryHidden", wbx && strstr(wbx, "veryHidden") != NULL);
+                Chk("账本部件存在", OOZipFind(&zg, "xl/worksheets/sheet2.xml") >= 0);
+                const char *lg = OOZipText(&zg, "xl/worksheets/sheet2.xml", &n);
+                Chk("账本记了批注明细", lg && CountSub(lg, ">C</t>") == 2);
+                Chk("账本记了修订行", lg && CountSub(lg, ">R</t>") == 1);
+                Chk("账本记了开关行", lg && CountSub(lg, ">T</t>") == 1);
+
+                /* 抠掉私有 extLst，模拟 Excel/WPS 另存 */
+                for (int i = 0; i < zg.n; i++)
+                {
+                    if (!strstr(zg.e[i].name, "worksheets/sheet1.xml")) continue;
+                    char *b = (char *)zg.e[i].data;
+                    int len = zg.e[i].len, cut = 0;
+                    for (int k = 0; k + 8 <= len; k++)
+                        if (!memcmp(b + k, "<extLst>", 8)) { cut = k; break; }
+                    if (cut > 0)
+                    {
+                        char *nb = malloc((size_t)cut + 16);
+                        memcpy(nb, b, (size_t)cut);
+                        memcpy(nb + cut, "</worksheet>", 12);
+                        OOZipSet(&zg, zg.e[i].name, (unsigned char *)nb, cut + 12);
+                        free(nb);
+                        Chk("私有 extLst 已抠掉", 1);
+                    }
+                }
+                char px4[512];
+                snprintf(px4, sizeof(px4), "%s/t35b.xlsx", dir);
+                Chk("另存写盘", OOZipWrite(&zg, px4) == 1);
+                OOZipFree(&zg);
+
+                QRef rg;
+                Chk("另存后读回", OOXlsxImport(&rg, px4) == 1);
+                Chk("账本不占表位", QRefSheetCount(&rg) == 1);
+                Chk("表名照旧", wcscmp(QRefSheetName(&rg, 0), L"主表") == 0);
+                Chk("修订开关靠账本活下来", QRefTrack(&rg) == 1);
+                Chk("新增标记靠账本活下来", QRefCellRev(&rg, 2, 2) == 1);
+                Chk("一格两条批注靠账本活下来", QRefCmtCountAt(&rg, 1, 2) == 2);
+                Chk("第二条作者与正文分开还原",
+                    QRefCmtCountAt(&rg, 1, 2) == 2 &&
+                    wcscmp(QRefCmtRef(&rg, QRefCmtIdxAt(&rg, 1, 2, 1))->author, L"王工") == 0 &&
+                    wcscmp(QRefCmtRef(&rg, QRefCmtIdxAt(&rg, 1, 2, 1))->text, L"第二名同一格") == 0);
+                QRefFree(&rg);
+            }
+            QRefFree(&g);
+        }
         QRefFree(&t);
     }
 
