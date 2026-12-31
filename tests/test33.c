@@ -17,6 +17,7 @@
 #include "../src/ooxml.h"
 #include "../src/oozip.h"
 #include "../src/odf.h"
+#include "../src/xls.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -686,6 +687,89 @@ int main(int argc, char **argv)
             Chk("3.8 空正文不算共享", OOXlsxSharedIn("", 0) == 0);
             QRefFree(&g);
         }
+
+    /* ---- 3.9：.xls（BIFF8）里的批注读得出来 ---- */
+    {
+        /* 三段字节是从真 .xls 里 dump 出来的：TXO 头 / 正文 CONTINUE / NOTE */
+        static const unsigned char txo[18] =
+            { 0x12,0x00, 0x00,0x00, 0,0,0,0,0,0, 0x07,0x00, 0x10,0x00, 0,0,0,0 };
+        static const unsigned char cont[15] =
+            { 0x01, 0xa1,0x6c, 0x99,0x51, 0x5c,0x4f, 0x05,0x80, 0x84,0x76, 0x00,0x4e, 0x61,0x67 };
+        static const unsigned char note[18] =
+            { 0x00,0x00, 0x00,0x00, 0x00,0x00, 0x01,0x00, 0x03,0x00, 0x01, 0x2a,0x67, 0x72,0x7f, 0x0d,0x54, 0x00 };
+        wchar_t au[40], tx[32];
+        int r = -1, c = -1, got = 0;
+
+        Chk("3.9 TXO 读得出字符数 7", XlsTxoCch(txo, 18) == 7);
+        got = XlsTxoChunk(cont, 15, tx, 31);
+        tx[got > 0 ? got : 0] = 0;
+        Chk("3.9 CONTINUE 正文读得出「没写作者的一条」",
+            got == 7 && wcscmp(tx, L"没写作者的一条") == 0);
+        got = XlsNoteInfo(note, 18, &r, &c, au, 40);
+        Chk("3.9 NOTE 给得出格子 (0,0)", got == 3 && r == 0 && c == 0);
+        Chk("3.9 NOTE 给得出作者「未署名」", wcscmp(au, L"未署名") == 0);
+        Chk("3.9 空记录不崩", XlsTxoCch(NULL, 0) == 0 && XlsTxoChunk(cont, 0, tx, 31) == 0);
+        Chk("3.9 短记录当没批注", XlsNoteInfo(note, 6, &r, &c, au, 40) == -1);
+
+        /* 端到端：造一份最小 BIFF8 工作簿，两个批注落在同一格 */
+        unsigned char wb[512];
+        int len = 0, offBs = 0, sheetOff = 0, p = 0;
+        #define PUT16(v) do { wb[len++] = (unsigned char)((v) & 0xFF); wb[len++] = (unsigned char)(((v) >> 8) & 0xFF); } while (0)
+        #define REC(tag, n) do { PUT16(tag); PUT16(n); } while (0)
+        memset(wb, 0, sizeof(wb));
+        REC(0x0809, 16); { unsigned char *d = wb + len; d[0] = 0x00; d[1] = 0x06; len += 16; }
+        offBs = len;
+        REC(0x0085, 8 + 2);      /* 名字「S1」压缩串 */
+        { unsigned char *d = wb + len; d[4] = 0; d[5] = 0; d[6] = 1; d[7] = 0; d[8] = 'S'; d[9] = '1'; len += 10; }
+        REC(0x000A, 0);
+        sheetOff = len;
+        wb[offBs + 4] = (unsigned char)(sheetOff & 0xFF);
+        wb[offBs + 5] = (unsigned char)((sheetOff >> 8) & 0xFF);
+        wb[offBs + 6] = (unsigned char)((sheetOff >> 16) & 0xFF);
+        wb[offBs + 7] = (unsigned char)((sheetOff >> 24) & 0xFF);
+
+        REC(0x0809, 16); { unsigned char *d = wb + len; d[0] = 0x00; d[1] = 0x06; len += 16; }
+        /* 格子里放个数，占住 (0,1) */
+        REC(0x0203, 14);
+        { unsigned char *d = wb + len; d[0] = 0; d[1] = 0; d[2] = 1; d[3] = 0; len += 14; }
+        /* 第一条批注：(1,2)「没写作者的一条」，NOTE 里 cch=0（没写人） */
+        static const unsigned char note12[12] = { 1,0, 2,0, 0,0, 1,0, 0,0, 0x01, 0x00 };
+        static const unsigned char txo3[18] =
+            { 0x12,0x00, 0,0, 0,0,0,0,0,0, 0x03,0x00, 0x00,0x00, 0,0,0,0 };
+        static const unsigned char cont3[7] = { 0x01, 0x2c,0x7b, 0x8c,0x4e, 0x61,0x67 };  /* 第二条 */
+        static const unsigned char noteAu[18] =
+            { 1,0, 2,0, 0,0, 1,0, 0x03,0x00, 0x01, 0x2a,0x67, 0x72,0x7f, 0x0d,0x54, 0x00 };
+
+        REC(0x005D, 4); len += 4;
+        REC(0x01B6, 18); memcpy(wb + len, txo, 18); len += 18;
+        REC(0x003C, 15); memcpy(wb + len, cont, 15); len += 15;
+        REC(0x003C, 2); len += 2;                    /* 这条 CONTINUE 是 run 数据，解码时不用 */
+        REC(0x001C, 12); memcpy(wb + len, note12, 12); len += 12;
+        /* 第二条批注：同一格 (1,2)，正文「第二条」，人写「未署名」 */
+        REC(0x005D, 4); len += 4;
+        REC(0x01B6, 18); memcpy(wb + len, txo3, 18); len += 18;
+        REC(0x003C, 7); memcpy(wb + len, cont3, 7); len += 7;
+        REC(0x003C, 2); len += 2;
+        REC(0x001C, 18); memcpy(wb + len, noteAu, 18); len += 18;
+        REC(0x000A, 0);
+        #undef PUT16
+
+        QRef xr;
+        QRefInit(&xr);
+        Chk("3.9 造出来的 BIFF8 能读", XlsLoad(&xr, wb, len) == 1);
+        Chk("3.9 批注落到了 (1,2)", QRefCmtCountAt(&xr, 1, 2) == 2);
+        Chk("3.9 一格两条批注也留得住", QRefCmtCountAt(&xr, 1, 2) == 2);
+        Chk("3.9 读回的正文是「没写作者的一条」",
+            QRefCmtCountAt(&xr, 1, 2) == 2 &&
+            wcscmp(QRefCmtRef(&xr, QRefCmtIdxAt(&xr, 1, 2, 0))->text, L"没写作者的一条") == 0);
+        Chk("3.9 读回空作者兜成「未署名」",
+            QRefCmtCountAt(&xr, 1, 2) == 2 &&
+            wcscmp(QRefCmtRef(&xr, QRefCmtIdxAt(&xr, 1, 2, 0))->author, L"未署名") == 0);
+        Chk("3.9 第二条正文是「第二条」",
+            QRefCmtCountAt(&xr, 1, 2) == 2 &&
+            wcscmp(QRefCmtRef(&xr, QRefCmtIdxAt(&xr, 1, 2, 1))->text, L"第二条") == 0);
+        QRefFree(&xr);
+    }
 
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }

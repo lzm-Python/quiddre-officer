@@ -29,6 +29,9 @@
 #define REC_DIMENSIONS 0x0200
 #define REC_COLINFO    0x007D
 #define REC_ROW        0x0208
+#define REC_OBJ        0x005D   /* 3.9：批注对象（只用来占位，正文在 TXO） */
+#define REC_TXO        0x01B6   /* 3.9：批注正文头，字符数在 offset 10 */
+#define REC_NOTE       0x001C   /* 3.9：批注落点：单元格 + 写批注的人 */
 
 #define XLS_MAXROWS 20000
 #define XLS_MAXCOLS QREF_MAXCOL
@@ -151,6 +154,68 @@ static wchar_t *SsString(Sst *s)
     return buf;
 }
 
+/* ---------- 3.9：批注（NOTE + TXO/CONTINUE） ----------
+   一条批注在 BIFF8 里是这样三个记录：
+     OBJ      形状对象（这里不用，只要知道有这么个东西）
+     TXO      正文头：offset 10 是字符数 cchText，正文在紧随其后的 CONTINUE 里
+     NOTE     落点：rw, col, grbit, idObj, cch, [标志字节 + 写批注的人]
+   人写在 NOTE 里，正文写在 TXO 的 CONTINUE 里，两者靠记录顺序配在一起。 */
+
+int XlsTxoCch(const unsigned char *d, int n)
+{
+    if (!d || n < 14) return 0;
+    int c = (int)Rd16(d + 10);
+    return (c < 0 || c > 32767) ? 0 : c;
+}
+
+/* 从一段 CONTINUE 里接着读正文：首字节是压缩标志，之后 high ? UTF-16 : 单字节 */
+int XlsTxoChunk(const unsigned char *d, int n, wchar_t *out, int cap)
+{
+    if (!d || n < 1 || cap <= 0) return 0;
+    int high = d[0] & 1;
+    int q = 1, got = 0;
+    while (q < n && got < cap)
+    {
+        if (high)
+        {
+            if (q + 1 >= n) break;
+            out[got++] = (wchar_t)Rd16(d + q);
+            q += 2;
+        }
+        else out[got++] = Cp(d[q++]);
+    }
+    return got;
+}
+
+/* NOTE 记录：拿单元格与作者，返回作者字符数（-1 = 记录太短） */
+int XlsNoteInfo(const unsigned char *d, int n, int *row, int *col, wchar_t *au, int cap)
+{
+    if (!d || n < 10) return -1;
+    if (row) *row = (int)Rd16(d);
+    if (col) *col = (int)Rd16(d + 2);
+    int cch = (int)Rd16(d + 8);
+    if (cch < 0) cch = 0;
+    if (cch > cap - 1) cch = cap - 1;
+    int high = (n >= 11) ? (d[10] & 1) : 1;
+    int q = 11;
+    for (int i = 0; i < cch; i++)
+    {
+        if (high)
+        {
+            if (q + 1 >= n) { cch = i; break; }
+            au[i] = (wchar_t)Rd16(d + q);
+            q += 2;
+        }
+        else
+        {
+            if (q >= n) { cch = i; break; }
+            au[i] = Cp(d[q++]);
+        }
+    }
+    au[cch] = 0;
+    return cch;
+}
+
 /* 记录内的 XLUnicodeString（LABEL/STRING，不跨记录） */
 static wchar_t *RecString(const unsigned char *d, int len, int at, int *used)
 {
@@ -260,6 +325,9 @@ static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, i
 {
     int p = 0;
     int pendR = -1, pendC = -1;  /* FORMULA 的结果是字符串时，等后面的 STRING 回填 */
+    /* 3.9：批注正文（TXO 声明字符数，正文在后面的 CONTINUE 里） */
+    wchar_t *txoText = NULL;
+    int txoCch = 0, txoGot = 0, txoLive = 0;
     while (p + 4 <= len)
     {
         unsigned t = Rd16(b + p);
@@ -330,6 +398,32 @@ static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, i
                 PutNum(s, r, c, v);
             }
         }
+        else if (t == REC_TXO)
+        {
+            txoCch = XlsTxoCch(d, (int)n);
+            free(txoText);
+            txoText = txoCch > 0 ? (wchar_t *)calloc((size_t)txoCch + 1, sizeof(wchar_t)) : NULL;
+            txoGot = 0;
+            txoLive = 1;
+        }
+        else if (t == REC_CONTINUE && txoLive && txoText && txoGot < txoCch)
+        {
+            txoGot += XlsTxoChunk(d, (int)n, txoText + txoGot, txoCch - txoGot);
+        }
+        else if (t == REC_NOTE && n >= 10)
+        {
+            int nr = 0, nc = 0;
+            wchar_t au[40];
+            au[0] = 0;
+            XlsNoteInfo(d, (int)n, &nr, &nc, au, 40);
+            if (nr >= 0 && nc >= 0)
+                QRefCmtAdd(s, nr, nc, au[0] ? au : L"未署名",
+                           (txoText && txoGot > 0) ? txoText : L"");
+            txoLive = 0;
+            txoGot = 0;
+            free(txoText);
+            txoText = NULL;
+        }
         else if (t == REC_STRING && n >= 3)
         {
             wchar_t *w = RecString(d, (int)n, 0, NULL);
@@ -359,6 +453,8 @@ static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, i
         }
         p += 4 + (int)n;
     }
+    free(txoText);
+    txoText = NULL;
 }
 
 int XlsLoad(QRef *s, const unsigned char *wb, int len)
