@@ -273,6 +273,64 @@ typedef struct {
     int ptgn;
 } CI;
 
+/* 4.1：一条批注 = OBJ(0x5D) + TXO(0x1B6) + CONTINUE(0x3C) + NOTE(0x1C)
+   OBJ 只是那个「批注形状」的占位（id 与 NOTE 的 idObj 对上）；
+   正文在 TXO 声明字符数、紧跟的 CONTINUE 里，首字节 01 = UTF-16LE；
+   NOTE 落格并带写批注的人（空作者不写空名字，交给读侧兜「未署名」）。 */
+static void PutCmt(B *sh, const QRefCmt *c, int idObj)
+{
+    int at = RecBegin(sh, 0x005D);              /* OBJ */
+    B16(sh, 0x0015);                            /* ftCmo */
+    B16(sh, 0x0016);
+    B16(sh, 0x0019);                            /* ot = 批注 */
+    B16(sh, (unsigned)idObj);
+    B16(sh, 0x4011);                            /* grbit */
+    for (int i = 0; i < 12; i++) B8(sh, 0);     /* 未用 */
+    B32(sh, 0);                                 /* 保留 */
+    RecEnd(sh, at);
+
+    const wchar_t *t = c->text ? c->text : L"";
+    int cch = (int)wcslen(t);
+    if (cch > 32767) cch = 32767;
+
+    at = RecBegin(sh, 0x01B6);                  /* TXO */
+    B16(sh, 0x0212);                            /* grbit */
+    B16(sh, 0);                                 /* rot */
+    for (int i = 0; i < 6; i++) B8(sh, 0);
+    B16(sh, (unsigned)cch);                     /* offset 10：字符数 */
+    B16(sh, 0);                                 /* cbRuns */
+    B32(sh, 0);
+    RecEnd(sh, at);
+
+    if (cch > 0)
+    {
+        int pos = 0;
+        do
+        {
+            int chunk = cch - pos;
+            if (chunk > 3000) chunk = 3000;     /* 单条 CONTINUE 不超 8224 字节 */
+            at = RecBegin(sh, 0x003C);          /* CONTINUE */
+            B8(sh, 1);                          /* 01 = UTF-16LE */
+            for (int i = 0; i < chunk; i++) B16(sh, (unsigned)t[pos + i]);
+            RecEnd(sh, at);
+            pos += chunk;
+        } while (pos < cch);
+    }
+
+    int ac = 0;
+    if (c->author) { ac = (int)wcslen(c->author); if (ac > 54) ac = 54; }
+
+    at = RecBegin(sh, 0x001C);                  /* NOTE */
+    B16(sh, (unsigned)c->r);
+    B16(sh, (unsigned)c->c);
+    B16(sh, 0x0002);                            /* grbit */
+    B16(sh, (unsigned)idObj);
+    B16(sh, (unsigned)ac);
+    B8(sh, 1);                                  /* 01 = UTF-16LE */
+    for (int i = 0; i < ac; i++) B16(sh, (unsigned)c->author[i]);
+    RecEnd(sh, at);
+}
+
 int XlsWrite(QRef *s, XLSW_PATH path)
 {
     if (!s) return 0;
@@ -288,9 +346,12 @@ int XlsWrite(QRef *s, XLSW_PATH path)
     int *cw = (int *)calloc((size_t)nsheet * QREF_MAXCOL, sizeof(int));
     QRefMerge **mg = (QRefMerge **)calloc((size_t)nsheet, sizeof(QRefMerge *));
     int *nmg = (int *)calloc((size_t)nsheet, sizeof(int));
+    /* 4.1：批注（OBJ + TXO + CONTINUE + NOTE）先按表抄一份，写子流时用 */
+    QRefCmt **cm = (QRefCmt **)calloc((size_t)nsheet, sizeof(QRefCmt *));
+    int *ncm = (int *)calloc((size_t)nsheet, sizeof(int));
     int ok = 0;
 
-    if (!names || !rows || !cols || !ci || !cw || !mg || !nmg) goto out;
+    if (!names || !rows || !cols || !ci || !cw || !mg || !nmg || !cm || !ncm) goto out;
 
     Sst sst;
     memset(&sst, 0, sizeof(sst));
@@ -317,6 +378,13 @@ int XlsWrite(QRef *s, XLSW_PATH path)
         if (!ci[i] || !mg[i]) goto out;
         nmg[i] = s->nmg;
         if (s->nmg > 0) memcpy(mg[i], s->mg, sizeof(QRefMerge) * (size_t)s->nmg);
+        ncm[i] = s->ncmt;
+        if (ncm[i] > 0 && s->cmts)
+        {
+            cm[i] = (QRefCmt *)malloc(sizeof(QRefCmt) * (size_t)ncm[i]);
+            if (!cm[i]) { ncm[i] = 0; goto out; }
+            memcpy(cm[i], s->cmts, sizeof(QRefCmt) * (size_t)ncm[i]);
+        }
         for (int c = 0; c < QREF_MAXCOL; c++)
             cw[i * QREF_MAXCOL + c] = c < s->cols ? s->cw[c] : QREF_DEFCOLW;
         if (s->slots && i < s->nslots) wcsncpy(names[i], s->slots[i].name, 31);
@@ -537,6 +605,11 @@ int XlsWrite(QRef *s, XLSW_PATH path)
             }
             RecEnd(&sh, m);
         }
+        if (ncm[i] > 0 && cm[i])
+        {
+            for (int k = 0; k < ncm[i]; k++)
+                PutCmt(&sh, &cm[i][k], k + 1);
+        }
         {
             int e = RecBegin(&sh, 0x000A);
             RecEnd(&sh, e);
@@ -579,6 +652,7 @@ out:
             }
             free(ci[i]);
             free(mg[i]);
+            if (cm[i]) free(cm[i]);
         }
     }
     for (int i = 0; i < ft.nf; i++) free(ft.f[i].rec.p);
@@ -586,5 +660,6 @@ out:
     free(sst.s);
     free(sst.len);
     free(names); free(rows); free(cols); free(ci); free(cw); free(mg); free(nmg);
+    free(cm); free(ncm);
     return ok;
 }

@@ -18,6 +18,9 @@
 #include "../src/oozip.h"
 #include "../src/odf.h"
 #include "../src/xls.h"
+#include "../src/xlsw.h"
+#include "../src/oldbin.h"
+#include "../src/cfb.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -903,6 +906,127 @@ int main(int argc, char **argv)
         }
         else Chk("4.0 重存的包能读回", 0);
         QRefFree(&r2);
+    }
+
+    /* ---- 4.1：.xls（BIFF8）的批注写得出、读得回 ---- */
+    {
+        char p41[600];
+        snprintf(p41, sizeof(p41), "%s/t41.xls", dir);
+
+        QRef w41;
+        QRefInit(&w41);
+        WPATH wpath41[600];
+        wpath41[0] = 0;
+        QRefSetCell(&w41, 0, 0, L"S24");
+        QRefSetCell(&w41, 1, 1, L"123");
+        QRefCmtAdd(&w41, 0, 0, L"店长", L"第一批到货");
+        QRefCmtAdd(&w41, 0, 0, L"我", L"同格再补一条");
+        QRefCmtAdd(&w41, 2, 3, L"", L"没写作者的一条");
+        Chk("4.1 写得出带批注的 .xls",
+            (ToPath(p41, wpath41, (int)(sizeof(wpath41) / sizeof(wpath41[0]))), XlsWrite(&w41, wpath41) == 1));
+        Chk("4.1 写出去的 .xls 有文件", (fopen(p41, "rb") != NULL));
+
+        QRef r41;
+        QRefInit(&r41);
+        {
+            /* 跨端读法：先用裸文件字节进 CFB，再按流名取 Workbook 交给 XlsLoad */
+            FILE *fp41 = fopen(p41, "rb");
+            long fl41 = 0;
+            unsigned char *fb41 = NULL;
+            int wre = 0;
+            if (fp41)
+            {
+                fseek(fp41, 0, SEEK_END);
+                fl41 = ftell(fp41);
+                fseek(fp41, 0, SEEK_SET);
+                if (fl41 > 0)
+                {
+                    fb41 = (unsigned char *)malloc((size_t)fl41);
+                    if (fb41 && fread(fb41, 1, (size_t)fl41, fp41) == (size_t)fl41)
+                    {
+                        Cfb *cf41 = CfbOpenMem(fb41, (int)fl41);
+                        if (cf41)
+                        {
+                            int sl41 = 0;
+                            unsigned char *st41 = CfbStreamByName(cf41, L"Workbook", &sl41);
+                            if (st41)
+                            {
+                                wre = XlsLoad(&r41, st41, sl41);
+                                free(st41);
+                            }
+                            CfbClose(cf41);
+                        }
+                    }
+                }
+                fclose(fp41);
+            }
+            free(fb41);
+            Chk("4.1 写出来的 .xls 读得回来", wre == 1);
+        }
+        Chk("4.1 单元格内容没被批注顶掉",
+            wcscmp(QRefDisp(&r41, 0, 0, (wchar_t[64]){0}, 64), L"S24") == 0);
+        Chk("4.1 一格挂的两条都读得回", QRefCmtCountAt(&r41, 0, 0) == 2);
+        Chk("4.1 第一条作者对",
+            QRefCmtCountAt(&r41, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r41, QRefCmtIdxAt(&r41, 0, 0, 0))->author, L"店长") == 0);
+        Chk("4.1 第一条正文对",
+            QRefCmtCountAt(&r41, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r41, QRefCmtIdxAt(&r41, 0, 0, 0))->text, L"第一批到货") == 0);
+        Chk("4.1 第二条正文对",
+            QRefCmtCountAt(&r41, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r41, QRefCmtIdxAt(&r41, 0, 0, 1))->text, L"同格再补一条") == 0);
+        Chk("4.1 空作者写出去、读回来兜「未署名」",
+            QRefCmtCountAt(&r41, 2, 3) == 1 &&
+            wcscmp(QRefCmtRef(&r41, QRefCmtIdxAt(&r41, 2, 3, 0))->author, L"未署名") == 0);
+        Chk("4.1 空白格不会被批注弄脏", QRefCmtCountAt(&r41, 0, 2) == 0);
+        Chk("4.1 读进来不顶着未保存", r41.dirty == 0);
+        QRefFree(&r41);
+
+        /* 4.1 记录级核对：三条批注就该有三组 OBJ / TXO / NOTE */
+        {
+            FILE *fp42 = fopen(p41, "rb");
+            unsigned char *fb42 = NULL;
+            long fl42 = 0;
+            int nObj = 0, nTxo = 0, nNote = 0;
+            if (fp42)
+            {
+                fseek(fp42, 0, SEEK_END);
+                fl42 = ftell(fp42);
+                fseek(fp42, 0, SEEK_SET);
+                if (fl42 > 0)
+                {
+                    fb42 = (unsigned char *)malloc((size_t)fl42);
+                    if (fb42 && fread(fb42, 1, (size_t)fl42, fp42) == (size_t)fl42)
+                    {
+                        Cfb *cf42 = CfbOpenMem(fb42, (int)fl42);
+                        if (cf42)
+                        {
+                            int sl42 = 0;
+                            unsigned char *st42 = CfbStreamByName(cf42, L"Workbook", &sl42);
+                            if (st42)
+                            {
+                                int q = 0;
+                                while (q + 4 <= sl42)
+                                {
+                                    unsigned t42 = (unsigned)st42[q] | ((unsigned)st42[q + 1] << 8);
+                                    int l42 = (int)st42[q + 2] | ((int)st42[q + 3] << 8);
+                                    if (t42 == 0x005D) nObj++;
+                                    else if (t42 == 0x01B6) nTxo++;
+                                    else if (t42 == 0x001C) nNote++;
+                                    q += 4 + l42;
+                                }
+                                free(st42);
+                            }
+                            CfbClose(cf42);
+                        }
+                    }
+                }
+                fclose(fp42);
+            }
+            free(fb42);
+            Chk("4.1 三条批注 = 三组 OBJ/TXO/NOTE", nObj == 3 && nTxo == 3 && nNote == 3);
+        }
+        QRefFree(&w41);
     }
 
     QDocFree(&d);
