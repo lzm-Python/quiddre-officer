@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.9"
+#define APP_VER  "4.0"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -3441,6 +3441,10 @@ static void QrefOpenPath(const char *path)
     /* 3.8：Excel 共享工作簿重存会断共享，别让人以为还连着 */
     if (isOoxlsx && OOXlsxWasShared())
         strncat(m, "；这份原来是 Excel 共享工作簿，本软件按普通工作簿重存，共享关系和合并记录会断开",
+                sizeof(m) - strlen(m) - 1);
+    /* 4.0：Excel 365 线程批注摊平成普通批注，回复关系不保留 */
+    if (isOoxlsx && OOXlsxWasThreaded())
+        strncat(m, "；这份用的是 Excel 365 线程批注，每条（含回复）已摊平成普通批注，回复关系不保留",
                 sizeof(m) - strlen(m) - 1);
     Say(m);
 }

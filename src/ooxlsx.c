@@ -425,8 +425,44 @@ static void XlsxReadImages(QRef *s, const OOZip *z, const char *sheetName)
 }
 
 
+/* 4.0：取一段 XML 里的正文 —— 优先把 <text> 里所有 <t>…</t> 拼起来，没有就取 <text> 原文。
+   以前的写法从 <comment 起直接找 "<t"，第一个命中的是 <text> 自己，于是 Excel / 本程序
+   写出的「<text><r>…<t>正文</t></r></text>」结构会被当成空正文丢掉。 */
+static void XmlText(const char *p, const char *end, char *out, int cap)
+{
+    out[0] = 0;
+    if (!p || !end || p >= end) return;
+    const char *tx = strstr(p, "<text>");
+    if (!tx || tx >= end) return;
+    const char *txe = strstr(tx, "</text>");
+    if (!txe || txe > end) return;
+
+    int n = 0;
+    const char *q = tx + 6;
+    while (q < txe)
+    {
+        const char *t = strstr(q, "<t");
+        if (!t || t >= txe) break;
+        const char *gt = strchr(t, '>');
+        if (!gt || gt >= txe) break;
+        const char *te = strstr(gt + 1, "</t>");
+        if (!te || te > txe) break;
+        char one[512];
+        TextBetween(gt + 1, te, one, sizeof(one));
+        int l = (int)strlen(one);
+        if (n + l < cap - 1)
+        {
+            memcpy(out + n, one, (size_t)l);
+            n += l;
+            out[n] = 0;
+        }
+        q = te + 4;
+    }
+    if (!out[0]) TextBetween(tx + 6, txe, out, cap);
+}
+
 /* 3.4：批注按工作表走 —— 从 sheet 的 rels 找它自己的 comments 部件 */
-static void XlsxReadComments(QRef *s, const OOZip *z, const char *sheetPart)
+static void XlsxReadComments(QRef *s, const OOZip *z, const char *sheetPart, int skipOccupied)
 {
     if (!sheetPart || !*sheetPart) return;
 
@@ -501,32 +537,128 @@ static void XlsxReadComments(QRef *s, const OOZip *z, const char *sheetPart)
         if (r < 1 || c < 0 || r > s->rows || c >= s->cols) continue;
 
         char txt[1024];
-        txt[0] = 0;
-        int tn = 0;
-        for (const char *q = p; (q = strstr(q, "<t")) != NULL && q < end; q += 2)
-        {
-            const char *gt = strchr(q, '>');
-            if (!gt || gt > end) break;
-            const char *te = strstr(gt + 1, "</t>");
-            if (!te || te > end) break;
-            char one[512];
-            TextBetween(gt + 1, te, one, sizeof(one));
-            int l = (int)strlen(one);
-            if (tn + l < (int)sizeof(txt) - 1)
-            {
-                memcpy(txt + tn, one, (size_t)l);
-                tn += l;
-                txt[tn] = 0;
-            }
-            q = te;
-        }
+        XmlText(p, end, txt, sizeof(txt));
         if (!txt[0]) continue;
+        if (skipOccupied && QRefCmtCountAt(s, r - 1, c) > 0) continue;   /* 4.0：同一格已经有线程批注了 */
         U8ToW(txt, wt, 1024);
         wchar_t wa[64];
         U8ToW(aid >= 0 && aid < nauth ? authors[aid] : "Quiddre", wa, 64);
         QRefCmtAdd(s, r - 1, c, wa, wt);
     }
     free(x);
+}
+
+/* 4.0：Excel 365 的线程批注（xl/threadedComments/threadedCommentN.xml + xl/persons/person.xml）
+   一条线程在文件里是一串同 ref 的 <threadedComment>：第一条是提问，后面是回复，各带 personId。
+   本软件没有线程结构，就按「每条一个普通批注」摊平，作者取 persons 里的 displayName。 */
+static int XlsxReadThreaded(QRef *s, const OOZip *z, const char *sheetPart)
+{
+    if (!s || !z || !sheetPart || !*sheetPart) return 0;
+
+    char dir[200];
+    snprintf(dir, sizeof(dir), "%s", sheetPart);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    const char *leaf = slash + 1;
+
+    char relPath[400], partBuf[400];
+    snprintf(relPath, sizeof(relPath), "%s/_rels/%s.rels", dir, leaf);
+    int rn = 0;
+    const char *rels = OOZipText(z, relPath, &rn);
+    if (!rels) return 0;
+
+    const char *part = NULL;
+    for (const char *p = rels; (p = strstr(p, "<Relationship ")) != NULL; p += 14)
+    {
+        const char *e = strstr(p, "/>");
+        if (!e) break;
+        char body[900];
+        int bl = (int)(e - p);
+        if (bl <= 0 || bl >= (int)sizeof(body)) continue;
+        memcpy(body, p, (size_t)bl);
+        body[bl] = 0;
+        char typ[400], tgt[300];
+        typ[0] = tgt[0] = 0;
+        AttrS(body, "Type=", typ, sizeof(typ));
+        AttrS(body, "Target=", tgt, sizeof(tgt));
+        const char *tail = strrchr(typ, '/');
+        if (!tail || strcmp(tail + 1, "threadedComment") != 0 || !tgt[0]) continue;
+        ResolvePart(dir, tgt, partBuf, sizeof(partBuf));
+        part = partBuf;
+        break;
+    }
+    if (!part) return 0;
+
+    int n = 0;
+    const char *raw = OOZipText(z, part, &n);
+    if (!raw || n <= 0) return 0;
+    char *x = (char *)malloc((size_t)n + 1);
+    if (!x) return 0;
+    memcpy(x, raw, (size_t)n);
+    x[n] = 0;
+
+    /* 人名表 */
+    char pid[24][80], pnm[24][64];
+    int np = 0;
+    for (int i = 0; i < z->n && np < 24; i++)
+    {
+        if (!z->e[i].name || strncmp(z->e[i].name, "xl/persons/", 11) != 0) continue;
+        int pn = 0;
+        const char *px = OOZipText(z, z->e[i].name, &pn);
+        if (!px) continue;
+        char *pb = (char *)malloc((size_t)pn + 1);
+        if (!pb) continue;
+        memcpy(pb, px, (size_t)pn);
+        pb[pn] = 0;
+        for (const char *q = pb; (q = strstr(q, "<person ")) != NULL && np < 24; q += 9)
+        {
+            char id[80], nm[64];
+            id[0] = nm[0] = 0;
+            UnAttr(q, "id=", id, sizeof(id));
+            UnAttr(q, "displayName=", nm, sizeof(nm));
+            if (!id[0]) continue;
+            snprintf(pid[np], sizeof(pid[np]), "%s", id);
+            snprintf(pnm[np], sizeof(pnm[np]), "%s", nm);
+            np++;
+        }
+        free(pb);
+    }
+
+    int added = 0;
+    wchar_t wt[1024], wa[64];
+    for (const char *p = x; (p = strstr(p, "<threadedComment ")) != NULL; p += 17)
+    {
+        const char *end = strstr(p, "</threadedComment>");
+        if (!end) break;
+        char ref[40], person[80];
+        ref[0] = person[0] = 0;
+        AttrS(p, "ref=", ref, sizeof(ref));
+        UnAttr(p, "personId=", person, sizeof(person));
+        int r = 0;
+        {
+            const char *d = ref;
+            while (*d && (*d < '0' || *d > '9')) d++;
+            r = atoi(d);
+        }
+        int c = ColOfRef(ref);
+        if (r < 1 || c < 0 || r > s->rows || c >= s->cols) { p = end; continue; }
+
+        char txt[1024];
+        XmlText(p, end, txt, sizeof(txt));
+        if (!txt[0]) { p = end; continue; }
+
+        U8ToW(txt, wt, 1024);
+        const char *nm = NULL;
+        for (int i = 0; i < np; i++) if (!strcmp(pid[i], person)) { nm = pnm[i]; break; }
+        if (nm && nm[0]) U8ToW(nm, wa, 64);
+        else { wa[0] = L'未'; wa[1] = L'署'; wa[2] = L'名'; wa[3] = 0; }
+        QRefCmtAdd(s, r - 1, c, wa, wt);
+        added++;
+        p = end;
+    }
+    free(x);
+    return added;
 }
 
 /* 3.4：修订随 xlsx 走 —— 本程序写出的表在 worksheet 的 extLst 里带一份 qr:revs */
@@ -709,7 +841,8 @@ static int ReadOneSheet(QRef *s, const OOZip *z, const char *part, char **shared
     }
 
     XlsxReadImages(s, z, part);
-    XlsxReadComments(s, z, part);
+    int nth = XlsxReadThreaded(s, z, part);   /* 4.0：线程批注先读，同格的旧式批注就不再补 */
+    XlsxReadComments(s, z, part, nth > 0);
     XlsxReadRevs(s, xml);
     return 1;
 }
@@ -799,10 +932,16 @@ int OOXlsxSharedIn(const char *wbxml, int len)
 
 int OOXlsxWasShared(void) { return g_sharedWb; }
 
+/* 4.0：这份包里有没有 Excel 365 的线程批注（xl/threadedComments/） */
+static int g_threadedWb = 0;
+
+int OOXlsxWasThreaded(void) { return g_threadedWb; }
+
 int OOXlsxImport(QRef *s, const char *path){
 
     OOZip z;
     g_sharedWb = 0;
+    g_threadedWb = 0;
     if (!OOZipRead(&z, path)) return 0;
 
     {
@@ -810,7 +949,10 @@ int OOXlsxImport(QRef *s, const char *path){
         const char *wb2 = OOZipText(&z, "xl/workbook.xml", &wn2);
         if (OOXlsxSharedIn(wb2, wn2)) g_sharedWb = 1;
         for (int i = 0; i < z.n; i++)
+        {
             if (z.e[i].name && !strncmp(z.e[i].name, "xl/revisions/", 13)) g_sharedWb = 1;
+            if (z.e[i].name && !strncmp(z.e[i].name, "xl/threadedComments/", 20)) g_threadedWb = 1;
+        }
     }
 
     WSheetT sheets[QREF_MAXSHEET + 1];

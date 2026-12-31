@@ -56,7 +56,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.9"
+#define APP_VER L"4.0"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3379,6 +3379,9 @@ static void SheetOpen(void)
         if (OOXlsxWasShared())
             MessageBoxW(g_main, L"这份原来是 Excel 共享工作簿。\n\n本软件按普通工作簿读写，重存后共享关系和「合并工作簿」的修订会断开。要保留共享，请在 Excel 里重新开启共享工作簿。",
                         APP_NAME, MB_ICONINFORMATION);
+        if (OOXlsxWasThreaded())
+            MessageBoxW(g_main, L"这份用的是 Excel 365 的线程批注。\n\n本软件把每条（含回复）都按普通批注摊平显示，回复关系会丢；重存成 .xlsx 后也不再是线程批注。",
+                        APP_NAME, MB_ICONINFORMATION);
         return;
     }
 
@@ -4041,6 +4044,7 @@ static BOOL LoadAny(const wchar_t *path)
         QRefInit(&tmp);
         if (!OFSheetOpen(&tmp, path)) { QRefFree(&tmp); return FALSE; }
         int sharedWb = OOXlsxWasShared();
+        int threadedWb = OOXlsxWasThreaded();
         if (g_sheetInited) QRefFree(&g_sheet);
         g_sheet = tmp;
         g_sheetInited = 1;
@@ -4050,6 +4054,9 @@ static BOOL LoadAny(const wchar_t *path)
         SheetMode(1);
         if (sharedWb && EndsWithI(path, L".xlsx"))
             MessageBoxW(g_main, L"这份原来是 Excel 共享工作簿。\n\n本软件按普通工作簿读写，重存后共享关系和「合并工作簿」的修订会断开。要保留共享，请在 Excel 里重新开启共享工作簿。",
+                        APP_NAME, MB_ICONINFORMATION);
+        if (threadedWb)
+            MessageBoxW(g_main, L"这份用的是 Excel 365 的线程批注。\n\n本软件把每条（含回复）都按普通批注摊平显示，回复关系会丢；重存成 .xlsx 后也不再是线程批注。",
                         APP_NAME, MB_ICONINFORMATION);
         return TRUE;
     }

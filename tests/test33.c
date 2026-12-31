@@ -772,6 +772,139 @@ int main(int argc, char **argv)
         QRefFree(&xr);
     }
 
+    /* ---- 4.0：Excel 365 线程批注（threadedComments + persons） ---- */
+    {
+        char p0[512], p1[512], p2[512];
+        snprintf(p0, sizeof(p0), "%s/t40a.xlsx", dir);
+        snprintf(p1, sizeof(p1), "%s/t40b.xlsx", dir);
+        snprintf(p2, sizeof(p2), "%s/t40c.xlsx", dir);
+
+        QRef base;
+        QRefInit(&base);
+        QRefCmtAdd(&base, 0, 0, L"某人", L"普通批注");
+        Chk("4.0 先导出一份带普通批注的 xlsx", OOXlsxExport(&base, p0, NULL) == 1);
+        QRefFree(&base);
+
+        static const char *THX =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+            "<ThreadedComments xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments\">"
+            "<threadedComment ref=\"A1\" dT=\"2026-12-31T10:00:00\" personId=\"{11111111-1111-1111-1111-111111111111}\" "
+            "id=\"{a0000000-0000-0000-0000-000000000001}\"><text>线程批注正文</text></threadedComment>"
+            "<threadedComment ref=\"A1\" dT=\"2026-12-31T10:05:00\" personId=\"{22222222-2222-2222-2222-222222222222}\" "
+            "id=\"{a0000000-0000-0000-0000-000000000002}\" parentId=\"{a0000000-0000-0000-0000-000000000001}\">"
+            "<text>回复正文</text></threadedComment>"
+            "<threadedComment ref=\"B2\" dT=\"2026-12-31T10:07:00\" personId=\"{33333333-3333-3333-3333-333333333333}\" "
+            "id=\"{a0000000-0000-0000-0000-000000000003}\"><text><r><t>带片段的</t></r><r><t>正文</t></r></text></threadedComment>"
+            "</ThreadedComments>";
+        static const char *PRS =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+            "<persons xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments\">"
+            "<person displayName=\"张三\" id=\"{11111111-1111-1111-1111-111111111111}\" userId=\"zs@example.com\" providerId=\"None\"/>"
+            "<person displayName=\"李四\" id=\"{22222222-2222-2222-2222-222222222222}\" userId=\"ls@example.com\" providerId=\"None\"/>"
+            "</persons>";
+
+        OOZip pz;
+        memset(&pz, 0, sizeof(pz));
+        int patched = 0;
+        if (OOZipRead(&pz, p0))
+        {
+            const char *rpath = "xl/worksheets/_rels/sheet1.xml.rels";
+            int rl = 0;
+            const char *old = OOZipText(&pz, rpath, &rl);
+            char nb[2048];
+            nb[0] = 0;
+            if (old && rl > 0 && rl < 1400)
+            {
+                int cut = rl;
+                const char *tail = strstr(old, "</Relationships>");
+                if (tail) cut = (int)(tail - old);
+                if (cut > 1500) cut = 1500;
+                memcpy(nb, old, (size_t)cut);
+                nb[cut] = 0;
+            }
+            else
+            {
+                const char *pre =
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
+                snprintf(nb, sizeof(nb), "%s", pre);
+            }
+            const char *rel =
+                "<Relationship Id=\"rId90\" "
+                "Type=\"http://schemas.microsoft.com/office/2017/10/relationships/threadedComment\" "
+                "Target=\"../threadedComments/threadedComment1.xml\"/></Relationships>";
+            strncat(nb, rel, sizeof(nb) - strlen(nb) - 1);
+            patched = OOZipSet(&pz, rpath, nb, (int)strlen(nb)) == 1;
+            patched = OOZipSet(&pz, "xl/threadedComments/threadedComment1.xml", THX, (int)strlen(THX)) == 1 && patched;
+            patched = OOZipSet(&pz, "xl/persons/person.xml", PRS, (int)strlen(PRS)) == 1 && patched;
+            if (patched) patched = OOZipWrite(&pz, p1) == 1;
+            OOZipFree(&pz);
+        }
+        Chk("4.0 造出带线程批注的包", patched);
+
+        QRef r2;
+        QRefInit(&r2);
+        Chk("4.0 线程批注包能读", OOXlsxImport(&r2, p1) == 1);
+        Chk("4.0 认得出这份用了线程批注", OOXlsxWasThreaded() == 1);
+        Chk("4.0 一条线程摊成两条批注", QRefCmtCountAt(&r2, 0, 0) == 2);
+        Chk("4.0 提问的作者取 persons 的「张三」",
+            QRefCmtCountAt(&r2, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 0, 0, 0))->author, L"张三") == 0);
+        Chk("4.0 提问正文读得对",
+            QRefCmtCountAt(&r2, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 0, 0, 0))->text, L"线程批注正文") == 0);
+        Chk("4.0 回复也按一条批注留得住",
+            QRefCmtCountAt(&r2, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 0, 0, 1))->author, L"李四") == 0 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 0, 0, 1))->text, L"回复正文") == 0);
+        Chk("4.0 同格既有旧式批注也不重复",
+            QRefCmtCountAt(&r2, 0, 0) == 2 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 0, 0, 0))->text, L"线程批注正文") == 0);
+        Chk("4.0 正文分片段能拼起来",
+            QRefCmtCountAt(&r2, 1, 1) == 1 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 1, 1, 0))->text, L"带片段的正文") == 0);
+        Chk("4.0 人名表里没有的作者兜「未署名」",
+            QRefCmtCountAt(&r2, 1, 1) == 1 &&
+            wcscmp(QRefCmtRef(&r2, QRefCmtIdxAt(&r2, 1, 1, 0))->author, L"未署名") == 0);
+        Chk("4.0 读进来不顶着未保存", r2.dirty == 0);
+
+        /* 4.0 顺带修掉的：旧式批注的正文写在 <r><t> 里，以前读出来是空的 */
+        {
+            QRef r3;
+            QRefInit(&r3);
+            Chk("4.0 旧式批注包能读", OOXlsxImport(&r3, p0) == 1);
+            Chk("4.0 旧式批注的正文现在读得出来",
+                QRefCmtCountAt(&r3, 0, 0) == 1 &&
+                wcscmp(QRefCmtRef(&r3, QRefCmtIdxAt(&r3, 0, 0, 0))->text, L"普通批注") == 0);
+            Chk("4.0 旧式批注的作者也在",
+                QRefCmtCountAt(&r3, 0, 0) == 1 &&
+                wcscmp(QRefCmtRef(&r3, QRefCmtIdxAt(&r3, 0, 0, 0))->author, L"某人") == 0);
+            Chk("4.0 普通包不算线程批注", OOXlsxWasThreaded() == 0);
+            QRefFree(&r3);
+        }
+
+        Chk("4.0 重存 xlsx", OOXlsxExport(&r2, p2, NULL) == 1);
+        OOZip oz;
+        memset(&oz, 0, sizeof(oz));
+        if (OOZipRead(&oz, p2))
+        {
+            int hasTh = 0, hasPr = 0;
+            for (int i = 0; i < oz.n; i++)
+            {
+                if (oz.e[i].name && !strncmp(oz.e[i].name, "xl/threadedComments/", 20)) hasTh = 1;
+                if (oz.e[i].name && !strncmp(oz.e[i].name, "xl/persons/", 11)) hasPr = 1;
+            }
+            Chk("4.0 重存后不带 threadedComments", hasTh == 0);
+            Chk("4.0 重存后不带 persons", hasPr == 0);
+            int cl = 0;
+            const char *cx = OOZipText(&oz, "xl/comments1.xml", &cl);
+            Chk("4.0 摊平后写回普通批注", cx && strstr(cx, "线程批注正文") != NULL);
+            OOZipFree(&oz);
+        }
+        else Chk("4.0 重存的包能读回", 0);
+        QRefFree(&r2);
+    }
+
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
     printf("\nALL OK\n");
