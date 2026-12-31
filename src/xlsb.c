@@ -526,7 +526,7 @@ int XlsbLoad(QRef *s, const unsigned char *buf, int len)
         FillSheet(s, (const unsigned char *)sb, sl, sst, nsst);
         ok = 1;
     }
-    if (ok) QRefSheetSelect(s, 0);
+    if (ok) { QRefSheetSelect(s, 0); s->dirty = 0; }   /* 3.9：刚打开的文件不该顶着「未保存」 */
 
     if (sst)
     {

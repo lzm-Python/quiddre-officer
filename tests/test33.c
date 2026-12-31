@@ -768,6 +768,7 @@ int main(int argc, char **argv)
         Chk("3.9 第二条正文是「第二条」",
             QRefCmtCountAt(&xr, 1, 2) == 2 &&
             wcscmp(QRefCmtRef(&xr, QRefCmtIdxAt(&xr, 1, 2, 1))->text, L"第二条") == 0);
+        Chk("3.9 打开 .xls 后不再顶着未保存", xr.dirty == 0);
         QRefFree(&xr);
     }
 

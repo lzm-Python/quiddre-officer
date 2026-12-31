@@ -584,6 +584,7 @@ int XlsLoad(QRef *s, const unsigned char *wb, int len)
 
     QRefSheetSelect(s, 0);
     s->cr = s->cc = s->ce = 0;
+    s->dirty = 0;   /* 3.9：刚打开的文件不该顶着「未保存」 */
 
 done:
     if (sst)
