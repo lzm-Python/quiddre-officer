@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "4.1"
+#define APP_VER  "4.2"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,

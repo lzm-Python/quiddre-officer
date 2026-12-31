@@ -26,6 +26,7 @@
 #define REC_STRING     0x0207
 #define REC_BOOLERR    0x0205
 #define REC_MERGED     0x00E5
+#define REC_PANE       0x0041   /* 4.2：冻结窗格（x = 冻结列，y = 冻结行） */
 #define REC_DIMENSIONS 0x0200
 #define REC_COLINFO    0x007D
 #define REC_ROW        0x0208
@@ -439,6 +440,16 @@ static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, i
             int r = (int)Rd16(d), c = (int)Rd16(d + 2);
             if (d[7]) { wchar_t w[16]; swprintf(w, 16, L"#ERR%d", (int)d[6]); QRefSetCell(s, r, c, w); }
             else QRefSetCell(s, r, c, d[6] ? L"TRUE" : L"FALSE");
+        }
+        else if (t == REC_PANE && n >= 6)
+        {
+            /* 4.2：PANE 的 x/y 就是冻结的列数/行数 */
+            int fx = (int)Rd16(d), fy = (int)Rd16(d + 2);
+            if (fx < 0) fx = 0;
+            if (fy < 0) fy = 0;
+            if (fx > QREF_MAXCOL) fx = QREF_MAXCOL;
+            s->frzR = fy;
+            s->frzC = fx;
         }
         else if (t == REC_MERGED && n >= 2)
         {

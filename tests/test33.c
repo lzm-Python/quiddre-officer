@@ -1029,6 +1029,131 @@ int main(int argc, char **argv)
         QRefFree(&w41);
     }
 
+    /* ---- 4.2：.xls（BIFF8）的冻结窗格写得出、读得回 ---- */
+    {
+        char p42[600];
+        snprintf(p42, sizeof(p42), "%s/t42.xls", dir);
+
+        QRef w42;
+        QRefInit(&w42);
+        WPATH wpath42[600];
+        wpath42[0] = 0;
+        QRefSetCell(&w42, 0, 0, L"头");
+        QRefSetCell(&w42, 1, 0, L"甲");
+        w42.frzR = 1;
+        w42.frzC = 2;
+        Chk("4.2 写得出带冻结窗格的 .xls",
+            (ToPath(p42, wpath42, (int)(sizeof(wpath42) / sizeof(wpath42[0]))), XlsWrite(&w42, wpath42) == 1));
+
+        QRef r42;
+        QRefInit(&r42);
+        WPATH wsrc42[600];
+        wsrc42[0] = 0;
+        ToPath(p42, wsrc42, (int)(sizeof(wsrc42) / sizeof(wsrc42[0])));
+        {
+            FILE *fp42b = fopen(p42, "rb");
+            unsigned char *fb42b = NULL;
+            long fl42b = 0;
+            int nPane = 0, nWin2 = 0, paneX = -1, paneY = -1, frozenBit = 0, wre42 = 0;
+            if (fp42b)
+            {
+                fseek(fp42b, 0, SEEK_END);
+                fl42b = ftell(fp42b);
+                fseek(fp42b, 0, SEEK_SET);
+                if (fl42b > 0)
+                {
+                    fb42b = (unsigned char *)malloc((size_t)fl42b);
+                    if (fb42b && fread(fb42b, 1, (size_t)fl42b, fp42b) == (size_t)fl42b)
+                    {
+                        Cfb *cf42b = CfbOpenMem(fb42b, (int)fl42b);
+                        if (cf42b)
+                        {
+                            int sl42b = 0;
+                            unsigned char *st42b = CfbStreamByName(cf42b, L"Workbook", &sl42b);
+                            if (st42b)
+                            {
+                                wre42 = XlsLoad(&r42, st42b, sl42b);
+                                int q2 = 0;
+                                while (q2 + 4 <= sl42b)
+                                {
+                                    unsigned t2 = (unsigned)st42b[q2] | ((unsigned)st42b[q2 + 1] << 8);
+                                    int l2 = (int)st42b[q2 + 2] | ((int)st42b[q2 + 3] << 8);
+                                    if (t2 == 0x0041 && l2 >= 6)
+                                    {
+                                        nPane++;
+                                        paneX = (int)st42b[q2 + 4] | ((int)st42b[q2 + 5] << 8);
+                                        paneY = (int)st42b[q2 + 6] | ((int)st42b[q2 + 7] << 8);
+                                    }
+                                    else if (t2 == 0x023E && l2 >= 2)
+                                    {
+                                        nWin2++;
+                                        frozenBit = ((int)st42b[q2 + 4] | ((int)st42b[q2 + 5] << 8)) & 0x0008;
+                                    }
+                                    q2 += 4 + l2;
+                                }
+                                free(st42b);
+                            }
+                            CfbClose(cf42b);
+                        }
+                    }
+                }
+                fclose(fp42b);
+            }
+            free(fb42b);
+            Chk("4.2 冻结窗格写出 PANE 一条、x/y 对得上", nPane == 1 && paneX == 2 && paneY == 1);
+            Chk("4.2 WINDOW2 带 fFrozen 位", nWin2 == 1 && frozenBit != 0);
+            Chk("4.2 读得回冻结行数/列数", wre42 == 1 && r42.frzR == 1 && r42.frzC == 2);
+        }
+        QRefFree(&r42);
+        QRefFree(&w42);
+
+        /* 不冻结的表不该写 PANE */
+        char p42b[600];
+        snprintf(p42b, sizeof(p42b), "%s/t42b.xls", dir);
+        QRef w42b;
+        QRefInit(&w42b);
+        QRefSetCell(&w42b, 0, 0, L"无冻");
+        WPATH wpath42b[600];
+        wpath42b[0] = 0;
+        ToPath(p42b, wpath42b, (int)(sizeof(wpath42b) / sizeof(wpath42b[0])));
+        int ok42b = XlsWrite(&w42b, wpath42b);
+        int nPane42b = 0;
+        FILE *fp42c = fopen(p42b, "rb");
+        if (ok42b == 1 && fp42c)
+        {
+            fseek(fp42c, 0, SEEK_END);
+            long fl42c = ftell(fp42c);
+            fseek(fp42c, 0, SEEK_SET);
+            unsigned char *fb42c = (unsigned char *)malloc((size_t)fl42c);
+            if (fb42c && fl42c > 0 && fread(fb42c, 1, (size_t)fl42c, fp42c) == (size_t)fl42c)
+            {
+                Cfb *cf42c = CfbOpenMem(fb42c, (int)fl42c);
+                if (cf42c)
+                {
+                    int sl42c = 0;
+                    unsigned char *st42c = CfbStreamByName(cf42c, L"Workbook", &sl42c);
+                    if (st42c)
+                    {
+                        int q3 = 0;
+                        while (q3 + 4 <= sl42c)
+                        {
+                            unsigned t3 = (unsigned)st42c[q3] | ((unsigned)st42c[q3 + 1] << 8);
+                            int l3 = (int)st42c[q3 + 2] | ((int)st42c[q3 + 3] << 8);
+                            if (t3 == 0x0041) nPane42b++;
+                            q3 += 4 + l3;
+                        }
+                        free(st42c);
+                    }
+                    CfbClose(cf42c);
+                }
+            }
+            free(fb42c);
+            fclose(fp42c);
+        }
+        Chk("4.2 没冻结的表不写 PANE", ok42b == 1 && nPane42b == 0);
+        QRefFree(&w42b);
+    }
+
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
     printf("\nALL OK\n");

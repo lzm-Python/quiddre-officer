@@ -349,9 +349,12 @@ int XlsWrite(QRef *s, XLSW_PATH path)
     /* 4.1：批注（OBJ + TXO + CONTINUE + NOTE）先按表抄一份，写子流时用 */
     QRefCmt **cm = (QRefCmt **)calloc((size_t)nsheet, sizeof(QRefCmt *));
     int *ncm = (int *)calloc((size_t)nsheet, sizeof(int));
+    /* 4.2：冻结窗格（按表抄一份） */
+    int *frzR = (int *)calloc((size_t)nsheet, sizeof(int));
+    int *frzC = (int *)calloc((size_t)nsheet, sizeof(int));
     int ok = 0;
 
-    if (!names || !rows || !cols || !ci || !cw || !mg || !nmg || !cm || !ncm) goto out;
+    if (!names || !rows || !cols || !ci || !cw || !mg || !nmg || !cm || !ncm || !frzR || !frzC) goto out;
 
     Sst sst;
     memset(&sst, 0, sizeof(sst));
@@ -379,6 +382,8 @@ int XlsWrite(QRef *s, XLSW_PATH path)
         nmg[i] = s->nmg;
         if (s->nmg > 0) memcpy(mg[i], s->mg, sizeof(QRefMerge) * (size_t)s->nmg);
         ncm[i] = s->ncmt;
+        frzR[i] = s->frzR > 0 ? s->frzR : 0;
+        frzC[i] = s->frzC > 0 ? s->frzC : 0;
         if (ncm[i] > 0 && s->cmts)
         {
             cm[i] = (QRefCmt *)malloc(sizeof(QRefCmt) * (size_t)ncm[i]);
@@ -610,6 +615,24 @@ int XlsWrite(QRef *s, XLSW_PATH path)
             for (int k = 0; k < ncm[i]; k++)
                 PutCmt(&sh, &cm[i][k], k + 1);
         }
+        if (frzR[i] > 0 || frzC[i] > 0)
+        {
+            /* 4.2：PANE 定冻结的行列，WINDOW2 的 grbit bit3 (fFrozen) 标一声 */
+            int pn = RecBegin(&sh, 0x0041);
+            B16(&sh, (unsigned)frzC[i]);
+            B16(&sh, (unsigned)frzR[i]);
+            B16(&sh, (unsigned)frzR[i]);
+            B16(&sh, (unsigned)frzC[i]);
+            B8(&sh, 0);
+            RecEnd(&sh, pn);
+            int w2 = RecBegin(&sh, 0x023E);
+            B16(&sh, 0x0008);                   /* fFrozen */
+            B16(&sh, (unsigned)frzR[i]);
+            B16(&sh, (unsigned)frzC[i]);
+            B16(&sh, 0);
+            B16(&sh, 0);
+            RecEnd(&sh, w2);
+        }
         {
             int e = RecBegin(&sh, 0x000A);
             RecEnd(&sh, e);
@@ -661,5 +684,6 @@ out:
     free(sst.len);
     free(names); free(rows); free(cols); free(ci); free(cw); free(mg); free(nmg);
     free(cm); free(ncm);
+    free(frzR); free(frzC);
     return ok;
 }

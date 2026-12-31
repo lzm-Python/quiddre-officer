@@ -6,11 +6,44 @@
 
 ## 当前状态
 
-## 当前状态
+**4.2 — `.xls` 的冻结窗格写得出、读得回（Windows / Linux 同一版号）**
 
-## 当前状态
+4.2 补的是「冻结窗格」在老 `.xls` 上的一块缺口：`.xlsx` 与 `.ods` 侧早就带着冻结走，只有 `.xls` 存回去会把冻结丢掉。
 
-**4.1 — `.xls` 的批注写得出（Windows / Linux 同一版号）**
+### 一、写出去两条记录
+
+冻结行/列不是靠单元格标记，而是靠工作表子流末尾的两条记录：
+
+- `PANE`（`0x0041`）：`x` = 冻结的列数、`y` = 冻结的行数，后面跟 `rwTop`（首个可滚动行）、`colLeft`（首个可滚动列），激活窗格写 `0`。冻 1 行 2 列就是 `x=2 y=1 rwTop=1 colLeft=2`。
+- `WINDOW2`（`0x023E`）：`grbit` 的 bit3 就是 `fFrozen`，不带这一位的话 `PANE` 会被当成「只分栏不冻结」；后面同样写 `rwTop`/`colLeft`。
+
+两条记录写在自己那张表子流的 `EOF` 之前；没冻的表一条都不写，免得白塞零值。
+
+### 二、读回来的口径
+
+读侧见 `PANE` 就直接把 `x`/`y` 收成 `frzR`/`frzC`，跟 `.xlsx`、`.ods` 读进来落到同一组字段上，所以打开就冻着、存别的格式也跟着走。
+
+### 三、实测互认
+
+把冻 1 行 2 列的 `.xls` 交给 LibreOffice 转 `.xlsx`，`xl/worksheets/sheet1.xml` 里得到的是：
+
+`<pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/>`
+
+`state="frozen"`、`topLeftCell="C2"` 都对得上 —— 也就是 Excel / LibreOffice 打开这份 `.xls` 看到的冻结位置与本程序一致。
+
+### 四、自检
+
+- `tests/test33.c` 219 → 224 项，双端 `ALL OK`。新增 5 项：写一份冻 1 行 2 列的 `.xls` → 记录级数出正好一条 `PANE` 且 `x=2`/`y=1`、`WINDOW2` 的 `fFrozen` 位置上了 → CFB 取流 `XlsLoad` 读回 `frzR=1`/`frzC=2`；另写一份不冻的，确认一条 `PANE` 都没有。
+- `--ledger-check` 与 4.1 一致：`ledger-check export=1 import=1 sheet=1 cmt2=2 track=1 rev=1`、`ods-check export=1 import=1 sheet=2 cmt2=2 track=1 rev=1`。
+
+### 五、这一版没碰的
+
+- `.xlsb`（BIFF12）还没有冻结窗格的读写，存回去仍会丢。
+- `.xls` 的批注形状层（Escher）仍在排队：4.1 只写了批注记录本体，Excel / LibreOffice 打开看不到批注三角。这一版试过把 `MSODRAWING`/`MSODRAWINGGROUP` + `DgContainer`/`SpgrContainer` + `ClientAnchor` 整套照 LibreOffice 自产文件的布局写出去，LibreOffice 回读时无论单形状、逐条交错、加组形状还是加收尾标记，都只认「第一条批注的形状」，多批注文件转 `.ods` 后 `office:annotation` 数恒为 1（单批注文件为 1，属正确）。形状层的写法还没摸对，宁可不发也不发半成品，留到下一版继续。
+
+**上一版 4.1 记录如下。**
+
+**4.1 — `.xls` 的批注写得出**
 
 4.1 收 3.9 留下的那条尾巴：老 `.xls`（BIFF8）以前只能把批注读进来、存回去就丢，现在能写出去。
 
