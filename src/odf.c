@@ -1550,7 +1550,7 @@ static int OdsTableInto(QRef *s, const char *xml, int len)
                 wchar_t at[512];
                 wcsncpy(at, cc->a, 511);
                 at[511] = 0;
-                QRefCmtAdd(s, r, c, cc->au ? cc->au : L"批注", at);
+                QRefCmtAdd(s, r, c, cc->au && cc->au[0] ? cc->au : L"未署名", at);
             }
         }
 
@@ -1593,7 +1593,7 @@ static void OdsApplyLedger(QRef *s, const QRef *lg, int nsheet)
             prevC = cc;
         }
         const wchar_t *wa = QRefCell(lg, r, 4), *wv = QRefCell(lg, r, 5), *wt = QRefCell(lg, r, 6);
-        int k = QRefCmtAdd(s, rr, cc, wa && wa[0] ? wa : L"批注", wt ? wt : L"");
+        int k = QRefCmtAdd(s, rr, cc, wa && wa[0] ? wa : L"未署名", wt ? wt : L"");
         if (k > 0 && OdsLI(wv)) QRefCmtSolve(s, k - 1);
     }
 #undef OdsLI
@@ -2018,8 +2018,8 @@ int OdsSave(const QRef *s, const wchar_t *path)
                 {
                     const QRefCmt *cm0 = QRefCmtRef(&one, QRefCmtIdxAt(&one, r, k, 0));
                     Bs(&c, "<office:annotation><dc:creator>");
-                    Bw(&c, cm0 && cm0->author[0] ? cm0->author : L"批注",
-                        (int)wcslen(cm0 && cm0->author[0] ? cm0->author : L"批注"), 1);
+                    Bw(&c, cm0 && cm0->author[0] ? cm0->author : L"未署名",
+                        (int)wcslen(cm0 && cm0->author[0] ? cm0->author : L"未署名"), 1);
                     Bs(&c, "</dc:creator><text:p>");
                     for (int q = 0; q < nc; q++)
                     {

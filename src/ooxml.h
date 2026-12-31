@@ -24,6 +24,8 @@ int OOPptxPatch(const char *path, QSl *d, const QSl *old); /* 1.9 增量回写�
 
 /* ---- 读 ---- */
 int OOXlsxImport(QRef *s, const char *path);
+int OOXlsxSharedIn(const char *wbxml, int len);   /* 3.8：workbook.xml 里有没有 fileSharing */
+int OOXlsxWasShared(void);                          /* 3.8：上一次 OOXlsxImport 读到的是共享工作簿 */
 int OOPptxImport(QSl *d, const char *path);
 
 /* ---- 公共小工具（三个写手共用） ---- */

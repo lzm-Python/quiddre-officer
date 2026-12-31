@@ -54,7 +54,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "3.7"
+#define APP_VER  "3.8"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -3410,9 +3410,9 @@ static void QrefOpenPath(const char *path)
         U2W(path, wx, 1024);
         isXmlSheet = (XmlProbe(wx) == 2);
     }
-    int isXlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".xlsm") || ExtIs(path, ".xltx") ||
-                 ExtIs(path, ".xltm") || ExtIs(path, ".xlam") || ExtIs(path, ".ods") ||
-                 ExtIs(path, ".fods") || isXmlSheet;
+    int isOoxlsx = ExtIs(path, ".xlsx") || ExtIs(path, ".xlsm") || ExtIs(path, ".xltx") ||
+                   ExtIs(path, ".xltm") || ExtIs(path, ".xlam") || isXmlSheet;
+    int isXlsx = isOoxlsx || ExtIs(path, ".ods") || ExtIs(path, ".fods");
     if (isXlsx)
     {
         wchar_t wp[1024];
@@ -3436,8 +3436,12 @@ static void QrefOpenPath(const char *path)
     snprintf(g_qrefPath, sizeof(g_qrefPath), "%s", path);
     g_shScroll = g_shScrollX = 0;
     SheetMode(1);
-    char m[260];
+    char m[560];
     snprintf(m, sizeof(m), isXlsx ? "已打开 XLSX（改动按 Ctrl+S 直接回写，原文件留 .bak）：%s" : "已打开表格：%s", path);
+    /* 3.8：Excel 共享工作簿重存会断共享，别让人以为还连着 */
+    if (isOoxlsx && OOXlsxWasShared())
+        strncat(m, "；这份原来是 Excel 共享工作簿，本软件按普通工作簿重存，共享关系和合并记录会断开",
+                sizeof(m) - strlen(m) - 1);
     Say(m);
 }
 

@@ -773,7 +773,7 @@ static int ApplyLedger(QRef *s, const OOZip *z, const char *part, char **shared,
             const wchar_t *wa = QRefCell(&lg, r, 4);
             const wchar_t *wv = QRefCell(&lg, r, 5);
             const wchar_t *wt = QRefCell(&lg, r, 6);
-            int k = QRefCmtAdd(s, rr, cc, wa && wa[0] ? wa : L"Quiddre", wt ? wt : L"");
+            int k = QRefCmtAdd(s, rr, cc, wa && wa[0] ? wa : L"未署名", wt ? wt : L"");
             if (LedI(wv)) QRefCmtSolve(s, k - 1);
             applied = 1;
         }
@@ -783,10 +783,35 @@ static int ApplyLedger(QRef *s, const OOZip *z, const char *part, char **shared,
     return applied;
 }
 
+/* 3.8：Excel / WPS 的「共享工作簿」会在包里留 <workbookPr> 之外的 <fileSharing>
+   和 xl/revisions/*。本软件按普通工作簿读写，重存后共享关系会断，
+   读的时候把这件事记下来，让外壳提示一句。 */
+static int g_sharedWb = 0;
+
+int OOXlsxSharedIn(const char *wbxml, int len)
+{
+    if (!wbxml || len <= 0) return 0;
+    const char *e = wbxml + len;
+    for (const char *q = wbxml; (q = strstr(q, "<fileSharing")) != NULL && q < e; q += 12)
+        return 1;
+    return 0;
+}
+
+int OOXlsxWasShared(void) { return g_sharedWb; }
+
 int OOXlsxImport(QRef *s, const char *path){
 
     OOZip z;
+    g_sharedWb = 0;
     if (!OOZipRead(&z, path)) return 0;
+
+    {
+        int wn2 = 0;
+        const char *wb2 = OOZipText(&z, "xl/workbook.xml", &wn2);
+        if (OOXlsxSharedIn(wb2, wn2)) g_sharedWb = 1;
+        for (int i = 0; i < z.n; i++)
+            if (z.e[i].name && !strncmp(z.e[i].name, "xl/revisions/", 13)) g_sharedWb = 1;
+    }
 
     WSheetT sheets[QREF_MAXSHEET + 1];
     int nsheet = LoadSheetList(&z, sheets, QREF_MAXSHEET + 1);
@@ -1443,7 +1468,8 @@ static void BuildLedger(const QRef *s, SX *x)
 
 static int CmtAuthorId(const QRef *s, int i, wchar_t list[][32], int *n)
 {
-    const wchar_t *a = s->cmts[i].author;
+    /* 3.8：作者空着不写空 <author/>，Excel / WPS 认不出会显示成空名字，统一兜成「未署名」 */
+    const wchar_t *a = s->cmts[i].author[0] ? s->cmts[i].author : L"未署名";
     for (int k = 0; k < *n; k++)
         if (wcscmp(list[k], a) == 0) return k;
     if (*n >= 16) return 0;

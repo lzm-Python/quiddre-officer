@@ -56,7 +56,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"3.7"
+#define APP_VER L"3.8"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -3376,6 +3376,9 @@ static void SheetOpen(void)
         g_sheetScroll = 0;
         g_sheetScrollX = 0;
         SheetMode(1);
+        if (OOXlsxWasShared())
+            MessageBoxW(g_main, L"这份原来是 Excel 共享工作簿。\n\n本软件按普通工作簿读写，重存后共享关系和「合并工作簿」的修订会断开。要保留共享，请在 Excel 里重新开启共享工作簿。",
+                        APP_NAME, MB_ICONINFORMATION);
         return;
     }
 
@@ -4037,6 +4040,7 @@ static BOOL LoadAny(const wchar_t *path)
         QRef tmp;
         QRefInit(&tmp);
         if (!OFSheetOpen(&tmp, path)) { QRefFree(&tmp); return FALSE; }
+        int sharedWb = OOXlsxWasShared();
         if (g_sheetInited) QRefFree(&g_sheet);
         g_sheet = tmp;
         g_sheetInited = 1;
@@ -4044,6 +4048,9 @@ static BOOL LoadAny(const wchar_t *path)
         g_sheetScroll = 0;
         g_sheetScrollX = 0;
         SheetMode(1);
+        if (sharedWb && EndsWithI(path, L".xlsx"))
+            MessageBoxW(g_main, L"这份原来是 Excel 共享工作簿。\n\n本软件按普通工作簿读写，重存后共享关系和「合并工作簿」的修订会断开。要保留共享，请在 Excel 里重新开启共享工作簿。",
+                        APP_NAME, MB_ICONINFORMATION);
         return TRUE;
     }
 

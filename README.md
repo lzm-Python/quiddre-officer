@@ -6,6 +6,33 @@
 
 ## 当前状态
 
+**3.8 — 批注作者空着有兜底，Excel 共享工作簿不再静悄悄地被断开（Windows / Linux 同一版号）**
+
+3.8 收两件跟别人家文件有关的事：别人文件里批注作者是空的、别人把工作簿设成了共享。
+
+### 一、批注作者空着时统一写「未署名」
+
+- 以前的写法各说各话：`.ods` 空作者写成「批注」，`.xlsx` 空作者写成「Quiddre」，账本读回又兜一次「Quiddre」。同一个空格，三种名字。
+- 现在读、写两头都用 `未署名`：`src/odf.c` 的两处读入与 `<dc:creator>` 写出，`src/ooxlsx.c` 的 `CmtAuthorId` 与两处读入。
+- 关键点是**不写空元素**：`<author></author>` 和 `<dc:creator></dc:creator>` 在 Excel / WPS / LibreOffice 里会显示成空名字或干脆不显示作者，所以写出前就兜住。
+- 实测：导出一份空作者批注的 `.ods`，用 LibreOffice 转成 `.xlsx`，`xl/comments1.xml` 里是 `<author>未署名</author>`。
+
+### 二、共享工作簿读进来时提示一句
+
+- Excel / WPS 的「共享工作簿」会在包里留 `<fileSharing>` 和 `xl/revisions/*`。本软件按普通工作簿读写，重存之后共享关系和「合并工作簿」的修订一定断——以前一声不响，用户以为还连着。
+- 新增 `OOXlsxSharedIn()`（纯字符串判断，可单测）与 `OOXlsxWasShared()`（上一次导入的结果）。`OOXlsxImport` 收尾记下这件事；打开 `.xlsx` 时，Windows 弹一次消息框，Linux 在状态栏后面补一句。普通工作簿、`.ods` 都不多嘴。
+- 写出侧本来就不带共享痕迹，3.8 把它变成断言：导出的 `.xlsx` 里不含 `<fileSharing>`，也不含任何 `xl/revisions/` 条目。
+
+### 三、自检
+
+- `tests/test33.c` 161 → 174 项，双端 `ALL OK`。新增 13 项：空作者 `.ods` / `.xlsx` 写出与读回 5 项、共享判定 3 项、导出包干净 2 项、包能读回 1 项等。
+- `--ledger-check` 输出不变：`export=1 import=1 sheet=1 cmt2=2 track=1 rev=1` / `ods-check export=1 import=1 sheet=2 cmt2=2 track=1 rev=1`。
+- 造样本验证：把正常 `.xlsx` 拆包塞进 `<fileSharing>` 与 `xl/revisions/sheet1.xml` 再读，`shared=1`；普通包 `shared=0`。
+
+**上一版 3.7 记录如下。**
+
+## 当前状态
+
 **3.7 — 把 3.6 的三处「说得不对、看着不对、存完没提醒」收掉（Windows / Linux 同一版号）**
 
 3.6 交付时有三个小尾巴：`.fods` 的边界写错了、刚打开的文件顶着「未保存」、存到装不下审阅信息的格式时一声不响。3.7 只做这三件，不加新功能。

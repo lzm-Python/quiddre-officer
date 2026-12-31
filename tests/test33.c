@@ -630,6 +630,63 @@ int main(int argc, char **argv)
             QRefFree(&rp);
         }
 
+        /* 3.8：批注作者空着要有兜底；也不能把 Excel 共享工作簿的痕迹带回来 */
+        {
+            QRef g;
+            QRefInit(&g);
+            QRefSetCell(&g, 0, 0, L"货");
+            QRefCmtAdd(&g, 0, 0, L"", L"没写作者的一条");
+
+            char pf[512];
+            snprintf(pf, sizeof(pf), "%s/t38noau.ods", dir);
+            wchar_t wpf[512];
+            mbstowcs(wpf, pf, 512);
+            Chk("3.8 空作者 ods 导出", OdsSave(&g, wpf) == 1);
+
+            OOZip zo;
+            memset(&zo, 0, sizeof(zo));
+            Chk("3.8 ods 包能读回", OOZipRead(&zo, pf) == 1);
+            int cl2 = 0;
+            const char *fx = OOZipText(&zo, "content.xml", &cl2);
+            Chk("3.8 空作者写成「未署名」", fx && strstr(fx, "未署名") != NULL);
+            Chk("3.8 不写空 creator", fx && strstr(fx, "<dc:creator></dc:creator>") == NULL);
+
+            QRef r;
+            QRefInit(&r);
+            Chk("3.8 ods 带着空作者也能读回", fx && OdsLoadBody(&r, fx, cl2) == 1);
+            Chk("3.8 读回作者还是「未署名」",
+                QRefCmtCountAt(&r, 0, 0) == 1 &&
+                wcscmp(QRefCmtRef(&r, QRefCmtIdxAt(&r, 0, 0, 0))->author, L"未署名") == 0);
+            QRefFree(&r);
+            OOZipFree(&zo);
+
+            char px[512];
+            snprintf(px, sizeof(px), "%s/t38noau.xlsx", dir);
+            Chk("3.8 空作者 xlsx 导出", OOXlsxExport(&g, px, NULL) == 1);
+            OOZip z;
+            memset(&z, 0, sizeof(z));
+            if (OOZipRead(&z, px))
+            {
+                int cl = 0, wl = 0, hasrev = 0;
+                const char *cx = OOZipText(&z, "xl/comments1.xml", &cl);
+                const char *wx = OOZipText(&z, "xl/workbook.xml", &wl);
+                for (int i = 0; i < z.n; i++)
+                    if (z.e[i].name && !strncmp(z.e[i].name, "xl/revisions/", 13)) hasrev = 1;
+                Chk("3.8 xlsx 空作者也写「未署名」", cx && strstr(cx, "<author>未署名</author>") != NULL);
+                Chk("3.8 写出的 xlsx 不带 fileSharing", wx && !OOXlsxSharedIn(wx, wl));
+                Chk("3.8 写出的 xlsx 不带 xl/revisions", hasrev == 0);
+                OOZipFree(&z);
+            }
+            else Chk("3.8 xlsx 能读回", 0);
+
+            const char *yes = "<workbook><fileSharing readOnlyRecommended=\"1\"/></workbook>";
+            const char *no = "<workbook><sheets><sheet name=\"a\" sheetId=\"1\"/></sheets></workbook>";
+            Chk("3.8 认得出 fileSharing", OOXlsxSharedIn(yes, (int)strlen(yes)) == 1);
+            Chk("3.8 普通工作簿不算共享", OOXlsxSharedIn(no, (int)strlen(no)) == 0);
+            Chk("3.8 空正文不算共享", OOXlsxSharedIn("", 0) == 0);
+            QRefFree(&g);
+        }
+
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
     printf("\nALL OK\n");
