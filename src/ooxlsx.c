@@ -691,6 +691,104 @@ static void XlsxReadRevs(QRef *s, const char *xml)
 }
 
 /* 3.4：单个 worksheet 部件读进当前表 */
+/* 4.4：xlsx 的数字格式 —— styles.xml 的 cellXfs 按序记 numFmtId，单元格用 s 指过来 */
+static int g_nf[64];      /* cellXfs 下标 → 我方格式号 */
+static int g_nfn;
+
+static int g_nfcId[64];   /* <numFmts> 里的自定义 numFmtId */
+static int g_nfcFmt[64];
+static int g_nfcN;
+
+static int FmtOfNfId(int id)
+{
+    switch (id)
+    {
+    case 1: return 5;
+    case 2: return 1;
+    case 4: return 2;
+    case 7: return 4;
+    case 10: return 3;
+    default: return 0;
+    }
+}
+
+/* 认格式串：#,##0.00 千分位 / 0.00% 百分比 / 0 整数 / 0.00 两位小数 / $ ¥ 货币 */
+static int CodeFmt(const char *c, int n)
+{
+    int cur = 0, pct = 0, grp = 0, dec = 0, zero = 0, i;
+    for (i = 0; i < n && c[i]; i++)
+    {
+        char ch = c[i];
+        if (ch == '%') pct = 1;
+        else if (ch == ',' && i + 1 < n && (c[i + 1] == '#' || c[i + 1] == '0')) grp = 1;
+        else if (ch == '.' && i + 1 < n && (c[i + 1] == '0' || c[i + 1] == '#')) dec = 1;
+        else if (ch == '0') zero = 1;
+        else if (ch == '$' || ch == '\\' || (unsigned char)ch >= 0x80) cur = 1;
+    }
+    if (i == 0) return 0;
+    if (cur) return 4;
+    if (pct) return 3;
+    if (grp) return 2;
+    if (dec) return 1;
+    if (zero) return 5;
+    return 0;
+}
+
+static void LoadStylesMap(const char *st)
+{
+    g_nfn = 0;
+    g_nfcN = 0;
+    if (!st) return;
+
+    {
+        const char *p = strstr(st, "<numFmts");
+        const char *e = p ? strstr(p, "</numFmts>") : NULL;
+        const char *q = p;
+        while (p && q && e && (q = strstr(q, "<numFmt ")) != NULL && q < e)
+        {
+            int id = 0;
+            if (AttrI(q, "numFmtId=", &id))
+            {
+                const char *fc = strstr(q, "formatCode=");
+                if (fc && fc < e)
+                {
+                    char ch = fc[11];
+                    const char *b = (ch == '"' || ch == '\'') ? fc + 12 : NULL;
+                    if (b)
+                    {
+                        const char *en = strchr(b, ch);
+                        if (en && g_nfcN < 64)
+                        {
+                            g_nfcId[g_nfcN] = id;
+                            g_nfcFmt[g_nfcN] = CodeFmt(b, (int)(en - b));
+                            g_nfcN++;
+                        }
+                    }
+                }
+            }
+            q += 7;
+        }
+    }
+
+    {
+        const char *p = strstr(st, "<cellXfs");
+        if (!p) return;
+        const char *e = strstr(p, "</cellXfs>");
+        if (!e) e = p + strlen(p);
+        const char *q = p;
+        while ((q = strstr(q, "<xf ")) != NULL && q < e)
+        {
+            int id = 0, f = 0, k;
+            if (AttrI(q, "numFmtId=", &id)) f = FmtOfNfId(id);
+            if (!f)
+                for (k = 0; k < g_nfcN; k++)
+                    if (g_nfcId[k] == id) { f = g_nfcFmt[k]; break; }
+            if (g_nfn < 64) g_nf[g_nfn++] = f;
+            q += 4;
+        }
+    }
+}
+
 static int ReadOneSheet(QRef *s, const OOZip *z, const char *part, char **shared, int nshared)
 {
     int xn = 0;
@@ -773,6 +871,12 @@ static int ReadOneSheet(QRef *s, const OOZip *z, const char *part, char **shared
             int ci = ColOfRef(ref);
             if (ci < 0 || ci >= s->cols) continue;
 
+            int fseg = 0;
+            {
+                int sx = 0;
+                if (AttrI(seg, "s=", &sx) && sx >= 0 && sx < g_nfn) fseg = g_nf[sx];
+            }
+
             char text[2048];
             text[0] = 0;
 
@@ -813,6 +917,7 @@ static int ReadOneSheet(QRef *s, const OOZip *z, const char *part, char **shared
                 U8ToW(text, wbuf, 1024);
                 QRefSetCell(s, r - 1, ci, wbuf);
             }
+            if (fseg) QRefSetFmt(s, r - 1, ci, fseg);   /* 放在 SetCell 之后：写值会把格式归零 */
         }
     }
 
@@ -943,6 +1048,12 @@ int OOXlsxImport(QRef *s, const char *path){
     g_sharedWb = 0;
     g_threadedWb = 0;
     if (!OOZipRead(&z, path)) return 0;
+    {
+        int sl5 = 0;
+        const char *st5 = OOZipText(&z, "xl/styles.xml", &sl5);
+        LoadStylesMap(st5);
+    }
+
 
     {
         int wn2 = 0;
@@ -1183,6 +1294,20 @@ static void AsSheet(const QRef *s, int i, QRef *out)
     out->track = sh->track;
 }
 
+/* 4.4：本程序 6 种数字格式对应的内建 numFmtId（0 常规 / 2 0.00 / 4 #,##0.00 / 10 0.00% / 7 ¥#,##0.00 / 1 0） */
+static int NfIdOf(unsigned char fmt)
+{
+    switch (fmt & 0x3F)
+    {
+    case 1: return 2;
+    case 2: return 4;
+    case 3: return 10;
+    case 4: return 7;
+    case 5: return 1;
+    default: return 0;
+    }
+}
+
 static const char *STYLES_X =
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
     "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
@@ -1190,7 +1315,14 @@ static const char *STYLES_X =
     "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"
     "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
     "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-    "<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>"
+    "<cellXfs count=\"6\">"
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+    "<xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"10\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"7\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "</cellXfs>"
     "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>"
     "</styleSheet>";
 
@@ -1248,9 +1380,15 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt, int isF
         {
             const wchar_t *t = QRefCell(s, r, c);
             if (!t || !t[0]) continue;
-            char ref[40], cn[8];
+            char ref[40], cn[8], st[16];
             ColName(c, cn);
             snprintf(ref, sizeof(ref), "%s%d", cn, r + 1);
+            {
+                unsigned char f4 = (unsigned char)(QRefCellFmt(s, r, c) & 0x3F);
+                if (f4 > 5) f4 = 0;
+                if (f4) snprintf(st, sizeof(st), " s=\"%d\"", (int)f4);
+                else st[0] = 0;
+            }
             if (t[0] == L'=')
             {
                 /* 3.0：公式写成真公式 <f>，缓存结果放 <v>，打开就是能算的活公式 */
@@ -1258,14 +1396,14 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt, int isF
                 double v = QRefCellResult(s, r, c, &kind);
                 if (kind == 0)
                 {
-                    SXf(x, "<c r=\"%s\"><f>", ref);
+                    SXf(x, "<c r=\"%s\"%s><f>", ref, st);
                     SXwEscX(x, t + 1, -1);
                     SXf(x, "</f><v>%.15g</v></c>", v);
                     continue;
                 }
                 if (kind == 2)
                 {
-                    SXf(x, "<c r=\"%s\" t=\"b\"><f>", ref);
+                    SXf(x, "<c r=\"%s\"%s t=\"b\"><f>", ref, st);
                     SXwEscX(x, t + 1, -1);
                     SXf(x, "</f><v>%d</v></c>", v != 0 ? 1 : 0);
                     continue;
@@ -1284,7 +1422,7 @@ static void BuildSheet(const QRef *s, SX *x, int hasDrawing, int hasCmt, int isF
                 double dv = wcstod(t, &end);
                 if (end && end != t && *end == 0)
                 {
-                    SXf(x, "<c r=\"%s\"><v>%.15g</v></c>", ref, dv);
+                    SXf(x, "<c r=\"%s\"%s><v>%.15g</v></c>", ref, st, dv);
                     continue;
                 }
             }

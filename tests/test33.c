@@ -1228,6 +1228,51 @@ int main(int argc, char **argv)
         QRefFree(&w43);
     }
 
+    /* ---- 4.4：.xlsx 的数字格式（千分位 / 百分比 / 整数 / 货币 / 两位小数）导出与读回 ---- */
+    {
+        char p44[512];
+        snprintf(p44, sizeof p44, "%s/t44.xlsx", dir);
+        QRef w44; QRefInit(&w44);
+        QRefSetCell(&w44, 0, 0, L"1234.5"); QRefSetFmt(&w44, 0, 0, 2);
+        QRefSetCell(&w44, 1, 0, L"0.375"); QRefSetFmt(&w44, 1, 0, 3);
+        QRefSetCell(&w44, 2, 0, L"88");       QRefSetFmt(&w44, 2, 0, 5);
+        QRefSetCell(&w44, 3, 0, L"12.30");    QRefSetFmt(&w44, 3, 0, 1);
+        QRefSetCell(&w44, 4, 0, L"3.0000");   QRefSetFmt(&w44, 4, 0, 4);
+        QRefSetCell(&w44, 5, 0, L"普通");
+        Chk("4.4 导出带格式的 .xlsx", OOXlsxExport(&w44, p44, NULL) == 1);
+
+        int hasXfs6 = 0, hasS2 = 0;
+        OOZip z44;
+        if (OOZipRead(&z44, p44))
+        {
+            int sn44 = 0, tn44 = 0;
+            const char *sty = OOZipText(&z44, "xl/styles.xml", &sn44);
+            const char *sh1 = OOZipText(&z44, "xl/worksheets/sheet1.xml", &tn44);
+            if (sty)
+            {
+                hasXfs6 = (strstr(sty, "<cellXfs count=\"6\">") != NULL
+                           && strstr(sty, "numFmtId=\"4\"") != NULL
+                           && strstr(sty, "numFmtId=\"10\"") != NULL
+                           && strstr(sty, "numFmtId=\"7\"") != NULL);
+            }
+            if (sh1) hasS2 = (strstr(sh1, "s=\"2\"") != NULL && strstr(sh1, "s=\"5\"") != NULL);
+            OOZipFree(&z44);
+        }
+        Chk("4.4 styles.xml 的 cellXfs 六条、内建格式号写得对", hasXfs6);
+        Chk("4.4 单元格带上 s= 指向格式", hasS2);
+
+        QRef r44; QRefInit(&r44);
+        Chk("4.4 读得回带格式的 .xlsx", OOXlsxImport(&r44, p44) == 1);
+        Chk("4.4 读回千分位 = 2", QRefCellFmt(&r44, 0, 0) == 2);
+        Chk("4.4 读回百分比 = 3", QRefCellFmt(&r44, 1, 0) == 3);
+        Chk("4.4 读回整数 = 5", QRefCellFmt(&r44, 2, 0) == 5);
+        Chk("4.4 读回两位小数 = 1", QRefCellFmt(&r44, 3, 0) == 1);
+        Chk("4.4 读回货币 = 4", QRefCellFmt(&r44, 4, 0) == 4);
+        Chk("4.4 常规的格子仍是不带格式", QRefCellFmt(&r44, 5, 0) == 0);
+        QRefFree(&r44);
+        QRefFree(&w44);
+    }
+
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
     printf("\nALL OK\n");
