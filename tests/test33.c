@@ -1273,6 +1273,55 @@ int main(int argc, char **argv)
         QRefFree(&w44);
     }
 
+    /* ---- 4.5：.ods 的数字格式导出与读回 ---- */
+    {
+        char p45[512];
+        snprintf(p45, sizeof p45, "%s/t45.ods", dir);
+        QRef w45; QRefInit(&w45);
+        QRefSetCell(&w45, 0, 0, L"千分位"); QRefSetCell(&w45, 0, 1, L"1234.5"); QRefSetFmt(&w45, 0, 1, 2);
+        QRefSetCell(&w45, 1, 0, L"百分比"); QRefSetCell(&w45, 1, 1, L"0.375");  QRefSetFmt(&w45, 1, 1, 3);
+        QRefSetCell(&w45, 2, 0, L"整数");   QRefSetCell(&w45, 2, 1, L"88");     QRefSetFmt(&w45, 2, 1, 5);
+        QRefSetCell(&w45, 3, 0, L"两位小数"); QRefSetCell(&w45, 3, 1, L"12.3"); QRefSetFmt(&w45, 3, 1, 1);
+        QRefSetCell(&w45, 4, 0, L"货币");   QRefSetCell(&w45, 4, 1, L"3");      QRefSetFmt(&w45, 4, 1, 4);
+        QRefSetCell(&w45, 5, 0, L"常规");   QRefSetCell(&w45, 5, 1, L"1234.5");
+
+        wchar_t wp45[600];
+        int wl45 = MultiByteToWideChar(CP_UTF8, 0, p45, -1, wp45, 599);
+        if (wl45 > 0)
+        {
+            Chk("4.5 写出 .ods 成功", OdsSave(&w45, wp45) == 1);
+            int hasNum = 0, hasCell = 0;
+            OOZip z45;
+            if (OOZipRead(&z45, p45))
+            {
+                int cn45 = 0;
+                const char *ct45 = OOZipText(&z45, "content.xml", &cn45);
+                if (ct45)
+                {
+                    hasNum = (strstr(ct45, "number:percentage-style") != NULL
+                              && strstr(ct45, "number:currency-style") != NULL
+                              && strstr(ct45, "number:grouping=\"true\"") != NULL);
+                    hasCell = (strstr(ct45, "style:name=\"ce2_0\"") != NULL
+                               && strstr(ct45, "table:style-name=\"ce2_0\"") != NULL);
+                }
+                OOZipFree(&z45);
+            }
+            Chk("4.5 数字样式与百分比/货币定义都在", hasNum);
+            Chk("4.5 单元格指到格式样式上", hasCell);
+
+            QRef r45; QRefInit(&r45);
+            Chk("4.5 读得回带格式的 .ods", OdsLoad(&r45, wp45) == 1);
+            Chk("4.5 ods 读回千分位 = 2", QRefCellFmt(&r45, 0, 1) == 2);
+            Chk("4.5 ods 读回百分比 = 3", QRefCellFmt(&r45, 1, 1) == 3);
+            Chk("4.5 ods 读回整数 = 5", QRefCellFmt(&r45, 2, 1) == 5);
+            Chk("4.5 ods 读回两位小数 = 1", QRefCellFmt(&r45, 3, 1) == 1);
+            Chk("4.5 ods 读回货币 = 4", QRefCellFmt(&r45, 4, 1) == 4);
+            Chk("4.5 ods 常规格仍是不带格式", QRefCellFmt(&r45, 5, 1) == 0);
+            QRefFree(&r45);
+        }
+        QRefFree(&w45);
+    }
+
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
     printf("\nALL OK\n");

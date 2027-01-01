@@ -1040,6 +1040,7 @@ static void XmlHead(Buf *x)
           " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\""
           " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\""
           " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
+          " xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\""
           " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\""
           " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\""
           " xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
@@ -1259,12 +1260,112 @@ int OdtSave(const QDoc *d, const wchar_t *path)
 #define ODS_MAXROW 4000
 #define ODS_MAXCOL 32
 
+/* 4.5：ODS 的数字格式 —— 先收 <number:*式样> 的定义，再把 table-cell 样式指过来 */
+static char g_nsName[64][48];
+static int  g_nsFmt[64];
+static int  g_nsN;
+
+static char g_csName[64][48];
+static int  g_csFmt[64];
+static int  g_csN;
+
+static void NumStylesScan2(const char *xml, const char *end, int reset)
+{
+    if (reset) { g_nsN = 0; g_csN = 0; }
+    for (const char *p = xml; p < end; )
+    {
+        const char *lt = memchr(p, '<', (size_t)(end - p));
+        if (!lt) break;
+        const char *te = TagEnd(lt, end);
+        if (!te) break;
+
+        int isPct = !strncmp(lt, "<number:percentage-style", 24);
+        int isCur = !strncmp(lt, "<number:currency-style", 22);
+        int isNum = !strncmp(lt, "<number:number-style", 20);
+        if (isPct || isCur || isNum)
+        {
+            int nl = 0;
+            const char *nmv = Attr(lt, te, "style:name=", &nl);
+            if (nmv && nl > 0 && nl < 47 && g_nsN < 64)
+            {
+                int f = 0;
+                if (isPct) f = 3;
+                else if (isCur) f = 4;
+                else
+                {
+                    /* 小数位 / 千分位挂在里面的 <number:number …/> 上，不在外层 style 标签上 */
+                    const char *in2 = strstr(lt, "<number:number ");
+                    const char *ce2 = strstr(lt, "</number:number-style>");
+                    const char *at = lt, *ae = te;
+                    if (in2 && (!ce2 || in2 < ce2))
+                    {
+                        const char *ie = memchr(in2, '>', (size_t)(end - in2));
+                        if (ie) { at = in2; ae = ie + 1; }
+                    }
+                    int gl = 0, grp = 0;
+                    const char *gv = Attr(at, ae, "number:grouping=", &gl);
+                    if (gv && gl > 0 && !strncmp(gv, "true", 4)) grp = 1;   /* 是 true/false，不是数字 */
+                    int dp = AttrInt(at, ae, "number:decimal-places=", -1);
+                    if (dp < 0) dp = AttrInt(at, ae, "number:min-decimal-places=", -1);
+                    if (grp) f = 2;
+                    else if (dp > 0) f = 1;
+                    else if (dp == 0) f = 5;
+                }
+                memcpy(g_nsName[g_nsN], nmv, (size_t)nl);
+                g_nsName[g_nsN][nl] = 0;
+                g_nsFmt[g_nsN] = f;
+                g_nsN++;
+            }
+        }
+        else if (!strncmp(lt, "<style:style", 12))
+        {
+            int fl = 0;
+            const char *fam = Attr(lt, te, "style:family=", &fl);
+            int dl = 0;
+            const char *dsn = Attr(lt, te, "style:data-style-name=", &dl);
+            if (fam && fl == 10 && !strncmp(fam, "table-cell", 10) && dsn && dl > 0 && dl < 47 && g_csN < 64)
+            {
+                int f = 0;
+                for (int k = 0; k < g_nsN; k++)
+                    if ((int)strlen(g_nsName[k]) == dl && !strncmp(g_nsName[k], dsn, (size_t)dl)) { f = g_nsFmt[k]; break; }
+                if (f)
+                {
+                    int nl2 = 0;
+                    const char *snm = Attr(lt, te, "style:name=", &nl2);
+                    if (snm && nl2 > 0 && nl2 < 47)
+                    {
+                        memcpy(g_csName[g_csN], snm, (size_t)nl2);
+                        g_csName[g_csN][nl2] = 0;
+                        g_csFmt[g_csN] = f;
+                        g_csN++;
+                    }
+                }
+            }
+        }
+        p = te;
+    }
+}
+
+static void NumStylesScan(const char *xml, const char *end)
+{
+    NumStylesScan2(xml, end, 1);
+}
+
+static int CellStyleFmt(const char *nm, int n)
+{
+    if (!nm || n <= 0) return 0;
+    for (int k = 0; k < g_csN; k++)
+        if ((int)strlen(g_csName[k]) == n && !strncmp(g_csName[k], nm, (size_t)n)) return g_csFmt[k];
+    return 0;
+}
+
 typedef struct {
     wchar_t *t;
     int spanC, spanR, rep;
     int numeric;
     wchar_t *a;      /* 3.6：这格的批注正文（office:annotation） */
     wchar_t *au;     /* 3.6：批注作者 */
+    int fmt;         /* 4.5：数字格式（0 常规 / 1 两位小数 / 2 千分位 / 3 百分比 / 4 货币 / 5 整数） */
 } OdsCell;
 
 /* 拆开：.ods 与 .fods（flat，整份 XML 一个文件）共用这份解析 */
@@ -1278,6 +1379,7 @@ static int OdsTableInto(QRef *s, const char *xml, int len)
     int row = -1, col = 0;
     int maxRow = 0, maxCol = 0;
     int cellActive = 0;
+    int curFmt = 0;
     int numLock = 0, tpSeen = 0;
     int curSpanC = 1, curSpanR = 1, curNum = 0, curRep = 1, curRowRep = 1;
     Buf ctext, abuf, aubuf;
@@ -1338,6 +1440,7 @@ static int OdsTableInto(QRef *s, const char *xml, int len)
                         cells[idx].spanC = curSpanC;
                         cells[idx].spanR = curSpanR;
                         cells[idx].numeric = curNum;
+                        cells[idx].fmt = curFmt;
                         if (w && wn > 0)
                         {
                             cells[idx].t = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(wn + 1));
@@ -1439,6 +1542,11 @@ static int OdsTableInto(QRef *s, const char *xml, int len)
             curSpanC = AttrInt(lt, te, "table:number-columns-spanned=", 1);
             curSpanR = AttrInt(lt, te, "table:number-rows-spanned=", 1);
             curRep = AttrInt(lt, te, "table:number-columns-repeated=", 1);
+            {
+                int sl = 0;
+                const char *sv = Attr(lt, te, "table:style-name=", &sl);
+                curFmt = sv ? CellStyleFmt(sv, sl) : 0;
+            }
             if (curRep < 1) curRep = 1;
             if (curRep > 64) curRep = 64;
             if (curSpanC < 1) curSpanC = 1;
@@ -1479,6 +1587,7 @@ static int OdsTableInto(QRef *s, const char *xml, int len)
                     cells[ix2].spanC = curSpanC;
                     cells[ix2].spanR = curSpanR;
                     cells[ix2].numeric = curNum;
+                    cells[ix2].fmt = curFmt;
                     if (w2 && wn2 > 0)
                     {
                         cells[ix2].t = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(wn2 + 1));
@@ -1543,6 +1652,7 @@ static int OdsTableInto(QRef *s, const char *xml, int len)
         {
             OdsCell *cc = &cells[r * ODS_MAXCOL + c];
             if (cc->t && cc->t[0]) { TrimW(cc->t); if (cc->t[0]) QRefSetCell(s, r, c, cc->t); }
+            if (cc->fmt > 0) QRefSetFmt(s, r, c, cc->fmt);
             if (cc->spanC > 1 || cc->spanR > 1)
                 QRefAddMerge(s, r, c, r + cc->spanR - 1, c + cc->spanC - 1);
             if (cc->a)
@@ -1600,8 +1710,11 @@ static void OdsApplyLedger(QRef *s, const QRef *lg, int nsheet)
 }
 
 /* 3.6：ODS 一个包里可以有多张表，逐段解析；末位 _qrev 是账本，不占用户表位 */
-int OdsLoadBody(QRef *s, const char *xml, int len)
+static int OdsBodyInto(QRef *s, const char *xml, int len, int reset)
 {
+    /* 4.5：样式定义在这份 XML 的 automatic-styles 里，先整份扫一遍再逐表解析 */
+    NumStylesScan2(xml, xml + len, reset);
+
     const char *p = xml, *end = xml + len;
     const char *led = NULL;
     int ledLen = 0, got = 0;
@@ -1632,7 +1745,7 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
 
         if (got == 0)
         {
-            if (!OdsTableInto(s, o, segLen)) break;
+            if (!OdsTableInto(s, o, segLen)) { fprintf(stderr, "INTO fail seg=%d\n", segLen); break; }
             if (nm[0])
             {
                 int wn = 0;
@@ -1676,6 +1789,11 @@ int OdsLoadBody(QRef *s, const char *xml, int len)
     return 1;
 }
 
+int OdsLoadBody(QRef *s, const char *xml, int len)
+{
+    return OdsBodyInto(s, xml, len, 1);
+}
+
 int OdsLoad(QRef *s, const wchar_t *path)
 {
     char p8[1024];
@@ -1688,7 +1806,13 @@ int OdsLoad(QRef *s, const wchar_t *path)
     char *xml = ZipCopy(&z, "content.xml", &len);
     if (!xml || len <= 0) { free(xml); OOZipFree(&z); return 0; }
 
-    int ok = OdsLoadBody(s, xml, len);
+    int slen = 0, hadSty = 0;
+    char *sx = ZipCopy(&z, "styles.xml", &slen);
+    if (sx && slen > 0) { NumStylesScan2(sx, sx + slen, 1); hadSty = 1; }
+    free(sx);
+
+    /* 有 styles.xml 时，content.xml 只补它自己的格子样式，别把表格清空 */
+    int ok = OdsBodyInto(s, xml, len, !hadSty);
     free(xml);
     OOZipFree(&z);
     return ok;
@@ -1907,6 +2031,44 @@ int OdsSave(const QRef *s, const wchar_t *path)
     Bs(&sty, "<style:style style:name=\"qrDel\" style:family=\"table-cell\">"
              "<style:table-cell-properties fo:background-color=\"#FCF0EF\"/></style:style>");
 
+    /* 4.5：数字格式 —— 五条数据样式 + 对应格子样式（底色与修订叠在一起时各占一条） */
+    int hasFmt = 0;
+    for (int i = 0; i < nsheet && !hasFmt; i++)
+    {
+        QRef one;
+        OdsSheetOf(s, i, &one);
+        for (int r = 0; r < one.rows && !hasFmt; r++)
+            for (int k = 0; k < one.cols && k < QREF_MAXCOL; k++)
+                if (QRefCellFmt(&one, r, k) > 0) { hasFmt = 1; break; }
+    }
+    if (hasFmt)
+    {
+        Bs(&sty, "<number:number-style style:name=\"numF1\">"
+                 "<number:number number:decimal-places=\"2\" number:min-integer-digits=\"1\" number:min-decimal-places=\"2\"/>"
+                 "</number:number-style>");
+        Bs(&sty, "<number:number-style style:name=\"numF2\">"
+                 "<number:number number:decimal-places=\"2\" number:min-integer-digits=\"1\" number:min-decimal-places=\"2\" number:grouping=\"true\"/>"
+                 "</number:number-style>");
+        Bs(&sty, "<number:percentage-style style:name=\"numF3\">"
+                 "<number:number number:decimal-places=\"2\" number:min-integer-digits=\"1\" number:min-decimal-places=\"2\"/>"
+                 "<number:text>%</number:text></number:percentage-style>");
+        Bs(&sty, "<number:currency-style style:name=\"numF4\">"
+                 "<number:currency-symbol>\u00a5</number:currency-symbol>"
+                 "<number:number number:decimal-places=\"2\" number:min-integer-digits=\"1\" number:min-decimal-places=\"2\" number:grouping=\"true\"/>"
+                 "</number:currency-style>");
+        Bs(&sty, "<number:number-style style:name=\"numF5\">"
+                 "<number:number number:decimal-places=\"0\" number:min-integer-digits=\"1\"/>"
+                 "</number:number-style>");
+        for (int f = 1; f <= 5; f++)
+            for (int rv = 0; rv <= 2; rv++)
+            {
+                Bf(&sty, "<style:style style:name=\"ce%d_%d\" style:family=\"table-cell\" style:data-style-name=\"numF%d\">", f, rv, f);
+                if (rv == 1) Bs(&sty, "<style:table-cell-properties fo:background-color=\"#E9F7EC\"/>");
+                else if (rv == 2) Bs(&sty, "<style:table-cell-properties fo:background-color=\"#FCF0EF\"/>");
+                Bs(&sty, "</style:style>");
+            }
+    }
+
     Buf c;
     memset(&c, 0, sizeof(c));
     XmlHead(&c);
@@ -2001,7 +2163,9 @@ int OdsSave(const QRef *s, const wchar_t *path)
                     if (r2 > r1) Bf(&c, " table:number-rows-spanned=\"%d\"", r2 - r1 + 1);
                 }
                 int rv = QRefCellRev(&one, r, k);
-                if (rv == 1) Bs(&c, " table:style-name=\"qrNew\"");
+                int cf = QRefCellFmt(&one, r, k);
+                if (cf > 0 && cf <= 5) Bf(&c, " table:style-name=\"ce%d_%d\"", cf, rv);
+                else if (rv == 1) Bs(&c, " table:style-name=\"qrNew\"");
                 else if (rv == 2) Bs(&c, " table:style-name=\"qrDel\"");
                 if (num)
                 {

@@ -6,6 +6,47 @@
 
 ## 当前状态
 
+**4.5 — `.ods` 的数字格式：导出带得走、导入认得出（Windows / Linux 同一版号）**
+
+4.4 把 `.xlsx` 这条路的数字格式补上了，`.ods` 还是一条死路：`odf.c` 里 `number:` 样式数为 0，导出的表在 LibreOffice 里永远是常规，读别人家的 `.ods` 也一律读成常规。
+
+### 一、导出：五条数据样式 + 十五条格子样式
+
+自动样式区里按需写出（这一版只有真用了格式才写，不用的表不会凭空多出样式）：
+
+- 两位小数 → `<number:number-style>` 里 `number:decimal-places="2" number:min-decimal-places="2"`
+- 千分位 → 同上再挂 `number:grouping="true"`
+- 百分比 → `<number:percentage-style>`，里面 `<number:number>` 加 `<number:text>%</number:text>`
+- 货币 → `<number:currency-style>`，`<number:currency-symbol>¥</number:currency-symbol>` + 带千分位的 `<number:number>`
+- 整数 → `number:decimal-places="0"`
+
+格子样式 `ce<格式号>_<修订号>`（1–5 与 0/1/2 三层修订底色交叉，共 15 条），都挂 `style:data-style-name` 指到上面那条数据样式；单元格写 `table:style-name="ce2_0"` 就能对上。这样格式与修订底色可以同时存在，不用二选一。
+
+两个坑：百分比里的 `%` 必须写 `<number:text>`，写成 `<text:p>` LibreOffice 不认（实测显示成 `0.38` 而不是 `37.50%`）；`xmlns:number` 与 `xmlns:text` 各只能声明一次，重复声明会让整份 XML 直接打不开。
+
+### 二、导入：两份文件都扫
+
+- 先扫 `styles.xml` 的 `office:styles`，再扫 `content.xml` 的 `office:automatic-styles`——LibreOffice 把货币样式这类共用的数据样式放在 `styles.xml` 里，只扫 `content.xml` 会漏。
+- 数据样式按标签认：`percentage-style` → 百分比、`currency-style` → 货币；`number-style` 的小数位与千分位挂在里面那层 `<number:number>` 上，不在外层 `style:style` 标签上，要往里看一层。`number:grouping` 的值是 `true`/`false`，不能当数字读。
+- 再由 `style:style` 的 `style:data-style-name` 把格子样式名对到格式号，单元格的 `table:style-name` 一查就得。格式仍然落在 `QRefSetCell` 之后。
+
+### 三、互认实测
+
+- 我们导出的五格 `.ods` 交 LibreOffice 转 PDF，渲出来是 `1,234.50`、`37.50%`、`88`、`12.30`、`¥3.00`，常规格仍是 `1234.5`。
+- 反向：把我们的 `.xlsx` 用 LibreOffice 转成 `.ods`（数据样式在 `styles.xml` 里的 `N1`/`N4`/`N11`/`N123`）读回模型，五个格式是 `2 / 3 / 5 / 1 / 4`，常规仍是 0。
+
+### 四、自检
+
+- `tests/test33.c` 239 → 249 项，双端 `ALL OK`。新增 10 项：写出五格带格式的 `.ods` → `content.xml` 里有 `number:percentage-style`、`number:currency-style`、`number:grouping="true"`，格子样式 `ce2_0` 定义与引用都在 → 读回 `2 / 3 / 5 / 1 / 4`、常规格 0。
+- `--ledger-check` 与 `ods-check` 与前几版一致。
+
+### 五、这一版没碰的
+
+- `.xlsb` 的数字格式仍不处理，排到 4.6。
+- 模型仍只有数字格式，没有对齐、字体、底色字段；`.ods` 里的那些属性读进来照旧不保留。
+
+**上一版 4.4 记录如下。**
+
 **4.4 — `.xlsx` 的数字格式：导出带得走、导入认得出（Windows / Linux 同一版号）**
 
 4.4 补的是 4.3 收尾时列过的缺口：数字格式（千分位、百分比、整数、货币、两位小数）在 `.xlsx` 这条路上一直是断的——导出端的 `styles.xml` 是固定串，`fonts` 与 `cellXfs` 各一条、`numFmtId` 全是 0、单元格连 `s` 属性都不写；导入端也不读 `s`，存什么读回来都是常规。只有 `.xls` 靠 `FmtOf()` / `XfIdx()` 写得出格式。
