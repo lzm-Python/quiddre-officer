@@ -441,6 +441,19 @@ static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, i
             if (d[7]) { wchar_t w[16]; swprintf(w, 16, L"#ERR%d", (int)d[6]); QRefSetCell(s, r, c, w); }
             else QRefSetCell(s, r, c, d[6] ? L"TRUE" : L"FALSE");
         }
+        else if (t == REC_ROW && n >= 16)
+        {
+            /* 4.3：行高（miyRw 以 1/20 点计，换算成 px 交给模型） */
+            int rw0 = (int)Rd16(d);
+            int miy = (int)Rd16(d + 6);
+            if (rw0 >= 0 && rw0 < XLS_MAXROWS && miy > 0)
+            {
+                int px = miy / 15;
+                if (px < QREF_ROWH) px = QREF_ROWH;
+                if (px > 600) px = 600;
+                QRefSetRowH(s, rw0, px);
+            }
+        }
         else if (t == REC_PANE && n >= 6)
         {
             /* 4.2：PANE 的 x/y 就是冻结的列数/行数 */

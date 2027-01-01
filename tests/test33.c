@@ -1154,6 +1154,80 @@ int main(int argc, char **argv)
         QRefFree(&w42b);
     }
 
+    /* ---- 4.3：.xls（BIFF8）的行高写得出、读得回 ---- */
+    {
+        char p43[600];
+        snprintf(p43, sizeof(p43), "%s/t43.xls", dir);
+
+        QRef w43;
+        QRefInit(&w43);
+        WPATH wpath43[600];
+        wpath43[0] = 0;
+        QRefSetCell(&w43, 0, 0, L"头");
+        QRefSetCell(&w43, 1, 0, L"甲");
+        QRefSetCell(&w43, 2, 0, L"乙");
+        QRefSetRowH(&w43, 1, 40);
+        QRefSetRowH(&w43, 2, 60);
+        Chk("4.3 写得出带行高的 .xls",
+            (ToPath(p43, wpath43, (int)(sizeof(wpath43) / sizeof(wpath43[0]))), XlsWrite(&w43, wpath43) == 1));
+
+        QRef r43;
+        QRefInit(&r43);
+        int nRow43 = 0, rwA = -1, rwB = -1, miyA = -1, miyB = -1;
+        FILE *fp43 = fopen(p43, "rb");
+        unsigned char *fb43 = NULL;
+        long fl43 = 0;
+        int wre43 = 0;
+        if (fp43)
+        {
+            fseek(fp43, 0, SEEK_END);
+            fl43 = ftell(fp43);
+            fseek(fp43, 0, SEEK_SET);
+            if (fl43 > 0)
+            {
+                fb43 = (unsigned char *)malloc((size_t)fl43);
+                if (fb43 && fread(fb43, 1, (size_t)fl43, fp43) == (size_t)fl43)
+                {
+                    Cfb *cf43 = CfbOpenMem(fb43, (int)fl43);
+                    if (cf43)
+                    {
+                        int sl43 = 0;
+                        unsigned char *st43 = CfbStreamByName(cf43, L"Workbook", &sl43);
+                        if (st43)
+                        {
+                            wre43 = XlsLoad(&r43, st43, sl43);
+                            int q4 = 0;
+                            while (q4 + 4 <= sl43)
+                            {
+                                unsigned t4 = (unsigned)st43[q4] | ((unsigned)st43[q4 + 1] << 8);
+                                int l4 = (int)st43[q4 + 2] | ((int)st43[q4 + 3] << 8);
+                                if (t4 == 0x0208 && l4 >= 16)
+                                {
+                                    nRow43++;
+                                    int rw4 = (int)st43[q4 + 4] | ((int)st43[q4 + 5] << 8);
+                                    int m4 = (int)st43[q4 + 10] | ((int)st43[q4 + 11] << 8);
+                                    if (rw4 == 1) { rwA = rw4; miyA = m4; }
+                                    else if (rw4 == 2) { rwB = rw4; miyB = m4; }
+                                }
+                                q4 += 4 + l4;
+                            }
+                            free(st43);
+                        }
+                        CfbClose(cf43);
+                    }
+                }
+            }
+            fclose(fp43);
+        }
+        free(fb43);
+        Chk("4.3 两条 ROW 记录、行号对得上", nRow43 == 2 && rwA == 1 && rwB == 2);
+        Chk("4.3 miyRw 按 1/20 点写（40px=600 / 60px=900）", miyA == 600 && miyB == 900);
+        Chk("4.3 读得回行高 40 / 60", wre43 == 1 && QRefRowH(&r43, 1) == 40 && QRefRowH(&r43, 2) == 60);
+        Chk("4.3 默认行高的那一行读回还是 24", QRefRowH(&r43, 0) == 24);
+        QRefFree(&r43);
+        QRefFree(&w43);
+    }
+
     QDocFree(&d);
     if (fails) { printf("\nFAIL %d\n", fails); return 1; }
     printf("\nALL OK\n");

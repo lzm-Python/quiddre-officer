@@ -352,9 +352,11 @@ int XlsWrite(QRef *s, XLSW_PATH path)
     /* 4.2：冻结窗格（按表抄一份） */
     int *frzR = (int *)calloc((size_t)nsheet, sizeof(int));
     int *frzC = (int *)calloc((size_t)nsheet, sizeof(int));
+    /* 4.3：行高（按表抄一份） */
+    int **rh = (int **)calloc((size_t)nsheet, sizeof(int *));
     int ok = 0;
 
-    if (!names || !rows || !cols || !ci || !cw || !mg || !nmg || !cm || !ncm || !frzR || !frzC) goto out;
+    if (!names || !rows || !cols || !ci || !cw || !mg || !nmg || !cm || !ncm || !frzR || !frzC || !rh) goto out;
 
     Sst sst;
     memset(&sst, 0, sizeof(sst));
@@ -384,6 +386,10 @@ int XlsWrite(QRef *s, XLSW_PATH path)
         ncm[i] = s->ncmt;
         frzR[i] = s->frzR > 0 ? s->frzR : 0;
         frzC[i] = s->frzC > 0 ? s->frzC : 0;
+        rh[i] = (int *)malloc((size_t)rows[i] * sizeof(int));
+        if (!rh[i]) goto out;
+        for (int r0 = 0; r0 < rows[i]; r0++)
+            rh[i][r0] = (s->rh && r0 < s->rows) ? s->rh[r0] : QREF_ROWH;
         if (ncm[i] > 0 && s->cmts)
         {
             cm[i] = (QRefCmt *)malloc(sizeof(QRefCmt) * (size_t)ncm[i]);
@@ -556,6 +562,26 @@ int XlsWrite(QRef *s, XLSW_PATH path)
             RecEnd(&sh, r2);
         }
 
+        /* 4.3：改过行高的行各写一条 ROW（16 字节），默认行高的跳过 */
+        for (int r = 0; r < rows[i]; r++)
+        {
+            int hpx = rh[i][r];
+            if (hpx == QREF_ROWH) continue;
+            int tw = hpx * 15;
+            if (tw < 0) tw = 0;
+            if (tw > 5460) tw = 5460;
+            int rr0 = RecBegin(&sh, 0x0208);
+            B16(&sh, (unsigned)r);
+            B16(&sh, 0);
+            B16(&sh, (unsigned)cols[i]);
+            B16(&sh, (unsigned)tw);
+            B16(&sh, 0);
+            B16(&sh, 0);
+            B16(&sh, 0x0140);             /* fUnsynced 一侧，照 LibreOffice 自产文件 */
+            B16(&sh, 15);
+            RecEnd(&sh, rr0);
+        }
+
         for (int r = 0; r < rows[i]; r++)
         {
             for (int c = 0; c < cols[i] && c < QREF_MAXCOL; c++)
@@ -685,5 +711,6 @@ out:
     free(names); free(rows); free(cols); free(ci); free(cw); free(mg); free(nmg);
     free(cm); free(ncm);
     free(frzR); free(frzC);
+    if (rh) { for (int i = 0; i < nsheet; i++) free(rh[i]); free(rh); }
     return ok;
 }
