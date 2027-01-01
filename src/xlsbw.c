@@ -121,6 +121,9 @@ static void WStr(B *b, const wchar_t *s, int cch)
 #define BR_FILL           44
 #define BR_BORDER         45
 #define BR_XF             47
+#define BR_FMT            46
+#define BR_BEGIN_FMTS     615
+#define BR_END_FMTS       616
 #define BR_BEGIN_FONTS    611
 #define BR_END_FONTS      612
 #define BR_BEGIN_FILLS    603
@@ -203,9 +206,20 @@ static int ToU8(XLSBW_PATH path, char *out, int cap)
 }
 
 /* ---- 最小样式表 ---- */
-static void BuildXf(B *x) { B16(x, 0); B16(x, 0); B16(x, 0x0001); B32(x, 0); B32(x, 0); }
+/* XF = ixfeParent(2) + ifmt(2) + 位域。ifmt 用内建号，不必再写 numFmts。 */
+static void BuildXf(B *x, unsigned ifmt)
+{
+    B16(x, 0);
+    B16(x, ifmt);
+    B16(x, 0x0001);
+    B32(x, 0);
+    B32(x, 0);
+}
 
-static void BuildStyles(B *st)
+/* 4.6：模型格式号 → 内建 ifmt（与 xlsx/ods 的取号一一对应） */
+static const unsigned kXfFmt[6] = { 0, 2, 4, 10, 7, 1 };
+
+static void BuildStyles(B *st, int hasFmt)
 {
     BrtEmpty(st, BR_BEGIN_STYLESHEET);
 
@@ -275,19 +289,24 @@ static void BuildStyles(B *st)
     {
         B x;
         memset(&x, 0, sizeof(x));
-        BuildXf(&x);
+        BuildXf(&x, 0);
         BrtRec(st, BR_XF, &x);
         free(x.p);
     }
     BrtEmpty(st, BR_END_STYLEXFS);
 
+    /* 4.6：cellXfs 下标 = 模型格式号，格子只需写 iStyleRef */
     BrtEmpty(st, BR_BEGIN_CELLXFS);
     {
-        B x;
-        memset(&x, 0, sizeof(x));
-        BuildXf(&x);
-        BrtRec(st, BR_XF, &x);
-        free(x.p);
+        int n = hasFmt ? 6 : 1;
+        for (int i = 0; i < n; i++)
+        {
+            B x;
+            memset(&x, 0, sizeof(x));
+            BuildXf(&x, kXfFmt[i]);
+            BrtRec(st, BR_XF, &x);
+            free(x.p);
+        }
     }
     BrtEmpty(st, BR_END_CELLXFS);
 
@@ -303,7 +322,7 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
     int ret0 = s->cur;
     int ok = 0;
 
-    typedef struct { int kind; double num; int sst; } CI;
+    typedef struct { int kind; double num; int sst; int fmt; } CI;
     CI **ci = (CI **)calloc((size_t)nsheet, sizeof(CI *));
     int *rows = (int *)calloc((size_t)nsheet, sizeof(int));
     int *cols = (int *)calloc((size_t)nsheet, sizeof(int));
@@ -338,7 +357,8 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
             {
                 QRefCellT *t = &s->c[r * s->cols + c];
                 CI *o = &ci[i][r * cols[i] + c];
-                if (!t->t || t->len <= 0) { o->kind = 0; continue; }
+                if (!t->t || t->len <= 0) { o->kind = 0; o->fmt = 0; continue; }
+                o->fmt = QRefCellFmt(s, r, c);   /* 4.6：格式跟着格子走 */
                 double v;
                 if (AsNum(t->t, t->len, &v)) { o->kind = 1; o->num = v; }
                 else { o->kind = 2; o->sst = SstAdd(&sst, t->t, t->len); }
@@ -389,7 +409,14 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
     }
     BrtEmpty(&ss, BR_END_SST);
 
-    BuildStyles(&sty);
+    {
+        int hasFmt = 0;
+        for (int i = 0; i < nsheet && !hasFmt; i++)
+            for (int r = 0; r < rows[i] && !hasFmt; r++)
+                for (int c = 0; c < cols[i] && c < QREF_MAXCOL; c++)
+                    if (ci[i][r * cols[i] + c].fmt) { hasFmt = 1; break; }
+        BuildStyles(&sty, hasFmt);
+    }
 
     /* zip 组装 */
     OOZip z;
@@ -476,7 +503,8 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
                 B p;
                 memset(&p, 0, sizeof(p));
                 B32(&p, (unsigned)c);      /* 单元格 = 列 + 样式 + 值，没有行号 */
-                B32(&p, 0);
+                B16(&p, (unsigned)(o->fmt < 0 ? 0 : (o->fmt > 5 ? 0 : o->fmt)));   /* iStyleRef */
+                B16(&p, 0);
                 if (o->kind == 1)
                 {
                     BF8(&p, o->num);

@@ -40,6 +40,12 @@
 #define BR_BUNDLE_SH    156
 #define BR_BEGIN_SST    159
 #define BR_MERGE_CELL   176
+#define BR_FMT          46
+#define BR_XF           47
+#define BR_BEGIN_FMTS   615
+#define BR_END_FMTS     616
+#define BR_BEGIN_CELLXFS 617
+#define BR_END_CELLXFS  618
 
 static unsigned Rd16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
 static unsigned Rd32(const unsigned char *p)
@@ -249,6 +255,104 @@ static void PutNum(QRef *s, int r, int c, double v)
     QRefSetCell(s, r, c, buf);
 }
 
+/* ---- 4.6：样式表 styles.bin ----
+ * 与 .xlsx 的 numFmts + cellXfs 一一对应：
+ *   BrtBeginFmts…BrtFmt(ifmt + XLWideString)…BrtEndFmts
+ *   BrtBeginCellXFs…BrtXF(ixfeParent + ifmt + 位域)…BrtEndCellXFs
+ * 单元格的 iStyleRef 只索引 cellXfs 那一组，cellStyleXfs 里的 XF 与格子无关。
+ */
+typedef struct {
+    int nf;              /* 自定义格式条数 */
+    int fId[64];
+    char fCode[64][64];
+    int nxf;             /* cellXfs 条数 */
+    int xfFmt[512];      /* xf 下标 → ifmt */
+} Stl;
+
+static int FmtOfNfId2(int id)
+{
+    switch (id)
+    {
+    case 1: return 5;
+    case 2: return 1;
+    case 4: return 2;
+    case 7: return 4;
+    case 10: return 3;
+    default: return 0;
+    }
+}
+
+/* 与 ooxlsx 的 CodeFmt 同口径：货币 > 百分比 > 千分位 > 小数 > 纯整数 */
+static int CodeFmt2(const char *c, int n)
+{
+    int cur = 0, pct = 0, grp = 0, dec = 0, zero = 0, i;
+    for (i = 0; i < n && c[i]; i++)
+    {
+        char ch = c[i];
+        if (ch == '%') pct = 1;
+        else if (ch == ',' && i + 1 < n && (c[i + 1] == '#' || c[i + 1] == '0')) grp = 1;
+        else if (ch == '.' && i + 1 < n && (c[i + 1] == '0' || c[i + 1] == '#')) dec = 1;
+        else if (ch == '0') zero = 1;
+        else if (ch == '$' || ch == '\\' || (unsigned char)ch >= 0x80) cur = 1;
+    }
+    if (i == 0) return 0;
+    if (cur) return 4;
+    if (pct) return 3;
+    if (grp) return 2;
+    if (dec) return 1;
+    if (zero) return 5;
+    return 0;
+}
+
+static void LoadStl(const unsigned char *b, int len, Stl *st)
+{
+    memset(st, 0, sizeof(*st));
+    Cur cu;
+    cu.b = b;
+    cu.len = len;
+    cu.pos = 0;
+    int t, n;
+    const unsigned char *d;
+    int inXf = 0;
+    while (Next(&cu, &t, &d, &n))
+    {
+        if (t == BR_BEGIN_CELLXFS) { inXf = 1; st->nxf = 0; continue; }
+        if (t == BR_END_CELLXFS) { inXf = 0; continue; }
+        if (t == BR_FMT && n >= 6 && st->nf < 64)
+        {
+            int id = (int)Rd16(d);
+            int cch = (int)Rd32(d + 2);                 /* XLWideString：cch(4) + UTF-16LE */
+            if (cch < 0 || 6 + cch * 2 > n) continue;   /* 越界就不要这条 */
+            int k = 0;
+            for (int i = 0; i < cch && k < 63; i++)
+            {
+                unsigned u = Rd16(d + 6 + i * 2);
+                /* 高位字节统一压成 0x81，CodeFmt2 认 >=0x80 为货币符号 */
+                st->fCode[st->nf][k++] = (u < 0x80) ? (char)u : (char)0x81;
+            }
+            st->fCode[st->nf][k] = 0;
+            st->fId[st->nf] = id;
+            st->nf++;
+            continue;
+        }
+        if (t == BR_XF && inXf && n >= 4 && st->nxf < 512)
+        {
+            st->xfFmt[st->nxf++] = (int)Rd16(d + 2);
+            continue;
+        }
+    }
+}
+
+/* cellXfs 下标 → 模型格式号（0 常规 / 1 两位小数 / 2 千分位 / 3 百分比 / 4 货币 / 5 整数） */
+static int StlFmt(const Stl *st, int sx)
+{
+    if (sx < 0 || sx >= st->nxf) return 0;
+    int id = st->xfFmt[sx];
+    for (int i = 0; i < st->nf; i++)
+        if (st->fId[i] == id) return CodeFmt2(st->fCode[i], (int)strlen(st->fCode[i]));
+    return FmtOfNfId2(id);
+}
+
 static void ScanSheet(const unsigned char *b, int len, Dim *dm)
 {
     memset(dm, 0, sizeof(*dm));
@@ -291,7 +395,7 @@ static void ScanSheet(const unsigned char *b, int len, Dim *dm)
     }
 }
 
-static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, int nsst)
+static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, int nsst, const Stl *st)
 {
     Cur cu;
     cu.b = b;
@@ -379,6 +483,12 @@ static void FillSheet(QRef *s, const unsigned char *b, int len, wchar_t **sst, i
         }
         default:
             break;
+        }
+
+        /* 4.6：iStyleRef 在单元格头第 5–6 字节；格式必须落在写值之后 */
+        {
+            int mdl = StlFmt(st, (int)Rd16(d + 4));
+            if (mdl > 0) QRefSetFmt(s, r, c, mdl);
         }
     }
 }
@@ -480,6 +590,15 @@ int XlsbLoad(QRef *s, const unsigned char *buf, int len)
         if (sb && sl > 0) sst = LoadSst((const unsigned char *)sb, sl, &nsst);
     }
 
+    /* ---- 4.6：样式表 ---- */
+    Stl st;
+    memset(&st, 0, sizeof(st));
+    {
+        int tl = 0;
+        const char *tb = OOZipText(&z, "xl/styles.bin", &tl);
+        if (tb && tl > 0) LoadStl((const unsigned char *)tb, tl, &st);
+    }
+
     /* ---- 逐表 ---- */
     QRefInit(s);
     int first = 1;
@@ -523,7 +642,7 @@ int XlsbLoad(QRef *s, const unsigned char *buf, int len)
                 s->cw[k] = px;
             }
         }
-        FillSheet(s, (const unsigned char *)sb, sl, sst, nsst);
+        FillSheet(s, (const unsigned char *)sb, sl, sst, nsst, &st);
         ok = 1;
     }
     if (ok) { QRefSheetSelect(s, 0); s->dirty = 0; }   /* 3.9：刚打开的文件不该顶着「未保存」 */

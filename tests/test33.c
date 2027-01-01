@@ -19,6 +19,8 @@
 #include "../src/odf.h"
 #include "../src/xls.h"
 #include "../src/xlsw.h"
+#include "../src/xlsb.h"
+#include "../src/xlsbw.h"
 #include "../src/oldbin.h"
 #include "../src/cfb.h"
 
@@ -33,7 +35,49 @@ typedef wchar_t WPATH;
 typedef char WPATH;
 #endif
 
+/* 4.6：数 styles.bin 里 cellXfs 那一组的 XF 条数（BIFF12 记录头是变长的） */
+static int XfInCellXfs46(const unsigned char *b, int n)
+{
+    int i = 0, in = 0, cnt = 0;
+    while (i < n)
+    {
+        int t = b[i++];
+        if (t & 0x80)
+        {
+            if (i >= n) break;
+            t = (t & 0x7F) | ((b[i] & 0x7F) << 7);
+            i++;
+        }
+        int len = 0, sh = 0;
+        while (i < n)
+        {
+            unsigned x = b[i++];
+            len |= (int)((x & 0x7F) << sh);
+            sh += 7;
+            if (!(x & 0x80)) break;
+        }
+        if (len < 0 || i + len > n) break;
+        if (t == 617) in = 1;
+        else if (t == 618) in = 0;
+        else if (t == 47 && in) cnt++;
+        i += len;
+    }
+    return cnt;
+}
+
 static int fails = 0;
+
+/* 4.6：UTF-8 路径 → XLSB_PATH 要的类型（Windows 宽字符 / Linux 窄字符） */
+static int PathOf(const char *p8, WPATH *out, int cap)
+{
+#ifdef _WIN32
+    return MultiByteToWideChar(CP_UTF8, 0, p8, -1, out, cap) > 0;
+#else
+    if (!p8 || (int)strlen(p8) >= cap) return 0;
+    strcpy(out, p8);
+    return 1;
+#endif
+}
 
 static void Chk(const char *name, int ok)
 {
@@ -1320,6 +1364,68 @@ int main(int argc, char **argv)
             QRefFree(&r45);
         }
         QRefFree(&w45);
+    }
+
+    /* ---- 4.6：.xlsb 的数字格式导出与读回 ---- */
+    {
+        char p46[512];
+        snprintf(p46, sizeof p46, "%s/t46.xlsb", dir);
+        QRef w46; QRefInit(&w46);
+        QRefSetCell(&w46, 0, 0, L"千分位"); QRefSetCell(&w46, 0, 1, L"1234.5"); QRefSetFmt(&w46, 0, 1, 2);
+        QRefSetCell(&w46, 1, 0, L"百分比"); QRefSetCell(&w46, 1, 1, L"0.375");  QRefSetFmt(&w46, 1, 1, 3);
+        QRefSetCell(&w46, 2, 0, L"整数");   QRefSetCell(&w46, 2, 1, L"88");     QRefSetFmt(&w46, 2, 1, 5);
+        QRefSetCell(&w46, 3, 0, L"两位小数"); QRefSetCell(&w46, 3, 1, L"12.3"); QRefSetFmt(&w46, 3, 1, 1);
+        QRefSetCell(&w46, 4, 0, L"货币");   QRefSetCell(&w46, 4, 1, L"3");      QRefSetFmt(&w46, 4, 1, 4);
+        QRefSetCell(&w46, 5, 0, L"常规");   QRefSetCell(&w46, 5, 1, L"1234.5");
+
+        WPATH wp46[600];
+        if (PathOf(p46, wp46, 600))
+        {
+            Chk("4.6 写出 .xlsb 成功", XlsbWrite(&w46, wp46) == 1);
+            int nxf46 = -1;
+            OOZip z46;
+            if (OOZipRead(&z46, p46))
+            {
+                int sn46 = 0;
+                const char *sb46 = OOZipText(&z46, "xl/styles.bin", &sn46);
+                if (sb46 && sn46 > 0) nxf46 = XfInCellXfs46((const unsigned char *)sb46, sn46);
+                OOZipFree(&z46);
+            }
+            Chk("4.6 cellXfs 里有六条 XF", nxf46 == 6);
+
+            QRef r46; QRefInit(&r46);
+            Chk("4.6 读得回带格式的 .xlsb", XlsbLoadPath(&r46, wp46) == 1);
+            Chk("4.6 xlsb 读回千分位 = 2", QRefCellFmt(&r46, 0, 1) == 2);
+            Chk("4.6 xlsb 读回百分比 = 3", QRefCellFmt(&r46, 1, 1) == 3);
+            Chk("4.6 xlsb 读回整数 = 5", QRefCellFmt(&r46, 2, 1) == 5);
+            Chk("4.6 xlsb 读回两位小数 = 1", QRefCellFmt(&r46, 3, 1) == 1);
+            Chk("4.6 xlsb 读回货币 = 4", QRefCellFmt(&r46, 4, 1) == 4);
+            Chk("4.6 xlsb 常规格仍是不带格式", QRefCellFmt(&r46, 5, 1) == 0);
+            QRefFree(&r46);
+
+            /* 一张全不带格式的表不该顺手写出六条样式 */
+            QRef n46; QRefInit(&n46);
+            QRefSetCell(&n46, 0, 0, L"只有文字");
+            char p46b[512];
+            snprintf(p46b, sizeof p46b, "%s/t46b.xlsb", dir);
+            WPATH wp46b[600];
+            int ok46b = 0, nxf46b = -1;
+            if (PathOf(p46b, wp46b, 600))
+            {
+                ok46b = XlsbWrite(&n46, wp46b) == 1;
+                OOZip zb;
+                if (OOZipRead(&zb, p46b))
+                {
+                    int snb = 0;
+                    const char *sb = OOZipText(&zb, "xl/styles.bin", &snb);
+                    if (sb && snb > 0) nxf46b = XfInCellXfs46((const unsigned char *)sb, snb);
+                    OOZipFree(&zb);
+                }
+            }
+            Chk("4.6 无格式的表只写一条 XF", ok46b && nxf46b == 1);
+            QRefFree(&n46);
+        }
+        QRefFree(&w46);
     }
 
     QDocFree(&d);
