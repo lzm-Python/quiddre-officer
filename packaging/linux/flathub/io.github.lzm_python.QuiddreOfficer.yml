@@ -46,5 +46,5 @@ modules:
     sources:
       - type: git
         url: https://github.com/lzm-Python/quiddre-officer.git
-        tag: v4.7
-        commit: PUT_THE_4_7_COMMIT_HASH_HERE
+        tag: v4.8
+        commit: 74985cbd577e7ff573f8becf078f801ecd4070c3
