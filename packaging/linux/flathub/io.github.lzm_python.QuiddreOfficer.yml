@@ -1,0 +1,50 @@
+app-id: io.github.lzm_python.QuiddreOfficer
+runtime: org.gnome.Platform
+runtime-version: "46"
+sdk: org.gnome.Sdk
+command: quiddre-officer
+
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  # 办公软件要开自己硬盘上的文档：Flathub 审稿会问，这里是明说的让步
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --env=GTK_USE_PORTAL=1
+
+cleanup:
+  - /share/man
+  - "*.a"
+
+modules:
+  - name: quiddre-officer
+    buildsystem: simple
+    build-commands:
+      - make -f Makefile.linux -j${FLATPAK_BUILDER_N_JOBS}
+      - install -Dm755 build/linux/quiddre-officer /app/bin/quiddre-officer
+      - install -Dm755 build/linux/qrender /app/bin/qrender
+      # 桌面文件与 AppStream 必须按 app-id 命名，顺便把 launchable 改成同一个名字
+      - install -Dm644 packaging/linux/quiddre-officer.desktop.in
+        /app/share/applications/io.github.lzm_python.QuiddreOfficer.desktop
+      - sed -i "s|@BIN@|quiddre-officer|; s|@ICON@|io.github.lzm_python.QuiddreOfficer|"
+        /app/share/applications/io.github.lzm_python.QuiddreOfficer.desktop
+      - install -Dm644 packaging/linux/quiddre-officer.metainfo.xml
+        /app/share/metainfo/io.github.lzm_python.QuiddreOfficer.metainfo.xml
+      - sed -i "s|quiddre-officer.desktop|io.github.lzm_python.QuiddreOfficer.desktop|"
+        /app/share/metainfo/io.github.lzm_python.QuiddreOfficer.metainfo.xml
+      - install -Dm644 docs/qref-icon.png
+        /app/share/icons/hicolor/256x256/apps/io.github.lzm_python.QuiddreOfficer.png
+      - install -Dm644 packaging/linux/qrof.xml /app/share/mime/packages/quiddre-officer.xml
+      - install -Dm644 docs/shot-sheet.png /app/share/quiddre-officer/shot-sheet.png
+      - install -Dm644 docs/shot-doc.png /app/share/quiddre-officer/shot-doc.png
+      - install -Dm644 packaging/linux/README-Linux.txt
+        /app/share/doc/quiddre-officer/README.txt
+    sources:
+      - type: git
+        url: https://github.com/lzm-Python/quiddre-officer.git
+        tag: v4.7
+        commit: PUT_THE_4_7_COMMIT_HASH_HERE

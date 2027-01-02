@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lzm_python.quiddre_officer</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Quiddre Officer</name>
+  <name xml:lang="zh_CN">Quiddre Officer 办公</name>
+  <summary>国产轻量办公：文档 / 表格 / 幻灯片</summary>
+  <summary xml:lang="en">Lightweight office suite written in pure C</summary>
+  <description>
+    <p>
+      Quiddre Officer 是纯 C 写的轻量办公软件，界面自绘，不依赖 GTK / Qt。
+      自带三种自有格式：QROF 文档、QREF 表格、QRSL 幻灯片。
+    </p>
+    <p>
+      可读写 DOCX / XLSX / PPTX / ODS / ODF / RTF / CSV / Markdown，只读导入
+      DOC / XLS / XLSB / PPT / WPS / XPS 等旧格式，并能导出 PDF。界面有现代卡片风与深色模式。
+    </p>
+    <ul>
+      <li>文档：页面设置、段距、列表、表格、批注与修订、目录、插图</li>
+      <li>表格：多工作表、合并单元格、排序筛选冻结、批注、数字格式、图表</li>
+      <li>幻灯片：版面、图片框、放映</li>
+      <li>每 60 秒自动备份，断电或崩溃后下次启动把未保存的内容捞回来</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">quiddre-officer.desktop</launchable>
+  <url type="homepage">https://github.com/lzm-Python/quiddre-officer</url>
+  <url type="bugtracker">https://github.com/lzm-Python/quiddre-officer/issues</url>
+  <developer_name>LZM</developer_name>
+  <developer id="io.github.lzm_python">
+    <name>LZM</name>
+  </developer>
+  <translation type="none"/>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="4.7" date="2027-01-02">
+      <description>
+        <p>Linux 稳定性版本：中文字体兜底链、命令行 --help / --version、无 DISPLAY 友好提示、每 60 秒自动备份与启动捞回。</p>
+      </description>
+    </release>
+    <release version="4.6" date="2026-12-31">
+      <description><p>支持 .xlsb 数字格式读写。</p></description>
+    </release>
+  </releases>
+  <provides>
+    <binary>quiddre-officer</binary>
+  </provides>
+  <categories>
+    <category>Office</category>
+    <category>WordProcessor</category>
+    <category>Spreadsheet</category>
+    <category>Presentation</category>
+  </categories>
+  <keywords>
+    <keyword>office</keyword>
+    <keyword>docx</keyword>
+    <keyword>xlsx</keyword>
+    <keyword>pptx</keyword>
+    <keyword>document</keyword>
+    <keyword>spreadsheet</keyword>
+    <keyword>办公</keyword>
+    <keyword>文档</keyword>
+    <keyword>表格</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>表格视图</caption>
+      <image type="source">https://raw.githubusercontent.com/lzm-Python/quiddre-officer/main/docs/shot-sheet.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>文档视图</caption>
+      <image type="source">https://raw.githubusercontent.com/lzm-Python/quiddre-officer/main/docs/shot-doc.png</image>
+    </screenshot>
+  </screenshots>
+</component>

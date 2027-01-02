@@ -11,6 +11,8 @@
 #include <wchar.h>
 #include <unistd.h>
 #include <sys/stat.h>
+
+static void DoSavePath(const char *path0);
 #include <sys/select.h>
 
 #include <X11/Xlib.h>
@@ -21,6 +23,9 @@
 #include <cairo/cairo-xlib.h>
 #include <cairo/cairo-pdf.h>
 #include <pango/pangocairo.h>
+
+/* 4.7：中文字体兜底链。发行版不带 Noto CJK 时不至于整屏方块 */
+#define UI_FONT "Noto Sans CJK SC, Source Han Sans SC, Noto Sans SC, WenQuanYi Micro Hei, WenQuanYi Zen Hei, Microsoft YaHei, DejaVu Sans"
 
 #include "qdoc.h"
 #include "qstyle.h"
@@ -54,7 +59,7 @@
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "4.6"
+#define APP_VER  "4.7"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,
@@ -190,7 +195,7 @@ static void UiText(cairo_t *cr, double x, double y, int px, int bold, const char
 {
     if (!g_uiLay) g_uiLay = pango_cairo_create_layout(cr);
     PangoFontDescription *d = pango_font_description_new();
-    pango_font_description_set_family(d, "Noto Sans CJK SC");
+    pango_font_description_set_family(d, UI_FONT);
     pango_font_description_set_size(d, px * PANGO_SCALE);
     pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
     pango_layout_set_font_description(g_uiLay, d);
@@ -205,7 +210,7 @@ static int UiTextW(cairo_t *cr, int px, int bold, const char *s)
 {
     if (!g_uiLay) g_uiLay = pango_cairo_create_layout(cr);
     PangoFontDescription *d = pango_font_description_new();
-    pango_font_description_set_family(d, "Noto Sans CJK SC");
+    pango_font_description_set_family(d, UI_FONT);
     pango_font_description_set_size(d, px * PANGO_SCALE);
     pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
     pango_layout_set_font_description(g_uiLay, d);
@@ -854,7 +859,7 @@ static int PathHasDotExt(const char *p)
     return 0;
 }
 
-static void DoSavePath(const char *path0)
+static void DoSavePath2(const char *path0)
 {
     char path[1200];
     snprintf(path, sizeof(path), "%s", path0);
@@ -5266,7 +5271,7 @@ static PangoLayout *PrLayoutNew(cairo_t *cr, int px, int bold)
 {
     PangoLayout *l = pango_cairo_create_layout(cr);
     PangoFontDescription *d = pango_font_description_new();
-    pango_font_description_set_family(d, "Noto Sans CJK SC");
+    pango_font_description_set_family(d, UI_FONT);
     pango_font_description_set_size(d, px * PANGO_SCALE);
     pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
     pango_layout_set_font_description(l, d);
@@ -6765,8 +6770,254 @@ static void SetupCairo(void)
 /* 2.3：图表窗口（QRDM）全部实现放在这个头里，借外壳的绘图与编码工具 */
 #include "dia_linux.h"
 
+/* ---------------- 4.7：命令行、自动备份、崩溃兜底 ---------------- */
+
+static void PrintUsage(FILE *f)
+{
+    fprintf(f,
+        APP_NAME " " APP_VER "  —  国产轻量办公（文档 / 表格 / 幻灯片）\n"
+        "\n"
+        "用法：quiddre-officer [选项] [文件...]\n"
+        "\n"
+        "  --sheet            以表格（QREF）身份打开\n"
+        "  --slide            以幻灯片（QRSL）身份打开\n"
+        "  --printpdf <文件>  排好版直接导出 PDF，不开窗口\n"
+        "  --ledger-check     自检：账本表 / 批注 / 修订\n"
+        "  --ods-check        自检：ODS 导出与导入\n"
+        "  -h, --help         显示这份说明\n"
+        "  -v, --version      只打印版本号\n"
+        "\n"
+        "文件打不开时不会覆盖原文件；改动每 60 秒自动备份到\n"
+        "  $XDG_DATA_HOME/quiddre-officer/autosave/（缺省 ~/.local/share）\n"
+        "下次启动没有指定文件时会自动把备份捞回来。\n");
+}
+
+/* 认得的开关（含只给自动化测试用的那几个） */
+static int KnownFlag(const char *a)
+{
+    static const char *K[] = {
+        "--sheet", "--slide", "--printpdf", "--ledger-check", "--ods-check",
+        "--demo", "--demo-sl", "--sheet-demo", "--review-demo", "--toc-demo",
+        "--sheet2", "-h", "--help", "-v", "--version", NULL
+    };
+    for (int i = 0; K[i]; i++) if (!strcmp(a, K[i])) return 1;
+    return 0;
+}
+
+/* mkdir -p */
+static void MkdirP(const char *dir)
+{
+    char t[512];
+    snprintf(t, sizeof(t), "%s", dir);
+    for (char *q = t + 1; *q; q++)
+    {
+        if (*q != '/') continue;
+        *q = 0;
+        mkdir(t, 0755);
+        *q = '/';
+    }
+    mkdir(t, 0755);
+}
+
+static char g_autoDir[512];
+
+static void AutoDir(void)
+{
+    if (g_autoDir[0]) return;
+    const char *x = getenv("XDG_DATA_HOME");
+    const char *h = getenv("HOME");
+    if (!h) h = ".";
+    if (x && x[0]) snprintf(g_autoDir, sizeof(g_autoDir), "%s/quiddre-officer/autosave", x);
+    else snprintf(g_autoDir, sizeof(g_autoDir), "%s/.local/share/quiddre-officer/autosave", h);
+    MkdirP(g_autoDir);
+}
+
+static void AutoPath(const char *leaf, char *out, int cap)
+{
+    AutoDir();
+    snprintf(out, (size_t)cap, "%s/%s", g_autoDir, leaf);
+}
+
+/* FNV-1a，用来判断内容有没有变，比逐字节比较便宜 */
+static unsigned SigText(unsigned h, const wchar_t *t, int n)
+{
+    h = (h ^ (unsigned)n) * 16777619u;
+    for (int i = 0; i < n; i++) h = (h ^ (unsigned)(t[i] & 0xFFFF)) * 16777619u;
+    return h;
+}
+
+static unsigned DocSig(void)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < g_doc.npar; i++)
+    {
+        const QPara *p = &g_doc.paras[i];
+        h = (h ^ (unsigned)p->nrun) * 16777619u;
+        for (int k = 0; k < p->nrun; k++)
+        {
+            const QRun *r = &p->runs[k];
+            if (r->kind != 0 || !r->text) continue;
+            h = SigText(h, r->text, r->len);
+        }
+    }
+    return h;
+}
+
+static unsigned SheetSig(void)
+{
+    unsigned h = 2166136261u;
+    if (!g_sheet.c) return h;
+    for (int i = 0; i < g_sheet.rows * g_sheet.cols; i++)
+    {
+        const QRefCellT *c = &g_sheet.c[i];
+        if (!c->t || c->len <= 0) continue;
+        h = SigText(h, c->t, c->len);
+    }
+    return h;
+}
+
+static unsigned DeckSig(void)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < g_deck.np; i++)
+    {
+        const QSlPage *p = &g_deck.p[i];
+        h = (h ^ (unsigned)p->nb) * 16777619u;
+        for (int k = 0; k < p->nb; k++)
+        {
+            const QSlBox *b = &p->b[k];
+            if (!b->t || b->len <= 0) continue;
+            h = SigText(h, b->t, b->len);
+        }
+    }
+    return h;
+}
+
+static unsigned g_autoDoc = 1, g_autoSheet = 1, g_autoDeck = 1;
+static int g_tick = 0;
+
+/* 只写自己的三种格式，别的格式（docx/xls/md…）回原格式写入风险太大，不自动备份 */
+static void AutosaveTick(void)
+{
+    unsigned sd = DocSig();
+    if (sd != g_autoDoc)
+    {
+        wchar_t wp[704];
+        char p8[640];
+        AutoPath("autosave.qrof", p8, sizeof(p8));
+        U2W(p8, wp, 704);
+        if (QrofSave(&g_doc, wp)) g_autoDoc = sd;
+    }
+    unsigned ss = SheetSig();
+    if (ss != g_autoSheet)
+    {
+        char p8[640];
+        AutoPath("autosave.qref", p8, sizeof(p8));
+        if (QRefSave(&g_sheet, (const QREF_PATH *)p8)) g_autoSheet = ss;
+    }
+    unsigned sk = DeckSig();
+    if (sk != g_autoDeck)
+    {
+        char p8[640];
+        AutoPath("autosave.qrsl", p8, sizeof(p8));
+        if (QSlSave(&g_deck, (const QSL_PATH *)p8)) g_autoDeck = sk;
+    }
+}
+
+/* 启动时没有指定文件：把上次的备份捞回来 */
+/* 4.7：存成功后把自动备份清掉，下次启动就不会再拿旧内容来问 */
+static void ClearAutosaveFiles(void)
+{
+    char p8[640];
+    const char *nm[3] = { "autosave.qrof", "autosave.qref", "autosave.qrsl" };
+    for (int i = 0; i < 3; i++)
+    {
+        AutoPath(nm[i], p8, sizeof(p8));
+        remove(p8);
+    }
+    g_autoDoc = DocSig();
+    g_autoSheet = SheetSig();
+    g_autoDeck = DeckSig();
+}
+
+static void DoSavePath(const char *path0)
+{
+    DoSavePath2(path0);
+    struct stat st2;
+    if (stat(path0, &st2) == 0 && st2.st_size > 0) ClearAutosaveFiles();
+}
+
+static void RecoverAutosave(void)
+{
+    char p8[640];
+    FILE *f = NULL;
+    long n = 0;
+    AutoPath("autosave.qrof", p8, sizeof(p8));
+    if ((f = fopen(p8, "rb")) != NULL)
+    {
+        if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);
+        fclose(f);
+    }
+    if (n <= 0) n = 0;   /* 空备份没用，继续看表格 / 幻灯片的备份 */
+
+    wchar_t wp[704];
+    U2W(p8, wp, 704);
+    if (n > 0 && QrofLoad(&g_doc, wp))
+    {
+        g_doc.pos = g_doc.anchor = 0;
+        QDocSyncCaretFmt(&g_doc);
+        Relayout();
+        g_autoDoc = DocSig();
+        fprintf(stderr, "autosave: 捞回文档 %ld 字节\n", n);
+    }
+
+    int gotSheet = 0;
+    AutoPath("autosave.qref", p8, sizeof(p8));
+    if ((f = fopen(p8, "rb")) != NULL)
+    {
+        fseek(f, 0, SEEK_END);
+        long m = ftell(f);
+        fclose(f);
+        if (m > 0 && QRefLoad(&g_sheet, (const QREF_PATH *)p8))
+        {
+            g_autoSheet = SheetSig();
+            gotSheet = 1;
+            fprintf(stderr, "autosave: 捞回表格 %ld 字节\n", m);
+        }
+    }
+    AutoPath("autosave.qrsl", p8, sizeof(p8));
+    if ((f = fopen(p8, "rb")) != NULL)
+    {
+        fseek(f, 0, SEEK_END);
+        long m = ftell(f);
+        fclose(f);
+        if (m > 0 && QSlLoad(&g_deck, (const QSL_PATH *)p8)) g_autoDeck = DeckSig();
+    }
+}
+
 int main(int argc, char **argv)
 {
+    /* 4.7：这些必须在开显示之前处理，否则无 DISPLAY 的机器上 --help 也会卡住；
+     * 以前不认的参数还会被当成文件名塞进 DoOpenPath */
+    for (int i = 1; i < argc; i++)
+    {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { PrintUsage(stdout); return 0; }
+        if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version"))
+        {
+            printf("%s %s\n", APP_NAME, APP_VER);
+            return 0;
+        }
+    }
+    for (int i = 1; i < argc; i++)
+    {
+        if (argv[i][0] == '-' && !KnownFlag(argv[i]))
+        {
+            fprintf(stderr, "不认这个参数：%s\n\n", argv[i]);
+            PrintUsage(stderr);
+            return 2;
+        }
+    }
+
     EnsureHome();
     QDocInit(&g_doc);
     QRefInit(&g_sheet);
@@ -6785,8 +7036,13 @@ int main(int argc, char **argv)
     g_dpy = XOpenDisplay(NULL);
     if (!g_dpy)
     {
-        fprintf(stderr, "打不开显示（DISPLAY 没设？）\n");
-        return 1;
+        const char *d = getenv("DISPLAY");
+        fprintf(stderr, "%s %s 需要图形界面才能开窗口。\n", APP_NAME, APP_VER);
+        if (!d || !d[0]) fprintf(stderr, "  没设 DISPLAY：本地请从桌面菜单启动，远程请先 ssh -X。\n");
+        else fprintf(stderr, "  DISPLAY=%s 连不上：图形会话可能已经断了。\n", d);
+        fprintf(stderr, "  只想看版本或用法：quiddre-officer --version / --help\n");
+        fprintf(stderr, "  只想导出 PDF：quiddre-officer --printpdf 文件\n");
+        return 2;
     }
     int scr = DefaultScreen(g_dpy);
     g_win = XCreateSimpleWindow(g_dpy, RootWindow(g_dpy, scr), 0, 0, g_w, g_h, 0,
@@ -6817,6 +7073,8 @@ int main(int argc, char **argv)
 
     const char *printOut = NULL;
     int ledgerCheck = 0;
+    int openedArg = 0;
+    unsigned sigD0 = DocSig(), sigS0 = SheetSig(), sigK0 = DeckSig();
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--sheet")) SheetMode(1);
@@ -6960,8 +7218,15 @@ int main(int argc, char **argv)
             g_sheet.dirty = 1;
             SheetMode(1);
         }
-        else DoOpenPath(argv[i]);
+        else { DoOpenPath(argv[i]); openedArg = 1; }
     }
+
+    /* 4.7：没给文件就把上次的自动备份捞回来；先记下当前指纹，别一启动就重写备份 */
+    if (!openedArg && !printOut
+        && DocSig() == sigD0 && SheetSig() == sigS0 && DeckSig() == sigK0) RecoverAutosave();
+    g_autoDoc = DocSig();
+    g_autoSheet = SheetSig();
+    g_autoDeck = DeckSig();
 
     /* 3.5 自检：--ledger-check 写一份带隐藏账本表的 xlsx 再读回，打印结果就退出 */
     if (ledgerCheck)
@@ -7285,6 +7550,13 @@ int main(int argc, char **argv)
         }
 
         DrawAll();
+
+        /* 4.7：每 120 跳（60 秒）把改过的内容落到自动备份里 */
+        if (++g_tick >= 120)
+        {
+            g_tick = 0;
+            AutosaveTick();
+        }
 
         /* 光标闪烁：500ms 一跳 */
         fd_set fs;

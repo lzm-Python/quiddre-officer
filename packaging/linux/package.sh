@@ -60,6 +60,10 @@ for t in md csv tsv docx xlsx pptx; do
         && install -m644 "$DIST/$t-256.png" "$D/usr/share/icons/hicolor/256x256/apps/quiddre-officer-$t.png"
 done
 install -m644 "$PKG/qrof.xml" "$D/usr/share/mime/packages/quiddre-officer.xml"
+install -d "$D/usr/share/metainfo"
+[ -f "$PKG/quiddre-officer.metainfo.xml" ] \
+    && install -m644 "$PKG/quiddre-officer.metainfo.xml" \
+       "$D/usr/share/metainfo/io.github.lzm_python.quiddre_officer.metainfo.xml"
 sed "s|@BIN@|/usr/bin/quiddre-officer|; s|@ICON@|quiddre-officer|" \
     "$PKG/quiddre-officer.desktop.in" > "$D/usr/share/applications/quiddre-officer.desktop"
 chmod 644 "$D/usr/share/applications/quiddre-officer.desktop"
@@ -68,17 +72,22 @@ chmod 644 "$D/usr/share/applications/quiddre-officer.desktop"
 cat > "$D/DEBIAN/control" <<CTL
 Package: quiddre-officer
 Version: $VER
-Section: editors
+Section: office
 Priority: optional
 Architecture: amd64
-Depends: libc6, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libx11-6, libglib2.0-0, libjpeg62-turbo
+Depends: libc6, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libpangoft2-1.0-0,
+ libx11-6, libxext6, libxrender1, libxcb1, libxcb-render0, libxcb-shm0,
+ libglib2.0-0, libharfbuzz0b, libfontconfig1, libfreetype6, libpng16-16, libpixman-1-0,
+ libjpeg62-turbo | libjpeg-turbo8
+Recommends: fonts-noto-cjk, fonts-wqy-microhei
 Maintainer: LZM <lzm@quiddre.local>
 Installed-Size: 320
 Description: Quiddre Officer - 国产轻量办公软件
- 纯 C 写的办公套件，自有 QROF 文档 / QREF 表格 / QRSL 幻灯片三种格式。0.9.4 起表格
- 与幻灯片都能插图（QREF 2 行高 + 格内图片、QRSL 2 图片框铺满/缩放/删除），另有页面
- 设置、表格合并与独立边框、项目符号与编号、查找替换、导出 PDF、打印、DOCX 只读导入。
- x86_64 Linux，X11 环境，界面自绘（不依赖 GTK/Qt）。
+ 纯 C 写的办公套件，自有 QROF 文档 / QREF 表格 / QRSL 幻灯片三种格式，可读写
+ DOCX / XLSX / PPTX / ODS / RTF / CSV / Markdown，只读导入 DOC / XLS / XLSB / PPT 等旧格式，
+ 可导出 PDF。Linux 版界面自绘（不依赖 GTK/Qt），只要 X11 环境。
+ 4.7 起每 60 秒自动备份，断电或崩溃后下次启动把没保存的内容捞回来；中文字体走多级兜底，
+ 缺 Noto CJK 的发行版也不会满屏方块；命令行支持 --help / --version，不认的开关直接报错。
 CTL
 
 cat > "$D/DEBIAN/postinst" <<'POST'
@@ -86,6 +95,7 @@ cat > "$D/DEBIAN/postinst" <<'POST'
 set -e
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
+if command -v appstreamcli >/dev/null 2>&1; then appstreamcli refresh-cache >/dev/null 2>&1 || true; fi
 exit 0
 POST
 cat > "$D/DEBIAN/postrm" <<'POST'

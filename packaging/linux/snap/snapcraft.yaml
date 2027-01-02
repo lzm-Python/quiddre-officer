@@ -1,0 +1,85 @@
+name: quiddre-officer
+base: core22
+version: "4.7"
+summary: 国产轻量办公：文档 / 表格 / 幻灯片
+description: |
+  Quiddre Officer 是纯 C 写的轻量办公软件，界面自绘，不依赖 GTK / Qt。
+  自带 QROF 文档、QREF 表格、QRSL 幻灯片三种自有格式，可读写 DOCX / XLSX / PPTX /
+  ODS / RTF / CSV / Markdown，只读导入 DOC / XLS / XLSB / PPT 等旧格式，可导出 PDF。
+  4.7 起每 60 秒自动备份，崩溃后下次启动把没保存的内容捞回来。
+
+grade: stable
+confinement: classic      # 办公软件要直接读写用户硬盘上的文档，classic 最省事（需 snap store 人工审核）
+
+architectures:
+  - build-on: amd64
+    build-for: amd64
+
+apps:
+  quiddre-officer:
+    command: bin/quiddre-officer
+    desktop: usr/share/applications/quiddre-officer.desktop
+    plugs:
+      - home
+      - removable-media
+      - x11
+      - wayland
+      - desktop
+      - desktop-legacy
+      - gsettings
+      - opengl
+  qrender:
+    command: bin/qrender
+    plugs:
+      - home
+      - removable-media
+
+parts:
+  quiddre-officer:
+    plugin: make
+    source: ../..
+    makefile: Makefile.linux
+    build-packages:
+      - gcc
+      - make
+      - pkg-config
+      - libcairo2-dev
+      - libpango1.0-dev
+      - libjpeg-dev
+      - libx11-dev
+      - libxext-dev
+      - libxrender-dev
+      - libpng-dev
+      - libharfbuzz-dev
+      - libfontconfig1-dev
+      - libglib2.0-dev
+    stage-packages:
+      - libcairo2
+      - libpango-1.0-0
+      - libpangocairo-1.0-0
+      - libpangoft2-1.0-0
+      - libx11-6
+      - libxext6
+      - libxrender1
+      - libpng16-16
+      - libharfbuzz0b
+      - libfontconfig1
+      - libfreetype6
+      - libglib2.0-0
+      - libjpeg-turbo8
+      - libpixman-1-0
+      - fonts-noto-cjk
+    override-build: |
+      craftctl default
+      install -Dm755 build/linux/quiddre-officer "$CRAFT_PART_INSTALL/bin/quiddre-officer"
+      install -Dm755 build/linux/qrender "$CRAFT_PART_INSTALL/bin/qrender"
+      install -Dm644 packaging/linux/quiddre-officer.desktop.in \
+        "$CRAFT_PART_INSTALL/usr/share/applications/quiddre-officer.desktop"
+      sed -i "s|@BIN@|quiddre-officer|; s|@ICON@|quiddre-officer|" \
+        "$CRAFT_PART_INSTALL/usr/share/applications/quiddre-officer.desktop"
+      install -Dm644 docs/qref-icon.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/256x256/apps/quiddre-officer.png"
+      install -Dm644 packaging/linux/quiddre-officer.metainfo.xml \
+        "$CRAFT_PART_INSTALL/usr/share/metainfo/io.github.lzm_python.quiddre_officer.metainfo.xml"
+      install -Dm644 packaging/linux/qrof.xml \
+        "$CRAFT_PART_INSTALL/usr/share/mime/packages/quiddre-officer.xml"

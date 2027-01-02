@@ -56,7 +56,7 @@ static BOOL IsSheet22(const wchar_t *p);
 #include "xlsb.h"
 
 #define APP_NAME   L"Quiddre Officer"
-#define APP_VER L"4.6"
+#define APP_VER L"4.7"
 
 /* 新版外壳的几何：标题栏 34 + 选项卡 37 + 功能区 108 */
 #define TITLE_H   34
@@ -109,6 +109,10 @@ enum {
 #define ID_CENTER   1010
 #define ID_RIGHT    1011
 #define ID_TIMER    1012
+
+/* 4.7：自动备份要用到，实现放在文件尾部（WndProc 在前） */
+static int g_autoTick;
+static void AutosaveTick(void);
 #define ID_ZOOM_IN  1014
 #define ID_ZOOM_OUT 1015
 #define ID_ZOOM_100 1016
@@ -6227,6 +6231,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_TIMER:
         g_caretOn = !g_caretOn;
+        if (++g_autoTick >= 113) { g_autoTick = 0; AutosaveTick(); }
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -6691,6 +6696,166 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* ===== 4.7 自动备份（Windows 侧）：每 60 秒把改过的内容落到 %LOCALAPPDATA% ===== */
+static wchar_t g_autoDir[MAX_PATH] = L"";
+static unsigned g_autoDoc = 1, g_autoSheet = 1, g_autoDeck = 1;
+
+static unsigned SigTextW(unsigned h, const wchar_t *t, int n)
+{
+    h = (h ^ (unsigned)n) * 16777619u;
+    for (int i = 0; i < n; i++) h = (h ^ (unsigned)(t[i] & 0xFFFF)) * 16777619u;
+    return h;
+}
+
+static unsigned DocSigW(void)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < g_doc.npar; i++)
+    {
+        const QPara *p = &g_doc.paras[i];
+        h = (h ^ (unsigned)p->nrun) * 16777619u;
+        for (int k = 0; k < p->nrun; k++)
+        {
+            const QRun *r = &p->runs[k];
+            if (r->kind != 0 || !r->text) continue;
+            h = SigTextW(h, r->text, r->len);
+        }
+    }
+    return h;
+}
+
+static unsigned SheetSigW(void)
+{
+    unsigned h = 2166136261u;
+    if (!g_sheet.c) return h;
+    for (int i = 0; i < g_sheet.rows * g_sheet.cols; i++)
+    {
+        const QRefCellT *c = &g_sheet.c[i];
+        if (!c->t || c->len <= 0) continue;
+        h = SigTextW(h, c->t, c->len);
+    }
+    return h;
+}
+
+static unsigned DeckSigW(void)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < g_deck.np; i++)
+    {
+        const QSlPage *p = &g_deck.p[i];
+        h = (h ^ (unsigned)p->nb) * 16777619u;
+        for (int k = 0; k < p->nb; k++)
+        {
+            const QSlBox *b = &p->b[k];
+            if (!b->t || b->len <= 0) continue;
+            h = SigTextW(h, b->t, b->len);
+        }
+    }
+    return h;
+}
+
+static void AutoDirInit(void)
+{
+    wchar_t base[MAX_PATH] = L"";
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) { GetTempPathW(MAX_PATH, base); }
+    wchar_t sep[4] = L"\\";
+    int bl = (int)wcslen(base);
+    if (bl > 0 && (base[bl - 1] == L'\\' || base[bl - 1] == L'/')) sep[0] = 0;
+    wchar_t d1[MAX_PATH];
+    wsprintfW(d1, L"%s%sQuiddreOfficer", base, sep);
+    CreateDirectoryW(d1, NULL);
+    wsprintfW(g_autoDir, L"%s\\autosave", d1);
+    CreateDirectoryW(g_autoDir, NULL);
+}
+
+static void AutoPathW(const wchar_t *nm, wchar_t *out, int cap)
+{
+    (void)cap;
+    wsprintfW(out, L"%s\\%s", g_autoDir, nm);
+}
+
+/* 只备份自家的 qrof / qref / qrsl；docx、xls 这些回原格式写风险太大，不碰 */
+static void AutosaveTick(void)
+{
+    if (!g_autoDir[0]) return;
+    wchar_t p[MAX_PATH];
+    unsigned sd = DocSigW();
+    if (sd != g_autoDoc)
+    {
+        AutoPathW(L"autosave.qrof", p, MAX_PATH);
+        if (QrofSave(&g_doc, p)) g_autoDoc = sd;
+    }
+    unsigned ss = SheetSigW();
+    if (ss != g_autoSheet)
+    {
+        AutoPathW(L"autosave.qref", p, MAX_PATH);
+        if (QRefSave(&g_sheet, (const QREF_PATH *)p)) g_autoSheet = ss;
+    }
+    unsigned sk = DeckSigW();
+    if (sk != g_autoDeck)
+    {
+        AutoPathW(L"autosave.qrsl", p, MAX_PATH);
+        if (QSlSave(&g_deck, (const QSL_PATH *)p)) g_autoDeck = sk;
+    }
+}
+
+static int AutoFileHasBytes(const wchar_t *p)
+{
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER sz;
+    int ok = GetFileSizeEx(h, &sz) && sz.QuadPart > 0;
+    CloseHandle(h);
+    return ok;
+}
+
+/* 启动时没给文件：问一句要不要把上次没存的内容捞回来 */
+static void RecoverAutosaveWin(void)
+{
+    AutoDirInit();
+    wchar_t p[MAX_PATH];
+    AutoPathW(L"autosave.qrof", p, MAX_PATH);
+    int hasDoc = AutoFileHasBytes(p);
+    AutoPathW(L"autosave.qref", p, MAX_PATH);
+    int hasSheet = AutoFileHasBytes(p);
+    AutoPathW(L"autosave.qrsl", p, MAX_PATH);
+    int hasDeck = AutoFileHasBytes(p);
+    if (!hasDoc && !hasSheet && !hasDeck) return;
+    /* 直接捞回来，不弹框（弹框会把启动卡住，脚本化环境还会被系统自动回车） */
+    int got = 0;
+
+    if (hasDoc)
+    {
+        AutoPathW(L"autosave.qrof", p, MAX_PATH);
+        if (QrofLoad(&g_doc, p))
+        {
+            g_doc.pos = g_doc.anchor = 0;
+            LayoutBuild(&g_lay, &g_doc);
+        }
+    }
+    if (hasSheet)
+    {
+        AutoPathW(L"autosave.qref", p, MAX_PATH);
+        if (QRefLoad(&g_sheet, (const QREF_PATH *)p)) { SheetMode(1); got = 1; }
+    }
+    if (hasDeck)
+    {
+        AutoPathW(L"autosave.qrsl", p, MAX_PATH);
+        if (QSlLoad(&g_deck, (const QSL_PATH *)p)) SlideMode(1);
+    }
+    if (hasDoc) { g_pageTab = 0; got = 1; }
+    InvalidateRect(g_main, NULL, FALSE);
+    if (got)
+    {
+        /* 捞完就把备份删掉，免得下次启动又捞一遍；用户再改动会自动写新的 */
+        AutoPathW(L"autosave.qrof", p, MAX_PATH); DeleteFileW(p);
+        AutoPathW(L"autosave.qref", p, MAX_PATH); DeleteFileW(p);
+        AutoPathW(L"autosave.qrsl", p, MAX_PATH); DeleteFileW(p);
+        if (g_main)
+            SetWindowTextW(g_main, APP_NAME L" - 已从自动备份捞回（记得另存）");
+    }
+}
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     (void)prev;
@@ -7010,6 +7175,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         path[j] = 0;
         if (j > 0 && path[0] != L'-' && !LoadAny(path))
             MessageBoxW(g_main, L"这个文件打不开，不是 QROF 或 RTF 文档。", APP_NAME, MB_ICONWARNING);
+    }
+    /* 4.7：没给文件就问问要不要捞回自动备份；之后记下当前指纹，别一启动就重写备份 */
+    {
+        int hasFile = 0;
+        if (cmdline)
+        {
+            const wchar_t *q = cmdline;
+            while (*q == L' ' || *q == L'\t') q++;
+            hasFile = (*q && *q != L'-');
+        }
+        if (!hasFile) RecoverAutosaveWin();
+        else AutoDirInit();
+        g_autoDoc = DocSigW();
+        g_autoSheet = SheetSigW();
+        g_autoDeck = DeckSigW();
     }
 
     /* 内部自检用：--printpdf <出.pdf> 把当前视图（文档 / 表格 / 幻灯片）直接印成 PDF */

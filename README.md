@@ -6,6 +6,59 @@
 
 ## 当前状态
 
+**4.7 — Linux 稳定版：字体兜底、命令行、每 60 秒自动备份（Windows / Linux 同一版号）**
+
+这一版不添格式，专门修 Linux 上的稳定性短板，并把上架应用商店要的材料备齐。
+
+### 一、中文字体兜底链
+
+以前 Linux 外壳把字体名写死成 `Noto Sans CJK SC`，发行版没装这套字就整屏方块。现在换成一条兜底链，Pango 会顺着往后找：
+
+`Noto Sans CJK SC → Source Han Sans SC → Noto Sans SC → WenQuanYi Micro Hei → WenQuanYi Zen Hei → Microsoft YaHei → DejaVu Sans`
+
+deb 里同时加了 `Recommends: fonts-noto-cjk, fonts-wqy-microhei`，装包时能顺手把字体带上。
+
+### 二、命令行先解析，再开窗口
+
+```
+quiddre-officer --version      # Quiddre Officer 4.7，不需要图形界面
+quiddre-officer --help         # 用法与全部开关
+quiddre-officer --nope         # 不认这个参数：--nope，退出码 2
+```
+
+三处是真 bug 的修法：
+
+- `--help` / `--version` 在 `XOpenDisplay` 之前处理，没有 DISPLAY 的服务器上也能看到版本，不会卡死；
+- 以前不认的开关会被 `DoOpenPath()` 当成文件名去打开，现在先查白名单，不在白名单里就报错退出（退出码 2）；
+- 没有 DISPLAY 时不再只甩一句 `cannot open display`，分「没设 DISPLAY」和「设了但连不上」两套提示，并给出三条出路（`--version` / `--help` / `--printpdf`）。
+
+### 三、自动备份：每 60 秒，崩溃后捞回来
+
+Linux 主循环是 500ms 一跳，每 120 跳（60 秒）比一次内容指纹（FNV-1a，跑段落文字 / 单元格文字 / 幻灯文字框）：
+
+- 备份目录 `$XDG_DATA_HOME/quiddre-officer/autosave`（缺省 `~/.local/share/quiddre-officer/autosave`），文件名 `autosave.qrof` / `autosave.qref` / `autosave.qrsl`；
+- 只备份自家的三种格式，`.docx` / `.xls` 这些回原格式写风险太大，不碰；
+- 改动过才写，指纹没变不落盘；
+- 下次启动时没带文件名、且三份内容都还是空的，就把备份捞回来，状态栏提示「已把上次未保存的内容从自动备份里捞回来，记得另存」；
+- 存盘成功后把备份删掉，不会下次又拿旧内容来问。
+
+Windows 侧同一套逻辑，走 `WM_TIMER`（530ms × 113 跳），备份落在 `%LOCALAPPDATA%\QuiddreOfficer\autosave`，启动时发现备份就直接捞回，标题栏改成「已从自动备份捞回（记得另存）」，捞完即删备份。
+
+### 四、上架 Linux 应用商店的材料
+
+- 新增 `packaging/linux/quiddre-officer.metainfo.xml`（AppStream 元信息，含中文介绍、两张截图、分类与关键字），deb 会装到 `/usr/share/metainfo/`；
+- 新增 `packaging/linux/flathub/io.github.lzm_python.QuiddreOfficer.yml`（flatpak-builder manifest）与 `packaging/linux/snap/snapcraft.yaml`（Snap，classic 授权）；
+- 新增 `packaging/linux/STORE.md`，写清深度商店 / 星火商店、Snap Store、Flathub 三条路的提交流程与审稿会问什么；
+- 截图落在 `docs/shot-sheet.png`、`docs/shot-doc.png`；
+- deb 依赖从 6 个补到 18 个：以前缺 `libxext6`、`libxrender1`、`libpng16-16`、`libharfbuzz0b`、`libfontconfig1` 这些间接依赖，干净 Debian 上装完会缺库起不来；`libjpeg` 写成 `libjpeg62-turbo | libjpeg-turbo8` 两种发行版名都认；`Section` 从 `editors` 改成 `office`。
+
+### 五、这一版没碰的
+
+- `.xlsb` 仍不写 `BrtColInfo`（列宽只读不写，数字长了会被挤成 `###`）；
+- `QRefFormatNum` 的百分比还是 `%.1f`，显示 `37.5%`，与 Excel/LO 的 `37.50%` 差一位；
+- 模型仍只有数字格式，对齐 / 字体 / 底色没有字段；
+- AppImage 与本地 flatpak 构建没做：这台机器 `apt` 装不上 `squashfs-tools`，等换能装的机器再打。
+
 **4.6 — `.xlsb` 的数字格式：导出带得走、导入认得出（Windows / Linux 同一版号）**
 
 4.5 收尾时把 `.xlsb` 挂着「排到 4.6」，这版就补它。`.xlsb` 的 `styles.bin` 一直是最小样式表：`cellXfs` 只有一条、`ifmt` 恒为 0、格子的 `iStyleRef` 恒为 0，数字格式在这条路上等于不存在。
