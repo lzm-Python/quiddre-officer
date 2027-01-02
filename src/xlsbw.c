@@ -100,6 +100,7 @@ static void WStr(B *b, const wchar_t *s, int cch)
 
 /* ---- 记录号 ---- */
 #define BR_ROW_HDR        0
+#define BR_COL_INFO       60   /* 4.8：列宽 */
 #define BR_CELL_REAL      5
 #define BR_CELL_ISST      7
 #define BR_SST_ITEM       19
@@ -328,6 +329,7 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
     int *cols = (int *)calloc((size_t)nsheet, sizeof(int));
     wchar_t (*names)[32] = (wchar_t (*)[32])calloc((size_t)nsheet, sizeof(wchar_t[32]));
     QRefMerge **mg = (QRefMerge **)calloc((size_t)nsheet, sizeof(QRefMerge *));
+    int (*cw)[QREF_MAXCOL] = (int (*)[QREF_MAXCOL])calloc((size_t)nsheet, sizeof(int[QREF_MAXCOL]));
     int *nmg = (int *)calloc((size_t)nsheet, sizeof(int));
     Sst sst;
     memset(&sst, 0, sizeof(sst));
@@ -336,7 +338,7 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
     memset(&ss, 0, sizeof(ss));
     memset(&sty, 0, sizeof(sty));
 
-    if (!ci || !rows || !cols || !names || !mg || !nmg) goto out;
+    if (!ci || !rows || !cols || !names || !mg || !nmg || !cw) goto out;
 
     for (int i = 0; i < nsheet; i++)
     {
@@ -348,6 +350,7 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
         if (!ci[i] || !mg[i]) goto out;
         nmg[i] = s->nmg;
         if (s->nmg > 0) memcpy(mg[i], s->mg, sizeof(QRefMerge) * (size_t)s->nmg);
+        for (int k = 0; k < QREF_MAXCOL; k++) cw[i][k] = s->cw[k];   /* 4.8：这一表的列宽 */
         if (s->slots && i < s->nslots && s->slots[i].name[0]) wcsncpy(names[i], s->slots[i].name, 31);
         else swprintf(names[i], 32, L"Sheet%d", i + 1);
 
@@ -475,6 +478,23 @@ int XlsbWrite(QRef *s, XLSBW_PATH path)
             BrtRec(&sh, BR_WS_DIM, &d);
             free(d.p);
         }
+        /* 4.8：列宽（BrtColInfo 18 字节；coldx 是 1/256 字符，ixfe 15 = 默认样式，flags 0） */
+        for (int c = 0; c < cols[i] && c < QREF_MAXCOL; c++)
+        {
+            int px = cw[i][c] > 0 ? cw[i][c] : QREF_DEFCOLW;
+            int coldx = ((px - 5) * 256 + 3) / 7;
+            if (coldx < 700) coldx = 700;
+            if (coldx > 14000) coldx = 14000;
+            B p;
+            memset(&p, 0, sizeof(p));
+            B32(&p, (unsigned)c);
+            B32(&p, (unsigned)c);
+            B32(&p, (unsigned)coldx);
+            B32(&p, 15);
+            B16(&p, 0x0002);        /* flags：fUserSet = 1，不置这一位读侧会当默认宽 */
+            BrtRec(&sh, BR_COL_INFO, &p);
+            free(p.p);
+        }
         BrtEmpty(&sh, BR_BEGIN_SHEETDATA);
         for (int r = 0; r < rows[i]; r++)
         {
@@ -543,6 +563,6 @@ out:
     free(sst.s);
     free(sst.len);
     if (ci) for (int i = 0; i < nsheet; i++) { free(ci[i]); if (mg) free(mg[i]); }
-    free(ci); free(rows); free(cols); free(names); free(mg); free(nmg);
+    free(ci); free(rows); free(cols); free(names); free(mg); free(nmg); free(cw);
     return ok;
 }

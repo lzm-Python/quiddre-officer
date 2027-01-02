@@ -636,7 +636,7 @@ int XlsbLoad(QRef *s, const unsigned char *buf, int len)
         {
             if (dm.colw[k] > 0)
             {
-                int px = dm.colw[k] / 256 * 7 + 5;   /* 与 .xls 一样：1/256 字符 */
+                int px = (dm.colw[k] * 7 + 128) / 256 + 5;   /* 4.8：1/256 字符 → px，四舍五入，回写后宽度不漂 */
                 if (px < 24) px = 24;
                 if (px > 400) px = 400;
                 s->cw[k] = px;

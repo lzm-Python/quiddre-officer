@@ -1168,7 +1168,7 @@ void QRefFormatNum(const QRef *s, int r, int c, double v, wchar_t *out, int cap)
         else { wcsncpy(out, u, (size_t)(cap - 1)); out[cap - 1] = 0; }
         break;
     }
-    case 3: swprintf(out, (size_t)cap, L"%.1f%%", v * 100.0); break;
+    case 3: swprintf(out, (size_t)cap, L"%.2f%%", v * 100.0); break;
     case 4:
     {
         wchar_t t[64];

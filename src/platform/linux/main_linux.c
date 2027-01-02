@@ -59,7 +59,7 @@ static void DoSavePath(const char *path0);
 #include "ext22.h"
 
 #define APP_NAME "Quiddre Officer"
-#define APP_VER  "4.7"
+#define APP_VER  "4.8"
 
 enum {
     B_NEW = 1, B_OPEN, B_SAVE, B_TXT, B_IMG,

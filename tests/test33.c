@@ -65,6 +65,42 @@ static int XfInCellXfs46(const unsigned char *b, int n)
     return cnt;
 }
 
+/* 4.8：从 sheet1.bin 取前两条 BrtColInfo（记录号 60，18 字节）的列号与 coldx */
+static int ColInfo48(const unsigned char *b, int n, int *c0, int *d0, int *c1, int *d1)
+{
+    int i = 0, cnt = 0;
+    *c0 = *c1 = *d0 = *d1 = -1;
+    while (i < n)
+    {
+        int t = b[i++];
+        if (t & 0x80)
+        {
+            if (i >= n) break;
+            t = (t & 0x7F) | ((b[i] & 0x7F) << 7);
+            i++;
+        }
+        int len = 0, sh = 0;
+        while (i < n)
+        {
+            unsigned x = b[i++];
+            len |= (int)((x & 0x7F) << sh);
+            sh += 7;
+            if (!(x & 0x80)) break;
+        }
+        if (len < 0 || i + len > n) break;
+        if (t == 60 && len >= 18)
+        {
+            unsigned cc = (unsigned)b[i] | ((unsigned)b[i + 1] << 8) | ((unsigned)b[i + 2] << 16) | ((unsigned)b[i + 3] << 24);
+            unsigned dd = (unsigned)b[i + 8] | ((unsigned)b[i + 9] << 8) | ((unsigned)b[i + 10] << 16) | ((unsigned)b[i + 11] << 24);
+            if (cnt == 0) { *c0 = (int)cc; *d0 = (int)dd; }
+            else if (cnt == 1) { *c1 = (int)cc; *d1 = (int)dd; }
+            cnt++;
+        }
+        i += len;
+    }
+    return cnt;
+}
+
 static int fails = 0;
 
 /* 4.6：UTF-8 路径 → XLSB_PATH 要的类型（Windows 宽字符 / Linux 窄字符） */
@@ -1426,6 +1462,47 @@ int main(int argc, char **argv)
             QRefFree(&n46);
         }
         QRefFree(&w46);
+    }
+
+    /* ---- 4.8：.xlsb 列宽写出与读回 + 百分比两位小数 ---- */
+    {
+        QRef w48; QRefInit(&w48);
+        QRefSetCell(&w48, 0, 0, L"品名");
+        QRefSetCell(&w48, 0, 1, L"0.375");
+        QRefSetFmt(&w48, 0, 1, 3);
+        w48.cw[0] = 200;
+        w48.cw[1] = 60;
+        char p48[512];
+        snprintf(p48, sizeof p48, "%s/t48.xlsb", dir);
+        WPATH wp48[600];
+        if (PathOf(p48, wp48, 600))
+        {
+            Chk("4.8 写出带列宽的 .xlsb", XlsbWrite(&w48, wp48) == 1);
+            int c0 = -1, d0 = -1, c1 = -1, d1 = -1, nc = -1;
+            OOZip z48;
+            if (OOZipRead(&z48, p48))
+            {
+                int sn48 = 0;
+                const char *sb48 = OOZipText(&z48, "xl/worksheets/sheet1.bin", &sn48);
+                if (sb48 && sn48 > 0) nc = ColInfo48((const unsigned char *)sb48, sn48, &c0, &d0, &c1, &d1);
+                OOZipFree(&z48);
+            }
+            Chk("4.8 sheet1.bin 里列宽记录齐全", nc > 0);
+            Chk("4.8 前两条列宽记录列号 0 和 1", c0 == 0 && c1 == 1);
+            Chk("4.8 第一列 coldx 对得上 200px", d0 == (195 * 256 + 3) / 7);
+            Chk("4.8 第二列 coldx 对得上 60px", d1 == (55 * 256 + 3) / 7);
+
+            QRef r48; QRefInit(&r48);
+            Chk("4.8 读得回 .xlsb", XlsbLoadPath(&r48, wp48) == 1);
+            Chk("4.8 列宽回读 200px", r48.cw[0] == 200);
+            Chk("4.8 列宽回读 60px", r48.cw[1] == 60);
+            Chk("4.8 没动过的列仍是默认宽", r48.cw[2] == QREF_DEFCOLW);
+            wchar_t b48[64];
+            QRefFormatNum(&r48, 0, 1, 0.375, b48, 64);
+            Chk("4.8 百分比显示两位小数 37.50%", wcscmp(b48, L"37.50%") == 0);
+            QRefFree(&r48);
+        }
+        QRefFree(&w48);
     }
 
     QDocFree(&d);
